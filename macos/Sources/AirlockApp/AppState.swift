@@ -38,6 +38,11 @@ final class AppState: ObservableObject {
     @Published var preferences: AppPreferences
     @Published var launchAtLoginStatus: LaunchAtLoginStatus
 
+    // First-run onboarding & local multi-provider usage scan state
+    @Published var showOnboarding: Bool
+    @Published var usageScan: UsageScanReport?
+    @Published var isScanningUsage: Bool = false
+
     // V2 Rewind, Keychain Ghost Vault & MCP Proxy state
     @Published var checkpointDiffs: [String: CheckpointDiff] = [:]
     @Published var rewindingCheckpointId: String? = nil
@@ -110,6 +115,7 @@ final class AppState: ObservableObject {
         self.installWithRules = loadedPrefs.installWithRules
         self.installHooks = loadedPrefs.installHooks
         self.launchAtLoginStatus = startServices ? LaunchAtLoginStatus.current() : .disabled
+        self.showOnboarding = startServices ? !loadedPrefs.hasCompletedOnboarding : false
         self.cliInstalledOnPath = startServices ? EngineBridge.shared.isCliInstalledOnPath : true
         guard startServices else { return }
         startPolling()
@@ -117,6 +123,9 @@ final class AppState: ObservableObject {
             guard let self else { return }
             await self.refresh()
             await self.loadLicenses()
+        }
+        if showOnboarding {
+            runUsageScan()
         }
     }
 
@@ -670,6 +679,112 @@ final class AppState: ObservableObject {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(value, forType: .string)
         showToast("Copied \(label)", accent: AirlockTheme.accent)
+    }
+
+    // MARK: - First-Run Onboarding & Multi-Provider Usage Audit
+
+    func runUsageScan() {
+        guard servicesEnabled, !isScanningUsage else { return }
+        isScanningUsage = true
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.isScanningUsage = false }
+            do {
+                let report = try await EngineBridge.shared.fetchUsageScan()
+                self.usageScan = report
+            } catch {
+                self.showToast("Usage scan error: \(error.localizedDescription)", accent: AirlockTheme.crimson)
+            }
+        }
+    }
+
+    func openOnboarding() {
+        showOnboarding = true
+        onOpenCommandCenter?()
+        if servicesEnabled {
+            runUsageScan()
+            Task { await refresh(silent: true, force: true) }
+        }
+    }
+
+    func dismissOnboarding() {
+        preferences.hasCompletedOnboarding = true
+        persistPreferences()
+        showOnboarding = false
+    }
+
+    func completeOnboarding(
+        selectedAgentIds: [String],
+        mode: ProtectionMode,
+        secretRedaction: Bool,
+        promptDestructive: Bool,
+        guardForcePush: Bool,
+        guardPipeToShell: Bool,
+        guardSensitivePaths: Bool,
+        kernelSandbox: Bool,
+        requireTouchId: Bool,
+        autoCheckpoint: Bool
+    ) async {
+        guard servicesEnabled else {
+            showOnboarding = false
+            return
+        }
+
+        // 1. Apply staged policy permissions atomically
+        let cleanPolicyArgs: [String] = {
+            var a = [
+                "--mode", mode.rawValue,
+                "--secret-redaction", secretRedaction ? "true" : "false",
+                "--prompt-destructive", promptDestructive ? "true" : "false",
+                "--guard-force-push", guardForcePush ? "true" : "false",
+                "--guard-pipe-to-shell", guardPipeToShell ? "true" : "false",
+                "--guard-sensitive-paths", guardSensitivePaths ? "true" : "false",
+                "--touch-id-critical", requireTouchId ? "true" : "false",
+                "--auto-checkpoint", autoCheckpoint ? "true" : "false"
+            ]
+            if sandboxAvailable {
+                a.append(contentsOf: ["--kernel-sandbox", kernelSandbox ? "true" : "false"])
+            }
+            return a
+        }()
+
+        do {
+            _ = try await EngineBridge.shared.updatePolicy(args: cleanPolicyArgs)
+        } catch {
+            showToast("Policy update error: \(error.localizedDescription)", accent: AirlockTheme.crimson)
+        }
+
+        // 2. Connect every newly selected agent (and refresh hooks/rules if requested)
+        let firstRoot = policy.allowedRoots.first
+        var connectedCount = 0
+        for agentId in selectedAgentIds {
+            do {
+                _ = try await EngineBridge.shared.enableAgent(
+                    id: agentId,
+                    withRules: installWithRules,
+                    noHooks: !installHooks,
+                    root: firstRoot
+                )
+                connectedCount += 1
+            } catch {
+                // Continue connecting remaining selected agents even if one fails
+            }
+        }
+
+        preferences.hasCompletedOnboarding = true
+        persistPreferences()
+        await refresh(silent: true, force: true)
+        requestedTab = .overview
+        showOnboarding = false
+
+        if connectedCount > 0 {
+            showToast(
+                "Airlock armed: protecting \(AirlockFormat.plural(connectedCount, singular: "agent"))",
+                accent: AirlockTheme.emerald
+            )
+        } else {
+            showToast("Airlock armed in \(mode.displayName) mode", accent: AirlockTheme.color(for: mode))
+        }
     }
 
     // MARK: - Live Approval Queue

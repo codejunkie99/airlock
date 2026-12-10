@@ -31,6 +31,23 @@ struct CommandCenterView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        ZStack {
+            if appState.showOnboarding {
+                OnboardingFlowView(appState: appState)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.985)))
+            } else {
+                commandCenterShell
+                    .transition(.opacity)
+            }
+        }
+        .animation(
+            AirlockMotion.resolve(AirlockMotion.standard(duration: 0.28), reduceMotion: reduceMotion),
+            value: appState.showOnboarding
+        )
+        .frame(minWidth: 900, minHeight: 580)
+    }
+
+    private var commandCenterShell: some View {
         HStack(spacing: 0) {
             sidebar
                 .frame(width: 224)

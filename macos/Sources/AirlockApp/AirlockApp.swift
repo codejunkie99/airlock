@@ -90,6 +90,8 @@ enum PreviewRenderer {
             demoState.rewindingCheckpointId = nil
             demoState.busyMcpServerId = nil
             demoState.cliInstalledOnPath = true
+            demoState.showOnboarding = false
+            demoState.usageScan = makePreviewUsageScan()
             demoState.toastText = nil
         }
 
@@ -182,6 +184,30 @@ enum PreviewRenderer {
                 variant: variant,
                 restoreState: restoreDemoState,
                 to: dir.appendingPathComponent("\(variant.prefix)_dropdown.png")
+            )
+
+            render(
+                OnboardingFlowView(appState: demoState, initialStep: .audit),
+                size: windowSize,
+                variant: variant,
+                restoreState: restoreDemoState,
+                to: dir.appendingPathComponent("\(variant.prefix)_onboarding_1.png")
+            )
+
+            render(
+                OnboardingFlowView(appState: demoState, initialStep: .agents),
+                size: windowSize,
+                variant: variant,
+                restoreState: restoreDemoState,
+                to: dir.appendingPathComponent("\(variant.prefix)_onboarding_2.png")
+            )
+
+            render(
+                OnboardingFlowView(appState: demoState, initialStep: .permissions),
+                size: windowSize,
+                variant: variant,
+                restoreState: restoreDemoState,
+                to: dir.appendingPathComponent("\(variant.prefix)_onboarding_3.png")
             )
 
             renderFitted(
@@ -1781,6 +1807,103 @@ enum PreviewRenderer {
             checkpointDiffs: [:]
         )
     }
+
+    private static func makePreviewUsageScan() -> UsageScanReport {
+        UsageScanReport(
+            scanMs: 1240,
+            sessionsScanned: 673,
+            daysObserved: 27,
+            totalTokens: 4_160_052_261,
+            totalInputTokens: 164_935_583,
+            totalCachedReadTokens: 3_935_139_295,
+            totalCacheWriteTokens: 41_902_606,
+            totalOutputTokens: 18_074_777,
+            estTotalSpendUsd: 2072.44,
+            estAirlockSavedTokens: 911_235_045,
+            estAirlockSavedUsd: 392.51,
+            airlockAlreadySavedTokens: 6_047_232,
+            airlockAlreadySavedUsd: 90.71,
+            savingsRatePct: 22.0,
+            licensePriceUsd: 100.0,
+            paybackMultiple: 3.93,
+            estDaysToPayback: 7,
+            providers: [
+                ProviderUsageEntry(
+                    id: "anthropic",
+                    name: "Anthropic",
+                    totalTokens: 2_446_939_950,
+                    inputTokens: 758_180,
+                    cachedReadTokens: 2_398_013_622,
+                    cacheWriteTokens: 40_062_768,
+                    outputTokens: 8_105_380,
+                    estSpendUsd: 1594.45,
+                    estAirlockSavedTokens: 536_543_605,
+                    estAirlockSavedUsd: 308.55,
+                    sessions: 298,
+                    models: [
+                        ModelUsageEntry(model: "claude-opus-5-5", totalTokens: 2_299_576_746, inputTokens: 16_356, cachedReadTokens: 2_262_061_786, cacheWriteTokens: 30_483_819, outputTokens: 7_014_785, estSpendUsd: 1497.01),
+                        ModelUsageEntry(model: "claude-fable-5-2", totalTokens: 62_850_105, inputTokens: 1_502, cachedReadTokens: 57_601_078, cacheWriteTokens: 4_774_403, outputTokens: 473_122, estSpendUsd: 42.29)
+                    ]
+                ),
+                ProviderUsageEntry(
+                    id: "google",
+                    name: "Google",
+                    totalTokens: 1_417_038_454,
+                    inputTokens: 118_608_883,
+                    cachedReadTokens: 1_289_438_114,
+                    cacheWriteTokens: 0,
+                    outputTokens: 8_991_457,
+                    estSpendUsd: 399.36,
+                    estAirlockSavedTokens: 309_770_339,
+                    estAirlockSavedUsd: 68.08,
+                    sessions: 157,
+                    models: [
+                        ModelUsageEntry(model: "gemini-4-hydrogen-medium", totalTokens: 490_810_093, inputTokens: 56_060_060, cachedReadTokens: 432_250_048, cacheWriteTokens: 0, outputTokens: 2_499_985, estSpendUsd: 149.11),
+                        ModelUsageEntry(model: "gemini-4-neon-xhigh", totalTokens: 416_737_585, inputTokens: 27_159_531, cachedReadTokens: 386_354_830, cacheWriteTokens: 0, outputTokens: 3_223_224, estSpendUsd: 114.48)
+                    ]
+                ),
+                ProviderUsageEntry(
+                    id: "openai",
+                    name: "OpenAI",
+                    totalTokens: 181_169_451,
+                    inputTokens: 21_295_225,
+                    cachedReadTokens: 157_496_316,
+                    cacheWriteTokens: 1_839_093,
+                    outputTokens: 538_817,
+                    estSpendUsd: 53.99,
+                    estAirlockSavedTokens: 39_738_739,
+                    estAirlockSavedUsd: 10.69,
+                    sessions: 71,
+                    models: [
+                        ModelUsageEntry(model: "gpt-6.2-astra", totalTokens: 89_056_143, inputTokens: 1_971_252, cachedReadTokens: 86_774_400, cacheWriteTokens: 0, outputTokens: 310_491, estSpendUsd: 16.42),
+                        ModelUsageEntry(model: "gpt-6-astra", totalTokens: 70_070_938, inputTokens: 17_280_701, cachedReadTokens: 52_607_616, cacheWriteTokens: 0, outputTokens: 182_621, estSpendUsd: 30.00)
+                    ]
+                ),
+                ProviderUsageEntry(
+                    id: "other",
+                    name: "Open-Weight",
+                    totalTokens: 114_904_406,
+                    inputTokens: 24_273_295,
+                    cachedReadTokens: 90_191_243,
+                    cacheWriteTokens: 745,
+                    outputTokens: 439_123,
+                    estSpendUsd: 24.64,
+                    estAirlockSavedTokens: 25_182_362,
+                    estAirlockSavedUsd: 5.19,
+                    sessions: 150,
+                    models: [
+                        ModelUsageEntry(model: "big-pickle", totalTokens: 90_271_669, inputTokens: 20_117_304, cachedReadTokens: 69_898_624, cacheWriteTokens: 0, outputTokens: 255_741, estSpendUsd: 19.67)
+                    ]
+                )
+            ],
+            sources: [
+                SourceUsageEntry(id: "claude-code", name: "Claude Code", sessions: 296, totalTokens: 2_444_944_828, estSpendUsd: 1590.20),
+                SourceUsageEntry(id: "antigravity", name: "Antigravity", sessions: 157, totalTokens: 1_419_033_576, estSpendUsd: 403.61),
+                SourceUsageEntry(id: "codex", name: "Codex", sessions: 56, totalTokens: 179_215_627, estSpendUsd: 51.59),
+                SourceUsageEntry(id: "opencode", name: "OpenCode", sessions: 164, totalTokens: 116_858_230, estSpendUsd: 27.04)
+            ]
+        )
+    }
 }
 
 @MainActor
@@ -1827,7 +1950,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Task {
             try? await Task.sleep(for: .milliseconds(450))
-            if !CommandLine.arguments.contains("--background") && appState.preferences.openWindowOnLaunch {
+            if !CommandLine.arguments.contains("--background")
+                && (appState.preferences.openWindowOnLaunch || appState.showOnboarding) {
                 center.show()
             }
         }

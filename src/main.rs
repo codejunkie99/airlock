@@ -19,6 +19,7 @@ mod sandbox;
 mod session;
 mod shell;
 mod ui;
+mod usage_scan;
 mod vault;
 mod web;
 mod workspace_cache;
@@ -343,6 +344,12 @@ enum Commands {
         #[arg(long, default_value = "24h")]
         window: String,
         /// Output machine-readable JSON snapshot
+        #[arg(long)]
+        json: bool,
+    },
+    /// Scan local coding agent logs to measure historical token spend and Airlock savings potential
+    UsageScan {
+        /// Output machine-readable JSON report
         #[arg(long)]
         json: bool,
     },
@@ -1495,6 +1502,22 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
                     snap.totals.est_tokens_saved,
                     snap.totals.secrets_redacted,
                     snap.totals.threats_blocked
+                );
+            }
+        }
+        Commands::UsageScan { json } => {
+            let report = usage_scan::scan_local_usage();
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Airlock usage scan ({} sessions, {} ms): {} tokens (~${:.2} API equiv) | Est. Airlock savings: {} tokens (~${:.2})",
+                    report.sessions_scanned,
+                    report.scan_ms,
+                    report.total_tokens,
+                    report.est_total_spend_usd,
+                    report.est_airlock_saved_tokens,
+                    report.est_airlock_saved_usd
                 );
             }
         }

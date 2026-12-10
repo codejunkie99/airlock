@@ -202,6 +202,20 @@ struct SettingsTabView: View {
                 }
                 .fixedSize()
             }
+
+            GroupDivider(leadingInset: 42)
+
+            settingsRow(
+                icon: "sparkles",
+                title: "Setup Wizard & Token Spend Audit",
+                subtitle: "Re-scan local coding agent sessions, review savings payback, and update agent permissions."
+            ) {
+                Button("Run Setup") {
+                    appState.openOnboarding()
+                }
+                .buttonStyle(QuietSecondaryButtonStyle())
+                .fixedSize()
+            }
         }
         .onAppear {
             appState.refreshLaunchAtLoginStatus()

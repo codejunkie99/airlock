@@ -763,14 +763,132 @@ struct DoctorReport: Codable, Sendable {
     }
 }
 
+struct ModelUsageEntry: Codable, Identifiable, Sendable {
+    let model: String
+    let totalTokens: UInt64
+    let inputTokens: UInt64
+    let cachedReadTokens: UInt64
+    let cacheWriteTokens: UInt64
+    let outputTokens: UInt64
+    let estSpendUsd: Double
+
+    var id: String { model }
+
+    enum CodingKeys: String, CodingKey {
+        case model
+        case totalTokens = "total_tokens"
+        case inputTokens = "input_tokens"
+        case cachedReadTokens = "cached_read_tokens"
+        case cacheWriteTokens = "cache_write_tokens"
+        case outputTokens = "output_tokens"
+        case estSpendUsd = "est_spend_usd"
+    }
+}
+
+struct ProviderUsageEntry: Codable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let totalTokens: UInt64
+    let inputTokens: UInt64
+    let cachedReadTokens: UInt64
+    let cacheWriteTokens: UInt64
+    let outputTokens: UInt64
+    let estSpendUsd: Double
+    let estAirlockSavedTokens: UInt64
+    let estAirlockSavedUsd: Double
+    let sessions: UInt64
+    let models: [ModelUsageEntry]
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, sessions, models
+        case totalTokens = "total_tokens"
+        case inputTokens = "input_tokens"
+        case cachedReadTokens = "cached_read_tokens"
+        case cacheWriteTokens = "cache_write_tokens"
+        case outputTokens = "output_tokens"
+        case estSpendUsd = "est_spend_usd"
+        case estAirlockSavedTokens = "est_airlock_saved_tokens"
+        case estAirlockSavedUsd = "est_airlock_saved_usd"
+    }
+}
+
+struct SourceUsageEntry: Codable, Identifiable, Sendable {
+    let id: String
+    let name: String
+    let sessions: UInt64
+    let totalTokens: UInt64
+    let estSpendUsd: Double
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, sessions
+        case totalTokens = "total_tokens"
+        case estSpendUsd = "est_spend_usd"
+    }
+}
+
+struct UsageScanReport: Codable, Sendable {
+    let scanMs: UInt64
+    let sessionsScanned: UInt64
+    let daysObserved: UInt64
+    let totalTokens: UInt64
+    let totalInputTokens: UInt64
+    let totalCachedReadTokens: UInt64
+    let totalCacheWriteTokens: UInt64
+    let totalOutputTokens: UInt64
+    let estTotalSpendUsd: Double
+    let estAirlockSavedTokens: UInt64
+    let estAirlockSavedUsd: Double
+    let airlockAlreadySavedTokens: UInt64
+    let airlockAlreadySavedUsd: Double
+    let savingsRatePct: Double
+    let licensePriceUsd: Double
+    let paybackMultiple: Double
+    let estDaysToPayback: UInt64?
+    let providers: [ProviderUsageEntry]
+    let sources: [SourceUsageEntry]
+
+    enum CodingKeys: String, CodingKey {
+        case providers, sources
+        case scanMs = "scan_ms"
+        case sessionsScanned = "sessions_scanned"
+        case daysObserved = "days_observed"
+        case totalTokens = "total_tokens"
+        case totalInputTokens = "total_input_tokens"
+        case totalCachedReadTokens = "total_cached_read_tokens"
+        case totalCacheWriteTokens = "total_cache_write_tokens"
+        case totalOutputTokens = "total_output_tokens"
+        case estTotalSpendUsd = "est_total_spend_usd"
+        case estAirlockSavedTokens = "est_airlock_saved_tokens"
+        case estAirlockSavedUsd = "est_airlock_saved_usd"
+        case airlockAlreadySavedTokens = "airlock_already_saved_tokens"
+        case airlockAlreadySavedUsd = "airlock_already_saved_usd"
+        case savingsRatePct = "savings_rate_pct"
+        case licensePriceUsd = "license_price_usd"
+        case paybackMultiple = "payback_multiple"
+        case estDaysToPayback = "est_days_to_payback"
+    }
+}
+
 enum Formatters {
     static func compactTokens(_ n: UInt64) -> String {
-        if n >= 1_000_000 {
+        if n >= 1_000_000_000 {
+            return String(format: "%.2fB", Double(n) / 1_000_000_000.0)
+        } else if n >= 1_000_000 {
             return String(format: "%.1fM", Double(n) / 1_000_000.0)
         } else if n >= 1_000 {
             return String(format: "%.1fK", Double(n) / 1_000.0)
         }
         return "\(n)"
+    }
+
+    static func currencyWithCommas(_ amount: Double) -> String {
+        let nf = NumberFormatter()
+        nf.numberStyle = .currency
+        nf.currencyCode = "USD"
+        nf.currencySymbol = "$"
+        nf.maximumFractionDigits = amount >= 1000 ? 0 : 2
+        nf.minimumFractionDigits = amount >= 1000 ? 0 : 2
+        return nf.string(from: NSNumber(value: amount)) ?? String(format: "$%.2f", amount)
     }
 
     static func compactBytes(_ bytes: UInt64) -> String {

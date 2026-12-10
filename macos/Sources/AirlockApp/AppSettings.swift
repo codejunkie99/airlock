@@ -167,6 +167,7 @@ struct AppPreferences: Equatable, Sendable {
     var hudPosition: HudPosition
     var installWithRules: Bool
     var installHooks: Bool
+    var hasCompletedOnboarding: Bool
 
     static let defaults = AppPreferences(
         appearance: .system,
@@ -177,7 +178,8 @@ struct AppPreferences: Equatable, Sendable {
         approvalSound: .tink,
         hudPosition: .topRight,
         installWithRules: true,
-        installHooks: true
+        installHooks: true,
+        hasCompletedOnboarding: false
     )
 
     private enum Keys {
@@ -190,6 +192,7 @@ struct AppPreferences: Equatable, Sendable {
         static let hudPosition = "airlock.pref.hudPosition"
         static let installWithRules = "airlock.pref.installWithRules"
         static let installHooks = "airlock.pref.installHooks"
+        static let hasCompletedOnboarding = "airlock.pref.hasCompletedOnboarding"
     }
 
     static func load(from store: UserDefaults = .standard) -> AppPreferences {
@@ -226,6 +229,9 @@ struct AppPreferences: Equatable, Sendable {
         if store.object(forKey: Keys.installHooks) != nil {
             prefs.installHooks = store.bool(forKey: Keys.installHooks)
         }
+        if store.object(forKey: Keys.hasCompletedOnboarding) != nil {
+            prefs.hasCompletedOnboarding = store.bool(forKey: Keys.hasCompletedOnboarding)
+        }
         return prefs
     }
 
@@ -239,5 +245,6 @@ struct AppPreferences: Equatable, Sendable {
         store.set(hudPosition.rawValue, forKey: Keys.hudPosition)
         store.set(installWithRules, forKey: Keys.installWithRules)
         store.set(installHooks, forKey: Keys.installHooks)
+        store.set(hasCompletedOnboarding, forKey: Keys.hasCompletedOnboarding)
     }
 }
