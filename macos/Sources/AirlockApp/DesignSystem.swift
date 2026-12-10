@@ -370,6 +370,19 @@ enum AirlockMotion {
     }
 }
 
+// MARK: - Adaptive Layout Width Environment
+
+private struct AirlockContentWidthKey: EnvironmentKey {
+    static let defaultValue: CGFloat = 760
+}
+
+extension EnvironmentValues {
+    var airlockContentWidth: CGFloat {
+        get { self[AirlockContentWidthKey.self] }
+        set { self[AirlockContentWidthKey.self] = newValue }
+    }
+}
+
 // MARK: - Compact Count, Plural & Safe Timestamp Formatting
 
 enum AirlockFormat {
@@ -1197,18 +1210,6 @@ struct PixelAgentMark: View {
                 true,  true,  true,
                 false, true,  false
             ] // 7 lit
-        case "zcode":
-            return [
-                true,  true,  true,
-                false, true,  false,
-                true,  true,  true
-            ] // 7 lit
-        case "dsh":
-            return [
-                true,  false, true,
-                true,  false, true,
-                true,  true,  true
-            ] // 7 lit
         default:
             let hash = fnv1a64(agentId.lowercased())
             var grid = Array(repeating: false, count: 9)
@@ -1244,10 +1245,6 @@ struct PixelAgentMark: View {
             return AirlockTheme.chartTeal
         case "windsurf":
             return AirlockTheme.chartCyan
-        case "zcode":
-            return AirlockTheme.chartPink
-        case "dsh":
-            return SoftTone.success.vivid
         default:
             let palette: [Color] = [
                 SoftTone.purple.vivid,
@@ -1309,6 +1306,7 @@ struct SixtyTickSplitCard: View {
     let onOpenDetail: (() -> Void)?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.airlockContentWidth) private var contentWidth
     @State private var hoveredSliceId: String?
 
     private static let totalTicks = 60
@@ -1524,45 +1522,28 @@ struct SixtyTickSplitCard: View {
                 }
                 .frame(height: 20)
 
-                // Bottom: Equal stat columns with 1.5pt leading colored accent bars
+                // Bottom: Equal stat columns (4-up wide -> 2x2 grid on narrow aspect ratios)
                 if !slices.isEmpty {
                     let percentages = slicePercentages
-                    HStack(alignment: .top, spacing: 12) {
-                        ForEach(Array(slices.enumerated()), id: \.element.id) { index, slice in
-                            let pct = percentages[index]
-                            let isDimmed = hoveredSliceId != nil && hoveredSliceId != slice.id
+                    let useTwoColGrid = contentWidth < 520 && slices.count > 2
 
-                            HStack(alignment: .center, spacing: 10) {
-                                Capsule(style: .continuous)
-                                    .fill(slice.color)
-                                    .frame(width: 1.5, height: 30)
-
-                                VStack(alignment: .leading, spacing: 2) {
-                                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                                        Text(slice.formattedValue)
-                                            .font(.system(size: 13, weight: .medium))
-                                            .monospacedDigit()
-                                            .foregroundStyle(AirlockTheme.ink)
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.82)
-                                        Text("\(pct)%")
-                                            .font(.system(size: 11, weight: .medium))
-                                            .monospacedDigit()
-                                            .foregroundStyle(AirlockTheme.muted)
-                                            .fixedSize()
-                                    }
-                                    Text(slice.label)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(AirlockTheme.muted)
-                                        .lineLimit(1)
-                                }
+                    if useTwoColGrid {
+                        LazyVGrid(
+                            columns: [
+                                GridItem(.flexible(), spacing: 12, alignment: .leading),
+                                GridItem(.flexible(), spacing: 12, alignment: .leading)
+                            ],
+                            alignment: .leading,
+                            spacing: 12
+                        ) {
+                            ForEach(Array(slices.enumerated()), id: \.element.id) { index, slice in
+                                sliceStatColumn(slice: slice, pct: percentages[index], hoverAnim: hoverAnim)
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .opacity(isDimmed ? 0.40 : 1.0)
-                            .animation(hoverAnim, value: hoveredSliceId)
-                            .contentShape(Rectangle())
-                            .onHover { hovering in
-                                hoveredSliceId = hovering ? slice.id : (hoveredSliceId == slice.id ? nil : hoveredSliceId)
+                        }
+                    } else {
+                        HStack(alignment: .top, spacing: 12) {
+                            ForEach(Array(slices.enumerated()), id: \.element.id) { index, slice in
+                                sliceStatColumn(slice: slice, pct: percentages[index], hoverAnim: hoverAnim)
                             }
                         }
                     }
@@ -1570,6 +1551,43 @@ struct SixtyTickSplitCard: View {
             }
             .padding(.horizontal, 18)
             .padding(.vertical, 16)
+        }
+    }
+
+    private func sliceStatColumn(slice: TickSlice, pct: Int, hoverAnim: Animation?) -> some View {
+        let isDimmed = hoveredSliceId != nil && hoveredSliceId != slice.id
+
+        return HStack(alignment: .center, spacing: 10) {
+            Capsule(style: .continuous)
+                .fill(slice.color)
+                .frame(width: 1.5, height: 30)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: 5) {
+                    Text(slice.formattedValue)
+                        .font(.system(size: 13, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(AirlockTheme.ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.82)
+                    Text("\(pct)%")
+                        .font(.system(size: 11, weight: .medium))
+                        .monospacedDigit()
+                        .foregroundStyle(AirlockTheme.muted)
+                        .fixedSize()
+                }
+                Text(slice.label)
+                    .font(.system(size: 11))
+                    .foregroundStyle(AirlockTheme.muted)
+                    .lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .opacity(isDimmed ? 0.40 : 1.0)
+        .animation(hoverAnim, value: hoveredSliceId)
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            hoveredSliceId = hovering ? slice.id : (hoveredSliceId == slice.id ? nil : hoveredSliceId)
         }
     }
 

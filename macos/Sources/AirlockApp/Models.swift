@@ -134,7 +134,7 @@ struct PolicyConfig: Codable, Equatable, Sendable {
         self.guardSensitivePaths = try c.decodeIfPresent(Bool.self, forKey: .guardSensitivePaths) ?? true
         self.allowedRoots = try c.decodeIfPresent([String].self, forKey: .allowedRoots) ?? []
         self.allowRules = try c.decodeIfPresent([AllowRule].self, forKey: .allowRules) ?? []
-        self.pricingPreset = try c.decodeIfPresent(String.self, forKey: .pricingPreset) ?? "claude-sonnet"
+        self.pricingPreset = try c.decodeIfPresent(String.self, forKey: .pricingPreset) ?? "all-tools"
         self.licenseKey = try c.decodeIfPresent(String.self, forKey: .licenseKey)
         self.kernelSandbox = try c.decodeIfPresent(Bool.self, forKey: .kernelSandbox) ?? true
         self.requireTouchIdCritical = try c.decodeIfPresent(Bool.self, forKey: .requireTouchIdCritical) ?? false
@@ -150,7 +150,7 @@ struct PolicyConfig: Codable, Equatable, Sendable {
         guardSensitivePaths: true,
         allowedRoots: [],
         allowRules: [],
-        pricingPreset: "claude-sonnet",
+        pricingPreset: "all-tools",
         licenseKey: nil,
         kernelSandbox: true,
         requireTouchIdCritical: false,
@@ -817,16 +817,80 @@ struct SourceUsageEntry: Codable, Identifiable, Sendable {
     let name: String
     let sessions: UInt64
     let totalTokens: UInt64
+    let inputTokens: UInt64
+    let cachedReadTokens: UInt64
+    let cacheWriteTokens: UInt64
+    let outputTokens: UInt64
+    let usageSharePct: Double
     let estSpendUsd: Double
+    let estAirlockSavedTokens: UInt64
+    let estAirlockSavedUsd: Double
+    let usageSavedPct: Double
 
     enum CodingKeys: String, CodingKey {
         case id, name, sessions
         case totalTokens = "total_tokens"
+        case inputTokens = "input_tokens"
+        case cachedReadTokens = "cached_read_tokens"
+        case cacheWriteTokens = "cache_write_tokens"
+        case outputTokens = "output_tokens"
+        case usageSharePct = "usage_share_pct"
         case estSpendUsd = "est_spend_usd"
+        case estAirlockSavedTokens = "est_airlock_saved_tokens"
+        case estAirlockSavedUsd = "est_airlock_saved_usd"
+        case usageSavedPct = "usage_saved_pct"
+    }
+
+    init(
+        id: String,
+        name: String,
+        sessions: UInt64,
+        totalTokens: UInt64,
+        inputTokens: UInt64 = 0,
+        cachedReadTokens: UInt64 = 0,
+        cacheWriteTokens: UInt64 = 0,
+        outputTokens: UInt64 = 0,
+        usageSharePct: Double = 0,
+        estSpendUsd: Double,
+        estAirlockSavedTokens: UInt64 = 0,
+        estAirlockSavedUsd: Double = 0,
+        usageSavedPct: Double = 0
+    ) {
+        self.id = id
+        self.name = name
+        self.sessions = sessions
+        self.totalTokens = totalTokens
+        self.inputTokens = inputTokens
+        self.cachedReadTokens = cachedReadTokens
+        self.cacheWriteTokens = cacheWriteTokens
+        self.outputTokens = outputTokens
+        self.usageSharePct = usageSharePct
+        self.estSpendUsd = estSpendUsd
+        self.estAirlockSavedTokens = estAirlockSavedTokens
+        self.estAirlockSavedUsd = estAirlockSavedUsd
+        self.usageSavedPct = usageSavedPct
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.sessions = try c.decodeIfPresent(UInt64.self, forKey: .sessions) ?? 0
+        self.totalTokens = try c.decodeIfPresent(UInt64.self, forKey: .totalTokens) ?? 0
+        self.inputTokens = try c.decodeIfPresent(UInt64.self, forKey: .inputTokens) ?? 0
+        self.cachedReadTokens = try c.decodeIfPresent(UInt64.self, forKey: .cachedReadTokens) ?? 0
+        self.cacheWriteTokens = try c.decodeIfPresent(UInt64.self, forKey: .cacheWriteTokens) ?? 0
+        self.outputTokens = try c.decodeIfPresent(UInt64.self, forKey: .outputTokens) ?? 0
+        self.usageSharePct = try c.decodeIfPresent(Double.self, forKey: .usageSharePct) ?? 0
+        self.estSpendUsd = try c.decodeIfPresent(Double.self, forKey: .estSpendUsd) ?? 0
+        self.estAirlockSavedTokens = try c.decodeIfPresent(UInt64.self, forKey: .estAirlockSavedTokens) ?? 0
+        self.estAirlockSavedUsd = try c.decodeIfPresent(Double.self, forKey: .estAirlockSavedUsd) ?? 0
+        self.usageSavedPct = try c.decodeIfPresent(Double.self, forKey: .usageSavedPct) ?? 0
     }
 }
 
 struct UsageScanReport: Codable, Sendable {
+    let window: String
     let scanMs: UInt64
     let sessionsScanned: UInt64
     let daysObserved: UInt64
@@ -840,7 +904,11 @@ struct UsageScanReport: Codable, Sendable {
     let estAirlockSavedUsd: Double
     let airlockAlreadySavedTokens: UInt64
     let airlockAlreadySavedUsd: Double
+    let contextSharePct: Double
+    let measuredCompressionPct: Double
     let savingsRatePct: Double
+    let totalUsageSavedPct: Double
+    let quotaRunwayGainPct: Double
     let licensePriceUsd: Double
     let paybackMultiple: Double
     let estDaysToPayback: UInt64?
@@ -848,7 +916,7 @@ struct UsageScanReport: Codable, Sendable {
     let sources: [SourceUsageEntry]
 
     enum CodingKeys: String, CodingKey {
-        case providers, sources
+        case window, providers, sources
         case scanMs = "scan_ms"
         case sessionsScanned = "sessions_scanned"
         case daysObserved = "days_observed"
@@ -862,10 +930,94 @@ struct UsageScanReport: Codable, Sendable {
         case estAirlockSavedUsd = "est_airlock_saved_usd"
         case airlockAlreadySavedTokens = "airlock_already_saved_tokens"
         case airlockAlreadySavedUsd = "airlock_already_saved_usd"
+        case contextSharePct = "context_share_pct"
+        case measuredCompressionPct = "measured_compression_pct"
         case savingsRatePct = "savings_rate_pct"
+        case totalUsageSavedPct = "total_usage_saved_pct"
+        case quotaRunwayGainPct = "quota_runway_gain_pct"
         case licensePriceUsd = "license_price_usd"
         case paybackMultiple = "payback_multiple"
         case estDaysToPayback = "est_days_to_payback"
+    }
+
+    init(
+        window: String = "all",
+        scanMs: UInt64,
+        sessionsScanned: UInt64,
+        daysObserved: UInt64,
+        totalTokens: UInt64,
+        totalInputTokens: UInt64,
+        totalCachedReadTokens: UInt64,
+        totalCacheWriteTokens: UInt64,
+        totalOutputTokens: UInt64,
+        estTotalSpendUsd: Double,
+        estAirlockSavedTokens: UInt64,
+        estAirlockSavedUsd: Double,
+        airlockAlreadySavedTokens: UInt64,
+        airlockAlreadySavedUsd: Double,
+        contextSharePct: Double = 99.6,
+        measuredCompressionPct: Double = 90.0,
+        savingsRatePct: Double,
+        totalUsageSavedPct: Double = 26.9,
+        quotaRunwayGainPct: Double = 36.8,
+        licensePriceUsd: Double,
+        paybackMultiple: Double,
+        estDaysToPayback: UInt64?,
+        providers: [ProviderUsageEntry] = [],
+        sources: [SourceUsageEntry]
+    ) {
+        self.window = window
+        self.scanMs = scanMs
+        self.sessionsScanned = sessionsScanned
+        self.daysObserved = daysObserved
+        self.totalTokens = totalTokens
+        self.totalInputTokens = totalInputTokens
+        self.totalCachedReadTokens = totalCachedReadTokens
+        self.totalCacheWriteTokens = totalCacheWriteTokens
+        self.totalOutputTokens = totalOutputTokens
+        self.estTotalSpendUsd = estTotalSpendUsd
+        self.estAirlockSavedTokens = estAirlockSavedTokens
+        self.estAirlockSavedUsd = estAirlockSavedUsd
+        self.airlockAlreadySavedTokens = airlockAlreadySavedTokens
+        self.airlockAlreadySavedUsd = airlockAlreadySavedUsd
+        self.contextSharePct = contextSharePct
+        self.measuredCompressionPct = measuredCompressionPct
+        self.savingsRatePct = savingsRatePct
+        self.totalUsageSavedPct = totalUsageSavedPct
+        self.quotaRunwayGainPct = quotaRunwayGainPct
+        self.licensePriceUsd = licensePriceUsd
+        self.paybackMultiple = paybackMultiple
+        self.estDaysToPayback = estDaysToPayback
+        self.providers = providers
+        self.sources = sources
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.window = try c.decodeIfPresent(String.self, forKey: .window) ?? "all"
+        self.scanMs = try c.decodeIfPresent(UInt64.self, forKey: .scanMs) ?? 0
+        self.sessionsScanned = try c.decodeIfPresent(UInt64.self, forKey: .sessionsScanned) ?? 0
+        self.daysObserved = try c.decodeIfPresent(UInt64.self, forKey: .daysObserved) ?? 0
+        self.totalTokens = try c.decodeIfPresent(UInt64.self, forKey: .totalTokens) ?? 0
+        self.totalInputTokens = try c.decodeIfPresent(UInt64.self, forKey: .totalInputTokens) ?? 0
+        self.totalCachedReadTokens = try c.decodeIfPresent(UInt64.self, forKey: .totalCachedReadTokens) ?? 0
+        self.totalCacheWriteTokens = try c.decodeIfPresent(UInt64.self, forKey: .totalCacheWriteTokens) ?? 0
+        self.totalOutputTokens = try c.decodeIfPresent(UInt64.self, forKey: .totalOutputTokens) ?? 0
+        self.estTotalSpendUsd = try c.decodeIfPresent(Double.self, forKey: .estTotalSpendUsd) ?? 0
+        self.estAirlockSavedTokens = try c.decodeIfPresent(UInt64.self, forKey: .estAirlockSavedTokens) ?? 0
+        self.estAirlockSavedUsd = try c.decodeIfPresent(Double.self, forKey: .estAirlockSavedUsd) ?? 0
+        self.airlockAlreadySavedTokens = try c.decodeIfPresent(UInt64.self, forKey: .airlockAlreadySavedTokens) ?? 0
+        self.airlockAlreadySavedUsd = try c.decodeIfPresent(Double.self, forKey: .airlockAlreadySavedUsd) ?? 0
+        self.contextSharePct = try c.decodeIfPresent(Double.self, forKey: .contextSharePct) ?? 0
+        self.measuredCompressionPct = try c.decodeIfPresent(Double.self, forKey: .measuredCompressionPct) ?? 75.0
+        self.savingsRatePct = try c.decodeIfPresent(Double.self, forKey: .savingsRatePct) ?? 22.5
+        self.totalUsageSavedPct = try c.decodeIfPresent(Double.self, forKey: .totalUsageSavedPct) ?? 0
+        self.quotaRunwayGainPct = try c.decodeIfPresent(Double.self, forKey: .quotaRunwayGainPct) ?? 0
+        self.licensePriceUsd = try c.decodeIfPresent(Double.self, forKey: .licensePriceUsd) ?? 100.0
+        self.paybackMultiple = try c.decodeIfPresent(Double.self, forKey: .paybackMultiple) ?? 0
+        self.estDaysToPayback = try c.decodeIfPresent(UInt64.self, forKey: .estDaysToPayback)
+        self.providers = try c.decodeIfPresent([ProviderUsageEntry].self, forKey: .providers) ?? []
+        self.sources = try c.decodeIfPresent([SourceUsageEntry].self, forKey: .sources) ?? []
     }
 }
 

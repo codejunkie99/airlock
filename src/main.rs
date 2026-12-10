@@ -63,7 +63,7 @@ enum AgentAction {
     },
     /// Enable Airlock MCP (and optional rules/hooks) for a specific agent
     Enable {
-        /// Agent ID (antigravity, claude-code, claude-desktop, cursor, windsurf, codex, zcode, dsh)
+        /// Agent ID (antigravity, claude-code, claude-desktop, cursor, windsurf, codex)
         id: String,
         /// Also write usage rules
         #[arg(long)]
@@ -327,9 +327,9 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Evaluate a native shell hook payload from stdin for antigravity, claude-code, cursor, codex, windsurf, or zcode
+    /// Evaluate a native shell hook payload from stdin for antigravity, claude-code, cursor, codex, or windsurf
     Hook {
-        /// Target agent host: antigravity, claude-code, cursor, codex, windsurf, or zcode
+        /// Target agent host: antigravity, claude-code, cursor, codex, or windsurf
         host: String,
     },
     /// Start MCP stdio server
@@ -349,6 +349,9 @@ enum Commands {
     },
     /// Scan local coding agent logs to measure historical token spend and Airlock savings potential
     UsageScan {
+        /// Rolling window: 24h, 7d, 30d, or all
+        #[arg(long, default_value = "all")]
+        window: String,
         /// Output machine-readable JSON report
         #[arg(long)]
         json: bool,
@@ -1505,18 +1508,21 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
                 );
             }
         }
-        Commands::UsageScan { json } => {
-            let report = usage_scan::scan_local_usage();
+        Commands::UsageScan { window, json } => {
+            let report = usage_scan::scan_local_usage(&window);
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!(
-                    "Airlock usage scan ({} sessions, {} ms): {} tokens (~${:.2} API equiv) | Est. Airlock savings: {} tokens (~${:.2})",
+                    "Airlock usage scan [{}] ({} sessions, {} ms): {} tokens (~${:.2} API equiv) | Est. Airlock savings: {} tokens ({:.1}% usage, +{:.0}% quota runway, ~${:.2})",
+                    report.window,
                     report.sessions_scanned,
                     report.scan_ms,
                     report.total_tokens,
                     report.est_total_spend_usd,
                     report.est_airlock_saved_tokens,
+                    report.total_usage_saved_pct,
+                    report.quota_runway_gain_pct,
                     report.est_airlock_saved_usd
                 );
             }

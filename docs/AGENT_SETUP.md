@@ -79,7 +79,7 @@ Or wrap any upstream MCP command manually:
 
 ## 3. Native Shell Enforcement Hooks (`airlock hook`)
 
-When enabled with `--with-rules` (without `--no-hooks`), Airlock installs lightweight `PreToolUse` hooks calling `airlock hook <host>` for supported hosts (`antigravity`, `claude-code`, `cursor`, `codex`, `windsurf`, `zcode`, plus an in-process Cordis guard for DSH).
+When enabled with `--with-rules` (without `--no-hooks`), Airlock installs lightweight `PreToolUse` hooks calling `airlock hook <host>` for supported hosts (`antigravity`, `claude-code`, `cursor`, `codex`, and `windsurf`).
 
 - Intercepts risky native terminal commands with live firewall and Touch ID HUD protection, and nudges routine commands toward Airlock's fast 3-tool MCP runner.
 - Fails open cleanly if the binary is missing, if `AIRLOCK_DISABLE_HOOK=1` is set, or if a command contains `# allow-shell`.
@@ -115,8 +115,6 @@ Replace `<AIRLOCK_BIN>` with an absolute binary path (for example `/Users/<you>/
 | **Cursor** | `~/.cursor/mcp.json` or `.cursor/mcp.json` | `.cursor/rules/airlock.mdc` or `AGENTS.md` |
 | **Windsurf** | `~/.codeium/windsurf/mcp_config.json` | `.windsurfrules` or `AGENTS.md` |
 | **Codex CLI** | `~/.codex/config.toml` *(TOML below)* | `~/.codex/AGENTS.md` or `AGENTS.md` |
-| **ZCode** | `~/.zcode/cli/config.json` *(ZCode JSON below)* | `~/.zcode/AGENTS.md` |
-| **DSH** | `~/.dsh/profiles/web/cordis.patch.yml` *(Cordis YAML below)* | `~/.dsh/AGENTS.md` |
 
 Standard JSON clients (add `"--root", "/path/to/repo"` to `args` to fence built-ins):
 
@@ -137,37 +135,6 @@ Codex CLI (`~/.codex/config.toml`):
 [mcp_servers.airlock]
 command = "<AIRLOCK_BIN>"
 args = ["mcp"]
-```
-
-ZCode (`~/.zcode/cli/config.json`):
-
-```json
-{
-  "mcp": {
-    "servers": {
-      "airlock": {
-        "type": "stdio",
-        "command": "<AIRLOCK_BIN>",
-        "args": ["mcp"],
-        "enabled": true
-      }
-    }
-  }
-}
-```
-
-DSH (`~/.dsh/profiles/web/cordis.patch.yml`):
-
-```yaml
-- insert:
-    - id: mcp-airlock
-      name: '@deepseek-ai/dsh-mcp-client'
-      config:
-        serverName: airlock
-        transport: stdio
-        command: '<AIRLOCK_BIN>'
-        args:
-          - 'mcp'
 ```
 
 ---

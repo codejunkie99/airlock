@@ -196,6 +196,8 @@ private struct OdometerDigitReel: View {
         }
         .frame(height: lineHeight, alignment: .top)
         .clipped()
+        .alignmentGuide(.lastTextBaseline) { d in d[.bottom] - (lineHeight * 0.16) }
+        .alignmentGuide(.firstTextBaseline) { d in d[.bottom] - (lineHeight * 0.16) }
     }
 }
 

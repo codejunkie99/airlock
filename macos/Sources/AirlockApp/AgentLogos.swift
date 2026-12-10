@@ -12,8 +12,6 @@ enum BrandLogoKind: Hashable, Sendable {
     case windsurf
     case openai
     case gemini
-    case zcode
-    case dsh
     case generic(String)
 
     static func resolve(_ identifier: String) -> BrandLogoKind {
@@ -47,12 +45,6 @@ enum BrandLogoKind: Hashable, Sendable {
         if key.contains("gemini") {
             return .gemini
         }
-        if key.contains("zcode") {
-            return .zcode
-        }
-        if key == "dsh" || key.hasPrefix("dsh ") || key.hasPrefix("dsh-") {
-            return .dsh
-        }
         return .generic(key)
     }
 
@@ -66,8 +58,6 @@ enum BrandLogoKind: Hashable, Sendable {
         case .windsurf: return "Windsurf"
         case .openai: return "OpenAI"
         case .gemini: return "Gemini"
-        case .zcode: return "ZCode"
-        case .dsh: return "DSH"
         case .generic(let raw): return raw.isEmpty ? "Agent" : raw.capitalized
         }
     }
@@ -145,10 +135,6 @@ struct BrandLogoGlyph: View {
                     )
             case .gemini:
                 geminiView
-            case .zcode:
-                zcodeView
-            case .dsh:
-                dshView
             case .generic(let raw):
                 genericView(raw)
             }
@@ -313,33 +299,6 @@ struct BrandLogoGlyph: View {
         }
     }
 
-    private var zcodeView: some View {
-        SVGPathShape(path: BrandSVGPaths.zcode)
-            .fill(
-                useMutedStyle
-                    ? AnyShapeStyle(mutedInk)
-                    : AnyShapeStyle(
-                        LinearGradient(
-                            colors: [
-                                Color.dynamicHex(light: 0xC026D3, dark: 0xE879F9),
-                                Color.dynamicHex(light: 0x7C3AED, dark: 0xA78BFA)
-                            ],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-            )
-    }
-
-    private var dshView: some View {
-        SVGPathShape(path: BrandSVGPaths.dsh)
-            .fill(
-                useMutedStyle
-                    ? mutedInk
-                    : Color.dynamicHex(light: 0x059669, dark: 0x34D399)
-            )
-    }
-
     private func genericView(_ raw: String) -> some View {
         let initial = raw.first(where: { $0.isLetter || $0.isNumber }).map { String($0).uppercased() } ?? "A"
         return Text(initial)
@@ -395,7 +354,7 @@ struct AgentLogoBadge: View {
         case .claudeCode: return 0.64
         case .antigravity, .cursor, .claudeDesktop, .windsurf, .openai, .gemini:
             return 0.60
-        case .zcode, .dsh, .generic:
+        case .generic:
             return 0.58
         }
     }
@@ -464,8 +423,8 @@ private struct SVGPathShape: Shape {
 
 // MARK: - Pre-Parsed Immutable Brand Vector Paths (24x24 ViewBox)
 
-/// Official vector paths sourced from MIT-licensed @lobehub/icons (viewBox 0 0 24 24)
-/// plus custom geometric vectors for ZCode and DSH. Parsed once into immutable SwiftUI Paths.
+/// Official vector paths sourced from MIT-licensed @lobehub/icons (viewBox 0 0 24 24),
+/// parsed once into immutable SwiftUI Paths.
 private enum BrandSVGPaths {
     static let antigravity: Path = Path(SVGPathParser.parse(
         "M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"
@@ -497,14 +456,6 @@ private enum BrandSVGPaths {
 
     static let gemini: Path = Path(SVGPathParser.parse(
         "M20.616 10.835a14.147 14.147 0 01-4.45-3.001 14.111 14.111 0 01-3.678-6.452.503.503 0 00-.975 0 14.134 14.134 0 01-3.679 6.452 14.155 14.155 0 01-4.45 3.001c-.65.28-1.318.505-2.002.678a.502.502 0 000 .975c.684.172 1.35.397 2.002.677a14.147 14.147 0 014.45 3.001 14.112 14.112 0 013.679 6.453.502.502 0 00.975 0c.172-.685.397-1.351.677-2.003a14.145 14.145 0 013.001-4.45 14.113 14.113 0 016.453-3.678.503.503 0 000-.975 13.245 13.245 0 01-2.003-.678z"
-    ))
-
-    static let zcode: Path = Path(SVGPathParser.parse(
-        "M4 4.5h16a1 1 0 01.78 1.625L10.2 16.5H20a1.5 1.5 0 010 3H4a1 1 0 01-.78-1.625L13.8 7.5H4a1.5 1.5 0 010-3z"
-    ))
-
-    static let dsh: Path = Path(SVGPathParser.parse(
-        "M3.3 5.3a1.25 1.25 0 011.77 0l5.6 5.6a1.25 1.25 0 010 1.77l-5.6 5.6a1.25 1.25 0 01-1.77-1.77L8.02 11.78 3.3 7.07a1.25 1.25 0 010-1.77zM12 16.25c0-.69.56-1.25 1.25-1.25h7.5a1.25 1.25 0 110 2.5h-7.5c-.69 0-1.25-.56-1.25-1.25z"
     ))
 }
 

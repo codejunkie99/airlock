@@ -41,7 +41,7 @@ Airlock consists of a Rust engine (`src/`, primary target `aarch64-apple-darwin`
 | `src/workspace_cache.rs` | 64 MB LRU file cache invalidated by FSEvents (`notify`) on macOS or `ReadDirectoryChangesW` on Windows (`AIRLOCK_NO_CACHE=1` disables) |
 | `src/session.rs` | Background `SessionManager` and `airlock doctor` profiler |
 | `src/web.rs`, `src/digest.rs`, `src/output.rs` | Native-TLS HTTPS `fetch`, `websearch`, `smart_digest`, SSRF guard, UTF-8 byte capping, and temp spills |
-| `src/install.rs` | Atomic binary install, `.airlock.bak` backups, agent config updaters (JSON, Codex TOML, ZCode JSON, DSH YAML), MCP server discovery/wrapping, usage rules, and `PreToolUse` hooks |
+| `src/install.rs` | Atomic binary install, `.airlock.bak` backups, agent config updaters (JSON and Codex TOML), MCP server discovery/wrapping, usage rules, and `PreToolUse` hooks |
 | `src/metrics.rs`, `src/ui.rs`, `src/ui.html` | Privacy-safe `metrics.jsonl` (`AIRLOCK_NO_METRICS=1`) and local `127.0.0.1` web UI with `X-Airlock-Token` CSRF protection |
 | `macos/Sources/AirlockApp/` | Native SwiftUI menu bar app, Command Center UI (`CommandCenterView.swift`), Touch ID approval HUD (`LocalAuthentication`), and CLI bridge |
 | `scripts/build-mac-app.sh` | Builds release Rust binary + SwiftUI app, generates `AppIcon.icns`, signs `Airlock.app`, and packages `Airlock-<version>-arm64.dmg` |

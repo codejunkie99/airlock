@@ -38,8 +38,9 @@ final class AppState: ObservableObject {
     @Published var preferences: AppPreferences
     @Published var launchAtLoginStatus: LaunchAtLoginStatus
 
-    // First-run onboarding & local multi-provider usage scan state
+    // First-run onboarding & local multi-tool usage scan state
     @Published var showOnboarding: Bool
+    @Published var onboardingWindow: String = "all"
     @Published var usageScan: UsageScanReport?
     @Published var isScanningUsage: Bool = false
 
@@ -56,10 +57,12 @@ final class AppState: ObservableObject {
     private var pollTask: Task<Void, Never>?
     private var initialLoadTask: Task<Void, Never>?
     private var windowRefreshTask: Task<Void, Never>?
+    private var usageScanTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
     private var isRefreshInFlight = false
     private var inFlightRefreshWindow: String?
     private var refreshGeneration: UInt64 = 0
+    private var usageScanGeneration: UInt64 = 0
     private var activeExplicitRefreshCount = 0
     private var respondedApprovalIDs: Set<String> = []
 
@@ -149,6 +152,8 @@ final class AppState: ObservableObject {
         initialLoadTask = nil
         windowRefreshTask?.cancel()
         windowRefreshTask = nil
+        usageScanTask?.cancel()
+        usageScanTask = nil
         toastTask?.cancel()
         toastTask = nil
     }
@@ -681,18 +686,32 @@ final class AppState: ObservableObject {
         showToast("Copied \(label)", accent: AirlockTheme.accent)
     }
 
-    // MARK: - First-Run Onboarding & Multi-Provider Usage Audit
+    // MARK: - First-Run Onboarding & Multi-Tool Usage Audit
 
-    func runUsageScan() {
-        guard servicesEnabled, !isScanningUsage else { return }
+    func setOnboardingWindow(_ window: String) {
+        guard onboardingWindow != window else { return }
+        onboardingWindow = window
+        runUsageScan(window: window)
+    }
+
+    func runUsageScan(window: String? = nil) {
+        guard servicesEnabled else { return }
+        let targetWindow = window ?? onboardingWindow
+        onboardingWindow = targetWindow
+        usageScanTask?.cancel()
+        usageScanGeneration &+= 1
+        let generation = usageScanGeneration
         isScanningUsage = true
-        Task { [weak self] in
+        usageScanTask = Task { [weak self] in
             guard let self else { return }
-            defer { self.isScanningUsage = false }
             do {
-                let report = try await EngineBridge.shared.fetchUsageScan()
+                let report = try await EngineBridge.shared.fetchUsageScan(window: targetWindow)
+                guard !Task.isCancelled, self.usageScanGeneration == generation else { return }
                 self.usageScan = report
+                self.isScanningUsage = false
             } catch {
+                guard !Task.isCancelled, self.usageScanGeneration == generation else { return }
+                self.isScanningUsage = false
                 self.showToast("Usage scan error: \(error.localizedDescription)", accent: AirlockTheme.crimson)
             }
         }

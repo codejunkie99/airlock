@@ -2,7 +2,7 @@
 
 **Local AI-agent firewall, secret vault, APFS rewind engine, universal MCP proxy, and fast 3-tool MCP runner for Apple Silicon macOS.**
 
-Airlock sits between your AI coding agents (Claude Code, Cursor, Antigravity, Codex, Claude Desktop, Windsurf, ZCode, and DSH) and your Mac. It combines a native SwiftUI menu bar app (`Airlock.app`) with a single compiled Rust engine (`airlock`) to inspect commands, sandbox subprocesses in the macOS kernel, scrub credentials before they reach models, rewind workspace mutations, and speed up local tool calls.
+Airlock sits between your AI coding agents (Claude Code, Cursor, Antigravity, Codex, Claude Desktop, and Windsurf) and your Mac. It combines a native SwiftUI menu bar app (`Airlock.app`) with a single compiled Rust engine (`airlock`) to inspect commands, sandbox subprocesses in the macOS kernel, scrub credentials before they reach models, rewind workspace mutations, and speed up local tool calls.
 
 ---
 
@@ -54,7 +54,7 @@ Restart your agent (or reload MCP servers) after enabling Airlock. To remove Air
 | `airlock mcp [--root <dir>]` | Start the 3-tool stdio MCP server (`run`, `run_batch`, `session`) |
 | `airlock proxy --name <name> -- <cmd...>` | Run a transparent stdio MCP firewall, scrubber, and inspector proxy |
 | `airlock mcp-servers <list\|wrap\|unwrap>` | Discover and proxy-wrap third-party MCP servers across agents |
-| `airlock hook <host>` | Evaluate native shell `PreToolUse` hooks (`antigravity`, `claude-code`, `cursor`, `codex`, `windsurf`, `zcode`) |
+| `airlock hook <host>` | Evaluate native shell `PreToolUse` hooks (`antigravity`, `claude-code`, `cursor`, `codex`, `windsurf`) |
 | `airlock checkpoint <list\|create\|diff\|rewind>` | Manage zero-copy APFS workspace snapshots and one-click rewind |
 | `airlock vault <list\|set\|delete>` | Store and manage macOS Keychain Ghost Secrets (reads values via stdin only) |
 | `airlock policy <get\|set\|init-repo>` | Read or update firewall posture, guards, roots, and repo `airlock.toml` |

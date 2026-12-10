@@ -143,17 +143,76 @@ struct PricingModelOption: Identifiable, Hashable, Sendable {
     let name: String
     let shortName: String
     let rateLabel: String
+    let icon: DropdownLeadingIcon
 
     static let all: [PricingModelOption] = [
-        PricingModelOption(id: "claude-sonnet", name: "Claude Sonnet", shortName: "Sonnet", rateLabel: "$3.00/M"),
-        PricingModelOption(id: "claude-opus", name: "Claude Opus", shortName: "Opus", rateLabel: "$15.00/M"),
-        PricingModelOption(id: "gpt-5", name: "GPT-5", shortName: "GPT-5", rateLabel: "$2.50/M"),
-        PricingModelOption(id: "gemini-pro", name: "Gemini Pro", shortName: "Gemini", rateLabel: "$1.25/M")
+        PricingModelOption(
+            id: "all-tools",
+            name: "All Tools",
+            shortName: "All Tools",
+            rateLabel: "$2.50/M",
+            icon: .systemImage("square.grid.2x2")
+        ),
+        PricingModelOption(
+            id: "claude-code",
+            name: "Claude Code",
+            shortName: "Claude Code",
+            rateLabel: "$3.00/M",
+            icon: .brandLogo("claude-code")
+        ),
+        PricingModelOption(
+            id: "cursor",
+            name: "Cursor",
+            shortName: "Cursor",
+            rateLabel: "$3.00/M",
+            icon: .brandLogo("cursor")
+        ),
+        PricingModelOption(
+            id: "codex",
+            name: "Codex",
+            shortName: "Codex",
+            rateLabel: "$1.25/M",
+            icon: .brandLogo("codex")
+        ),
+        PricingModelOption(
+            id: "antigravity",
+            name: "Antigravity",
+            shortName: "Antigravity",
+            rateLabel: "$1.25/M",
+            icon: .brandLogo("antigravity")
+        ),
+        PricingModelOption(
+            id: "claude-desktop",
+            name: "Claude Desktop",
+            shortName: "Claude",
+            rateLabel: "$3.00/M",
+            icon: .brandLogo("claude-desktop")
+        ),
+        PricingModelOption(
+            id: "windsurf",
+            name: "Windsurf",
+            shortName: "Windsurf",
+            rateLabel: "$2.00/M",
+            icon: .brandLogo("windsurf")
+        )
     ]
 
     static func resolve(_ presetId: String) -> PricingModelOption {
         let key = presetId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return all.first(where: { $0.id == key }) ?? all[0]
+        if let direct = all.first(where: { $0.id == key }) {
+            return direct
+        }
+        // Backward-compatible mapping for older saved policy.json presets
+        switch key {
+        case "claude-sonnet", "sonnet", "claude-opus", "opus":
+            return all.first(where: { $0.id == "claude-code" }) ?? all[0]
+        case "gpt-5", "gpt5", "gpt-4o":
+            return all.first(where: { $0.id == "codex" }) ?? all[0]
+        case "gemini-pro", "gemini":
+            return all.first(where: { $0.id == "antigravity" }) ?? all[0]
+        default:
+            return all[0]
+        }
     }
 }
 

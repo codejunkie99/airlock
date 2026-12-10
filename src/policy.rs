@@ -104,7 +104,7 @@ impl Default for PolicyConfig {
             guard_sensitive_paths: true,
             allowed_roots: Vec::new(),
             allow_rules: Vec::new(),
-            pricing_preset: "claude-sonnet".to_string(),
+            pricing_preset: "all-tools".to_string(),
             license_key: None,
             kernel_sandbox: default_kernel_sandbox(),
             require_touch_id_critical: false,
@@ -226,11 +226,17 @@ pub fn save_policy_to(path: &Path, cfg: &PolicyConfig) -> Result<(), String> {
 
 pub fn usd_per_million_tokens(preset: &str) -> f64 {
     match preset.trim().to_ascii_lowercase().as_str() {
+        // Tool-wise coding agent presets (primary)
+        "all-tools" | "blended" | "auto" => 2.50,
+        "claude-code" | "claude-desktop" | "cursor" => 3.00,
+        "codex" | "antigravity" => 1.25,
+        "windsurf" => 2.00,
+        // Legacy aliases preserved for backward-compatible policy.json files
         "claude-opus" | "opus" => 15.0,
         "claude-sonnet" | "sonnet" => 3.0,
         "gpt-5" | "gpt5" | "gpt-4o" => 2.5,
         "gemini-pro" | "gemini" => 1.25,
-        _ => 3.0,
+        _ => 2.50,
     }
 }
 

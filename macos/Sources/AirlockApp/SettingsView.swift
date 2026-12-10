@@ -3,6 +3,7 @@ import SwiftUI
 
 struct SettingsTabView: View {
     @ObservedObject var appState: AppState
+    @Environment(\.airlockContentWidth) private var contentWidth
 
     @State private var section: SettingsSection = .general
     @State private var licenseInput: String = ""
@@ -35,37 +36,41 @@ struct SettingsTabView: View {
     }
 
     var body: some View {
-        // Page Header
-        HStack(alignment: .bottom, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Settings")
-                    .airlockType(.pageTitle)
-                Text("Configure appearance, startup, approval HUD, pricing model, and local data.")
-                    .airlockType(.detail)
-            }
+        let isCompact = contentWidth < 560
 
-            Spacer(minLength: 8)
-
-            Button {
-                appState.openDataDirectoryInFinder()
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 11, weight: .medium))
-                    Text("Open Data Folder")
+        // Adaptive Page Header
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .bottom, spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Settings")
+                        .airlockType(.pageTitle)
+                    Text("Configure appearance, startup, approval HUD, tool pricing, and local data.")
+                        .airlockType(.detail)
                 }
+
+                Spacer(minLength: 8)
+
+                openDataFolderButton
             }
-            .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 29, cornerRadius: 7))
-            .fixedSize()
-            .help("Reveal ~/Library/Application Support/Airlock in Finder")
+
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Settings")
+                        .airlockType(.pageTitle)
+                    Text("Configure appearance, startup, approval HUD, tool pricing, and local data.")
+                        .airlockType(.detail)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                openDataFolderButton
+            }
         }
 
-        // Section Switcher
+        // Section Switcher (adapts padding on narrow viewports)
         TraySegmentedControl(
             options: sectionOptions,
             selection: section,
             controlHeight: 28,
-            horizontalPadding: 14
+            horizontalPadding: isCompact ? 9 : 14
         ) { selected in
             section = selected
         }
@@ -80,6 +85,21 @@ struct SettingsTabView: View {
         case .system:
             systemSection
         }
+    }
+
+    private var openDataFolderButton: some View {
+        Button {
+            appState.openDataDirectoryInFinder()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "folder")
+                    .font(.system(size: 11, weight: .medium))
+                Text("Open Data Folder")
+            }
+        }
+        .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 29, cornerRadius: 7))
+        .fixedSize()
+        .help("Reveal ~/Library/Application Support/Airlock in Finder")
     }
 
     // MARK: - General
@@ -264,7 +284,8 @@ struct SettingsTabView: View {
             settingsRow(
                 icon: "rectangle.inset.topright.filled",
                 title: "Screen Position",
-                subtitle: "Where the floating approval card appears on your active display."
+                subtitle: "Where the floating approval card appears on your active display.",
+                stackWhenCompact: true
             ) {
                 TraySegmentedControl(
                     options: hudPositionOptions,
@@ -499,8 +520,9 @@ struct SettingsTabView: View {
         } content: {
             settingsRow(
                 icon: "dollarsign.circle",
-                title: "Token Pricing Model",
-                subtitle: "Rate used to estimate USD savings across Overview and telemetry."
+                title: "Token Pricing Tool",
+                subtitle: "Coding tool rate used to estimate USD savings across Overview and telemetry.",
+                stackWhenCompact: true
             ) {
                 PricingModelPicker(
                     selectedPreset: appState.policy.pricingPreset,
@@ -584,45 +606,60 @@ struct SettingsTabView: View {
 
             GroupDivider(leadingInset: 42)
 
-            HStack(spacing: 10) {
-                Image(systemName: "key.horizontal")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(AirlockTheme.muted)
-                    .frame(width: 18)
+            Group {
+                if contentWidth < 540 {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack(spacing: 10) {
+                            Image(systemName: "key.horizontal")
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(AirlockTheme.muted)
+                                .frame(width: 18)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Airlock Pro License")
-                        .airlockType(.bodyMedium)
-                    Text(appState.policy.licenseKey != nil ? "Lifetime license active on this Mac." : "Enter your license key to activate Pro on this Mac.")
-                        .airlockType(.detail)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-                TextField("AIRLOCK-PRO-XXXX", text: $licenseInput)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundStyle(AirlockTheme.ink)
-                    .onSubmit {
-                        appState.saveLicenseKey(licenseInput)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("Airlock Pro License")
+                                    .airlockType(.bodyMedium)
+                                Text(appState.policy.licenseKey != nil ? "Lifetime license active on this Mac." : "Enter your license key to activate Pro on this Mac.")
+                                    .airlockType(.detail)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                        }
+                        HStack(spacing: 8) {
+                            licenseTextField
+                            Button("Save") {
+                                appState.saveLicenseKey(licenseInput)
+                            }
+                            .buttonStyle(QuietSecondaryButtonStyle())
+                            .fixedSize()
+                        }
+                        .padding(.leading, 28)
                     }
-                    .padding(.horizontal, 9)
-                    .frame(minWidth: 145, idealWidth: 180, maxWidth: 190)
-                    .frame(height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(AirlockTheme.recessedBg)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(AirlockTheme.border, lineWidth: 0.5)
-                            )
-                    )
+                } else {
+                    HStack(spacing: 10) {
+                        Image(systemName: "key.horizontal")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(AirlockTheme.muted)
+                            .frame(width: 18)
 
-                Button("Save") {
-                    appState.saveLicenseKey(licenseInput)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Airlock Pro License")
+                                .airlockType(.bodyMedium)
+                            Text(appState.policy.licenseKey != nil ? "Lifetime license active on this Mac." : "Enter your license key to activate Pro on this Mac.")
+                                .airlockType(.detail)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                        licenseTextField
+                            .frame(minWidth: 145, idealWidth: 180, maxWidth: 190)
+
+                        Button("Save") {
+                            appState.saveLicenseKey(licenseInput)
+                        }
+                        .buttonStyle(QuietSecondaryButtonStyle())
+                        .fixedSize()
+                    }
                 }
-                .buttonStyle(QuietSecondaryButtonStyle())
-                .fixedSize()
             }
             .tactileRow()
         }
@@ -746,28 +783,74 @@ struct SettingsTabView: View {
 
     // MARK: - Helpers
 
+    private var licenseTextField: some View {
+        TextField("AIRLOCK-PRO-XXXX", text: $licenseInput)
+            .textFieldStyle(.plain)
+            .font(.system(size: 11.5, design: .monospaced))
+            .foregroundStyle(AirlockTheme.ink)
+            .onSubmit {
+                appState.saveLicenseKey(licenseInput)
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(AirlockTheme.recessedBg)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(AirlockTheme.border, lineWidth: 0.5)
+                    )
+            )
+    }
+
     private func settingsRow<Control: View>(
         icon: String,
         title: String,
         subtitle: String,
+        stackWhenCompact: Bool = false,
         @ViewBuilder control: () -> Control
     ) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(AirlockTheme.muted)
-                .frame(width: 18)
+        let shouldStack = stackWhenCompact && contentWidth < 540
+        return Group {
+            if shouldStack {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(spacing: 10) {
+                        Image(systemName: icon)
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(AirlockTheme.muted)
+                            .frame(width: 18)
 
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .airlockType(.bodyMedium)
-                Text(subtitle)
-                    .airlockType(.detail)
-                    .fixedSize(horizontal: false, vertical: true)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title)
+                                .airlockType(.bodyMedium)
+                            Text(subtitle)
+                                .airlockType(.detail)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    }
+                    control()
+                        .padding(.leading, 28)
+                }
+            } else {
+                HStack(spacing: 10) {
+                    Image(systemName: icon)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(AirlockTheme.muted)
+                        .frame(width: 18)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title)
+                            .airlockType(.bodyMedium)
+                        Text(subtitle)
+                            .airlockType(.detail)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+
+                    control()
+                }
             }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-            control()
         }
         .tactileRow()
     }

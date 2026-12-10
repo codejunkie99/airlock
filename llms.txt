@@ -15,7 +15,7 @@
 - `airlock mcp [--root <dir>]`: Start the 3-tool stdio MCP server (`run`, `run_batch`, `session`)
 - `airlock proxy --name <name> -- <cmd...>`: Run transparent stdio MCP firewall, secret scrubber, and response capper
 - `airlock mcp-servers <list [--json] | wrap <agent> <server> | unwrap <agent> <server>>`: Discover and proxy-wrap third-party stdio MCP servers
-- `airlock hook <antigravity|claude-code|cursor|codex|windsurf|zcode>`: Evaluate native shell `PreToolUse` JSON on stdin (`# allow-shell` or `AIRLOCK_DISABLE_HOOK=1` bypasses)
+- `airlock hook <antigravity|claude-code|cursor|codex|windsurf>`: Evaluate native shell `PreToolUse` JSON on stdin (`# allow-shell` or `AIRLOCK_DISABLE_HOOK=1` bypasses)
 - `airlock checkpoint <list [--limit N] [--json] | create --cwd <dir> [--cmd <note>] [--client <name>] [--json] | diff <id> [--json] | rewind <id> [--json]>`: Manage zero-copy APFS workspace snapshots and atomic rewind
 - `airlock vault <list [--json] | set --name <name> --env <VAR> --value-stdin [--json] | delete <name> [--json]>`: Manage macOS Keychain Ghost Secrets (`com.airlock.mac.vault`)
 - `airlock policy <get | set [--mode active|strict|read_only|paused] [--secret-redaction bool] [--prompt-destructive bool] [--guard-force-push bool] [--guard-pipe-to-shell bool] [--guard-sensitive-paths bool] [--kernel-sandbox bool] [--touch-id-critical bool] [--auto-checkpoint bool] [--pricing <preset>] [--add-root <dir>] [--remove-root <dir>] [--remove-rule <id>] [--license-key <key>] | init-repo --cwd <dir>>`: Read/update global policy or create `airlock.toml`

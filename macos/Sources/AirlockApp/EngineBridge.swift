@@ -98,8 +98,8 @@ final class EngineBridge: @unchecked Sendable {
         return try JSONDecoder().decode(AirlockStatusPayload.self, from: data)
     }
 
-    func fetchUsageScan() async throws -> UsageScanReport {
-        let data = try await run(args: ["usage-scan", "--json"], timeoutSeconds: 45)
+    func fetchUsageScan(window: String = "all") async throws -> UsageScanReport {
+        let data = try await run(args: ["usage-scan", "--window", window, "--json"], timeoutSeconds: 45)
         return try JSONDecoder().decode(UsageScanReport.self, from: data)
     }
 

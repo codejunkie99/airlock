@@ -120,7 +120,7 @@ Airlock v${VERSION} for Apple Silicon macOS
 1. Drag Airlock.app into the Applications folder.
 2. Open Airlock from Applications. It lives in your macOS menu bar.
 3. Use the AI Agents tab to connect Claude Code, Cursor, Antigravity, Codex,
-   Claude Desktop, Windsurf, ZCode, or DSH with one click (automatic backups saved).
+   Claude Desktop, or Windsurf with one click (automatic backups saved).
 4. Optional: Click "Install CLI to ~/.local/bin/airlock" in Settings > CLI & Data
    to use the \`airlock\` CLI from Terminal.
 

@@ -106,6 +106,7 @@ struct AffectDropdownPicker<Value: Hashable, TriggerLabel: View>: View {
                     selection: selection,
                     menuMinWidth: menuMinWidth,
                     opensUpward: opensUpward,
+                    alignment: alignment,
                     keyboardState: state,
                     onChoose: { value in
                         controller.dismiss(animated: true)
@@ -117,7 +118,7 @@ struct AffectDropdownPicker<Value: Hashable, TriggerLabel: View>: View {
     }
 }
 
-// MARK: - Pricing Model Picker (Shared by Overview & Settings)
+// MARK: - Tool-Wise Pricing Picker (Shared by Overview & Settings)
 
 struct PricingModelPicker: View {
     let selectedPreset: String
@@ -130,7 +131,7 @@ struct PricingModelPicker: View {
             value: opt.id,
             title: opt.name,
             trailingDetail: opt.rateLabel,
-            icon: .brandLogo(opt.id)
+            icon: opt.icon
         )
     }
 
@@ -142,16 +143,16 @@ struct PricingModelPicker: View {
             selection: active.id,
             controlHeight: controlHeight,
             cornerRadius: 7,
-            menuMinWidth: 232,
+            menuMinWidth: 236,
             alignment: .trailing,
             onSelect: onSelect
         ) { isOpen in
             HStack(spacing: 6) {
-                BrandLogoGlyph(agentId: active.id, size: 13)
+                triggerIcon(active.icon)
 
                 ZStack(alignment: .leading) {
-                    // Reserve width for the widest label so switching presets never shifts the header
-                    Text(compactTrigger ? "Gemini · $15.00/M" : "Claude Sonnet · $15.00/M")
+                    // Reserve width for the widest tool label so switching presets never shifts the header
+                    Text(compactTrigger ? "Claude Code · $3.00/M" : "Claude Desktop · $3.00/M")
                         .font(.system(size: 12, weight: .medium))
                         .tracking(-0.08)
                         .monospacedDigit()
@@ -182,7 +183,22 @@ struct PricingModelPicker: View {
             }
         }
         .fixedSize()
-        .accessibilityLabel("Token pricing model: \(active.name) \(active.rateLabel)")
+        .accessibilityLabel("Token pricing tool: \(active.name) \(active.rateLabel)")
+    }
+
+    @ViewBuilder
+    private func triggerIcon(_ icon: DropdownLeadingIcon) -> some View {
+        switch icon {
+        case .brandLogo(let agentId):
+            BrandLogoGlyph(agentId: agentId, size: 13)
+        case .systemImage(let name):
+            Image(systemName: name)
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(AirlockTheme.ink.opacity(0.85))
+                .frame(width: 13, height: 13)
+        case .none:
+            EmptyView()
+        }
     }
 }
 
@@ -201,6 +217,7 @@ struct AffectDropdownMenuCard<Value: Hashable>: View {
     let selection: Value
     let menuMinWidth: CGFloat
     let opensUpward: Bool
+    let alignment: DropdownHorizontalAlignment
     @ObservedObject private var keyboardState: DropdownKeyboardState
     let onChoose: (Value) -> Void
 
@@ -212,6 +229,7 @@ struct AffectDropdownMenuCard<Value: Hashable>: View {
         selection: Value,
         menuMinWidth: CGFloat,
         opensUpward: Bool,
+        alignment: DropdownHorizontalAlignment,
         keyboardState: DropdownKeyboardState,
         onChoose: @escaping (Value) -> Void
     ) {
@@ -219,6 +237,7 @@ struct AffectDropdownMenuCard<Value: Hashable>: View {
         self.selection = selection
         self.menuMinWidth = menuMinWidth
         self.opensUpward = opensUpward
+        self.alignment = alignment
         self.keyboardState = keyboardState
         self.onChoose = onChoose
     }
@@ -227,14 +246,24 @@ struct AffectDropdownMenuCard<Value: Hashable>: View {
     init(
         previewOptions: [AffectDropdownOption<Value>],
         selection: Value,
-        menuMinWidth: CGFloat = 232
+        menuMinWidth: CGFloat = 236
     ) {
         self.options = previewOptions
         self.selection = selection
         self.menuMinWidth = menuMinWidth
         self.opensUpward = false
+        self.alignment = .trailing
         self.keyboardState = DropdownKeyboardState(highlightedIndex: nil)
         self.onChoose = { _ in }
+    }
+
+    private var originAnchor: UnitPoint {
+        switch (opensUpward, alignment) {
+        case (false, .leading): return .topLeading
+        case (false, .trailing): return .topTrailing
+        case (true, .leading): return .bottomLeading
+        case (true, .trailing): return .bottomTrailing
+        }
     }
 
     var body: some View {
@@ -308,7 +337,7 @@ struct AffectDropdownMenuCard<Value: Hashable>: View {
         .overlay(
             shape.strokeBorder(AirlockTheme.border, lineWidth: 0.5)
         )
-        .scaleEffect(isVisible ? 1.0 : 0.96, anchor: opensUpward ? .bottom : .top)
+        .scaleEffect(isVisible ? 1.0 : 0.96, anchor: originAnchor)
         .opacity(isVisible ? 1.0 : 0.0)
         .onAppear {
             guard !AirlockTheme.isStaticPreview else {
