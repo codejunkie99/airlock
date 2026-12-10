@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ServiceManagement
 import SwiftUI
 
 struct ActiveApproval: Identifiable {
@@ -29,9 +30,13 @@ final class AppState: ObservableObject {
     @Published var redactInput: String = ""
     @Published var redactReport: RedactionReport?
 
-    // Per-agent install options
+    // Per-agent install options (kept in sync with persisted preferences)
     @Published var installWithRules: Bool = true
     @Published var installHooks: Bool = true
+
+    // App settings & macOS login item state
+    @Published var preferences: AppPreferences
+    @Published var launchAtLoginStatus: LaunchAtLoginStatus
 
     // V2 Rewind, Keychain Ghost Vault & MCP Proxy state
     @Published var checkpointDiffs: [String: CheckpointDiff] = [:]
@@ -93,8 +98,18 @@ final class AppState: ObservableObject {
         status?.repoPolicy
     }
 
+    var dataDirectoryURL: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Airlock", isDirectory: true)
+    }
+
     init(startServices: Bool = true) {
         self.servicesEnabled = startServices
+        let loadedPrefs = startServices ? AppPreferences.load() : .defaults
+        self.preferences = loadedPrefs
+        self.installWithRules = loadedPrefs.installWithRules
+        self.installHooks = loadedPrefs.installHooks
+        self.launchAtLoginStatus = startServices ? LaunchAtLoginStatus.current() : .disabled
         self.cliInstalledOnPath = startServices ? EngineBridge.shared.isCliInstalledOnPath : true
         guard startServices else { return }
         startPolling()
@@ -108,9 +123,10 @@ final class AppState: ObservableObject {
     func startPolling() {
         guard servicesEnabled else { return }
         pollTask?.cancel()
+        let intervalSeconds = preferences.pollInterval.rawValue
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(4))
+                try? await Task.sleep(for: .seconds(intervalSeconds))
                 guard !Task.isCancelled, let self else { break }
                 await self.refresh(silent: true)
             }
@@ -511,13 +527,160 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - App Preferences & Settings Actions
+
+    func openSettings() {
+        requestedTab = .settings
+        onOpenCommandCenter?()
+    }
+
+    func applyAppearance() {
+        guard servicesEnabled else { return }
+        NSApp?.appearance = preferences.appearance.nsAppearance
+    }
+
+    private func persistPreferences() {
+        guard servicesEnabled else { return }
+        preferences.save()
+    }
+
+    func setAppearance(_ appearance: AppAppearance) {
+        preferences.appearance = appearance
+        persistPreferences()
+        applyAppearance()
+        showToast("Theme set to \(appearance.displayName)", accent: AirlockTheme.accent)
+    }
+
+    func setOpenWindowOnLaunch(_ enabled: Bool) {
+        preferences.openWindowOnLaunch = enabled
+        persistPreferences()
+        showToast(
+            enabled ? "Command Center opens on launch" : "Starts quietly in the menu bar",
+            accent: AirlockTheme.slate
+        )
+    }
+
+    func setShowMenuBarMetric(_ enabled: Bool) {
+        preferences.showMenuBarMetric = enabled
+        persistPreferences()
+    }
+
+    func setPollInterval(_ interval: PollIntervalOption) {
+        preferences.pollInterval = interval
+        persistPreferences()
+        startPolling()
+        showToast("Refresh cadence set to \(interval.displayName)", accent: AirlockTheme.slate)
+    }
+
+    func setApprovalSoundEnabled(_ enabled: Bool) {
+        preferences.approvalSoundEnabled = enabled
+        persistPreferences()
+        if enabled {
+            previewApprovalSound()
+        }
+    }
+
+    func setApprovalSound(_ sound: ApprovalAlertSound) {
+        preferences.approvalSound = sound
+        persistPreferences()
+        previewApprovalSound()
+    }
+
+    func previewApprovalSound() {
+        guard servicesEnabled else { return }
+        NSSound(named: preferences.approvalSound.soundName)?.play()
+    }
+
+    func setHudPosition(_ position: HudPosition) {
+        preferences.hudPosition = position
+        persistPreferences()
+        showToast("Approval HUD moved to \(position.displayName)", accent: AirlockTheme.accent)
+    }
+
+    func setInstallWithRules(_ enabled: Bool) {
+        installWithRules = enabled
+        preferences.installWithRules = enabled
+        persistPreferences()
+    }
+
+    func setInstallHooks(_ enabled: Bool) {
+        installHooks = enabled
+        preferences.installHooks = enabled
+        persistPreferences()
+    }
+
+    func refreshLaunchAtLoginStatus() {
+        guard servicesEnabled else { return }
+        launchAtLoginStatus = LaunchAtLoginStatus.current()
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        guard servicesEnabled else { return }
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            launchAtLoginStatus = .unavailable("Run from Airlock.app to register a macOS login item.")
+            showToast("Launch Airlock.app to enable launch at login", accent: AirlockTheme.amber)
+            return
+        }
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLoginStatus = LaunchAtLoginStatus.current()
+            switch launchAtLoginStatus {
+            case .enabled:
+                showToast("Launch at login enabled", accent: AirlockTheme.emerald)
+            case .requiresApproval:
+                showToast("Approve Airlock in System Settings > Login Items", accent: AirlockTheme.amber)
+            case .disabled:
+                showToast("Launch at login disabled", accent: AirlockTheme.slate)
+            case .unavailable(let reason):
+                showToast(reason, accent: AirlockTheme.amber)
+            }
+        } catch {
+            launchAtLoginStatus = LaunchAtLoginStatus.current()
+            showToast("Login item error: \(error.localizedDescription)", accent: AirlockTheme.crimson)
+        }
+    }
+
+    func openLoginItemsSettings() {
+        SMAppService.openSystemSettingsLoginItems()
+    }
+
+    func resetPreferences() {
+        preferences = .defaults
+        installWithRules = preferences.installWithRules
+        installHooks = preferences.installHooks
+        persistPreferences()
+        applyAppearance()
+        startPolling()
+        showToast("App preferences reset to defaults", accent: AirlockTheme.slate)
+    }
+
+    func openDataDirectoryInFinder() {
+        let dir = dataDirectoryURL
+        if !FileManager.default.fileExists(atPath: dir.path) {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        NSWorkspace.shared.open(dir)
+    }
+
+    func copyToClipboard(_ value: String, label: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(value, forType: .string)
+        showToast("Copied \(label)", accent: AirlockTheme.accent)
+    }
+
     // MARK: - Live Approval Queue
 
     func enqueueApproval(request: ApprovalRequest, respond: @escaping (ApprovalResponse) -> Void) {
         let item = ActiveApproval(request: request, createdAt: Date(), respond: respond)
         if activeApproval == nil {
             activeApproval = item
-            NSSound(named: NSSound.Name("Tink"))?.play()
+            if preferences.approvalSoundEnabled {
+                NSSound(named: preferences.approvalSound.soundName)?.play()
+            }
             onApprovalPresented?(item)
         } else {
             approvalQueue.append(item)

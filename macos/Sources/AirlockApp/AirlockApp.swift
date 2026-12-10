@@ -145,6 +145,15 @@ enum PreviewRenderer {
                 to: dir.appendingPathComponent("\(variant.prefix)_vault.png")
             )
 
+            demoState.requestedTab = .settings
+            render(
+                CommandCenterView(appState: demoState),
+                size: windowSize,
+                variant: variant,
+                restoreState: restoreDemoState,
+                to: dir.appendingPathComponent("\(variant.prefix)_settings.png")
+            )
+
             renderFitted(
                 MenuBarPopoverView(appState: demoState)
                     .fixedSize(horizontal: false, vertical: true),
@@ -1761,6 +1770,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         NSApp.setActivationPolicy(.accessory)
+        appState.applyAppearance()
 
         let hud = ApprovalHUDWindowController(appState: appState)
         let center = CommandCenterWindowController(appState: appState)
@@ -1787,7 +1797,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         Task {
             try? await Task.sleep(for: .milliseconds(450))
-            if !CommandLine.arguments.contains("--background") {
+            if !CommandLine.arguments.contains("--background") && appState.preferences.openWindowOnLaunch {
                 center.show()
             }
         }
@@ -1816,11 +1826,20 @@ struct AirlockMacApp: App {
             menuBarIcon
         }
         .menuBarExtraStyle(.window)
+        .commands {
+            CommandGroup(replacing: .appSettings) {
+                Button("Settings...") {
+                    delegate.appState.openSettings()
+                }
+                .keyboardShortcut(",", modifiers: .command)
+            }
+        }
     }
 
     private var menuBarIcon: some View {
         let pending = delegate.appState.activeApproval != nil
         let mode = delegate.appState.policy.mode
+        let showMetric = delegate.appState.preferences.showMenuBarMetric
         let symbol: String = {
             if pending { return "exclamationmark.shield.fill" }
             switch mode {
@@ -1830,8 +1849,25 @@ struct AirlockMacApp: App {
             case .paused: return "shield.slash"
             }
         }()
-        return Image(systemName: symbol)
-            .symbolRenderingMode(.hierarchical)
-            .accessibilityLabel("Airlock")
+        let metricText: String = {
+            if pending { return "Approve" }
+            switch mode {
+            case .readOnly: return "Read-Only"
+            case .paused: return "Paused"
+            case .strict, .active:
+                let saved = delegate.appState.totals.estTokensSaved
+                return saved > 0 ? Formatters.compactTokens(saved) : mode.displayName
+            }
+        }()
+        return HStack(spacing: 4) {
+            Image(systemName: symbol)
+                .symbolRenderingMode(.hierarchical)
+            if showMetric {
+                Text(metricText)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .monospacedDigit()
+            }
+        }
+        .accessibilityLabel("Airlock")
     }
 }

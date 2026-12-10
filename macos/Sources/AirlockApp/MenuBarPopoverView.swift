@@ -292,6 +292,16 @@ struct MenuBarPopoverView: View {
                 .help("Preview the floating firewall approval HUD")
 
                 Button {
+                    appState.openSettings()
+                } label: {
+                    Image(systemName: "gearshape")
+                        .font(.system(size: 11.5, weight: .medium))
+                }
+                .buttonStyle(QuietSecondaryButtonStyle(iconOnly: true))
+                .accessibilityLabel("Settings")
+                .help("Open Airlock Settings (⌘,)")
+
+                Button {
                     NSApp.terminate(nil)
                 } label: {
                     Image(systemName: "power")

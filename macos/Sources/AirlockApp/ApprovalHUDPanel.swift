@@ -32,7 +32,7 @@ final class ApprovalHUDWindowController {
             }
             existing.alphaValue = 1.0
             resizeToFit(existing)
-            positionTopRight(existing)
+            positionPanel(existing)
             existing.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -70,7 +70,7 @@ final class ApprovalHUDWindowController {
         panel.isMovableByWindowBackground = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.alphaValue = 1.0
-        positionTopRight(panel)
+        positionPanel(panel)
 
         self.panel = panel
         panel.makeKeyAndOrderFront(nil)
@@ -129,14 +129,28 @@ final class ApprovalHUDWindowController {
         window.setContentSize(NSSize(width: targetWidth, height: targetHeight))
     }
 
-    private func positionTopRight(_ window: NSWindow) {
+    private func positionPanel(_ window: NSWindow) {
         guard let screen = activeScreen() else { return }
         let vf = screen.visibleFrame
         let size = window.frame.size
-        // Keep the visible card ~20pt inset from the top-right visible frame while keeping shadow unclipped.
+        // Keep the visible card ~20pt inset from screen edges while keeping shadow unclipped.
         let inset = max(0, Self.shadowPadding - 20)
-        let x = max(vf.minX, vf.maxX - size.width + inset)
-        let y = max(vf.minY, vf.maxY - size.height + inset)
+        let x: CGFloat
+        let y: CGFloat
+        switch appState.preferences.hudPosition {
+        case .topRight:
+            x = max(vf.minX, vf.maxX - size.width + inset)
+            y = max(vf.minY, vf.maxY - size.height + inset)
+        case .topLeft:
+            x = max(vf.minX - inset, vf.minX)
+            y = max(vf.minY, vf.maxY - size.height + inset)
+        case .topCenter:
+            x = vf.midX - (size.width / 2)
+            y = max(vf.minY, vf.maxY - size.height + inset)
+        case .bottomRight:
+            x = max(vf.minX, vf.maxX - size.width + inset)
+            y = max(vf.minY - inset, vf.minY)
+        }
         window.setFrameOrigin(NSPoint(x: x, y: y))
     }
 }

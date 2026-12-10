@@ -11,15 +11,42 @@ DMG_NAME="${APP_NAME}-${VERSION}-arm64.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
 DOWNLOADS_DMG="$HOME/Downloads/$DMG_NAME"
 
-echo "==> [1/6] Building Rust engine (release arm64)..."
-(cd "$ROOT_DIR" && cargo build --release)
+FAST_UI=0
+RELAUNCH=0
+for arg in "$@"; do
+  case "$arg" in
+    --fast|--ui-only) FAST_UI=1 ;;
+    --relaunch) RELAUNCH=1 ;;
+    -h|--help)
+      echo "Usage: $0 [--fast|--ui-only] [--relaunch]"
+      echo "  --fast, --ui-only  Skip Rust/icon/DMG steps when artifacts already exist"
+      echo "  --relaunch         Quit any running Airlock.app and open the updated bundle"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 1
+      ;;
+  esac
+done
+
+if [[ "$FAST_UI" -eq 1 && -x "$ROOT_DIR/target/release/airlock" ]]; then
+  echo "==> [1/6] Reusing existing Rust engine binary (--fast)"
+else
+  echo "==> [1/6] Building Rust engine (release arm64)..."
+  (cd "$ROOT_DIR" && cargo build --release)
+fi
 
 echo "==> [2/6] Building native SwiftUI macOS app (release)..."
 (cd "$ROOT_DIR/macos" && swift build -c release)
 
-echo "==> [3/6] Generating sculpted AppIcon.icns..."
 mkdir -p "$DIST_DIR"
-swift "$ROOT_DIR/scripts/generate-icon.swift" "$DIST_DIR/AppIcon.icns"
+if [[ "$FAST_UI" -eq 1 && -f "$DIST_DIR/AppIcon.icns" ]]; then
+  echo "==> [3/6] Reusing existing AppIcon.icns (--fast)"
+else
+  echo "==> [3/6] Generating sculpted AppIcon.icns..."
+  swift "$ROOT_DIR/scripts/generate-icon.swift" "$DIST_DIR/AppIcon.icns"
+fi
 
 echo "==> [4/6] Assembling ${APP_NAME}.app bundle..."
 rm -rf "$APP_BUNDLE"
@@ -77,12 +104,16 @@ echo "==> [5/6] Signing ${APP_NAME}.app (ad-hoc)..."
 codesign --force --deep --sign - "$APP_BUNDLE"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
-echo "==> [6/6] Packaging ${DMG_NAME}..."
-rm -rf "$DMG_STAGING" "$DMG_PATH"
-mkdir -p "$DMG_STAGING"
-cp -R "$APP_BUNDLE" "$DMG_STAGING/"
-ln -s /Applications "$DMG_STAGING/Applications"
-cat > "$DMG_STAGING/README.txt" <<EOF
+if [[ "$FAST_UI" -eq 1 ]]; then
+  echo "==> [6/6] Skipping DMG packaging (--fast)"
+  echo "Updated app: $APP_BUNDLE"
+else
+  echo "==> [6/6] Packaging ${DMG_NAME}..."
+  rm -rf "$DMG_STAGING" "$DMG_PATH"
+  mkdir -p "$DMG_STAGING"
+  cp -R "$APP_BUNDLE" "$DMG_STAGING/"
+  ln -s /Applications "$DMG_STAGING/Applications"
+  cat > "$DMG_STAGING/README.txt" <<EOF
 Airlock v${VERSION} for Apple Silicon macOS
 ===========================================
 
@@ -90,7 +121,7 @@ Airlock v${VERSION} for Apple Silicon macOS
 2. Open Airlock from Applications. It lives in your macOS menu bar.
 3. Use the AI Agents tab to connect Claude Code, Cursor, Antigravity, Codex,
    Claude Desktop, Windsurf, ZCode, or DSH with one click (automatic backups saved).
-4. Optional: Click "Install CLI to ~/.local/bin/airlock" in Diagnostics & Pro
+4. Optional: Click "Install CLI to ~/.local/bin/airlock" in Settings > CLI & Data
    to use the \`airlock\` CLI from Terminal.
 
 Note on local builds:
@@ -98,17 +129,25 @@ This build is ad-hoc signed for local use. For public distribution outside your
 own Mac, sign with an Apple Developer ID certificate and notarize via notarytool.
 EOF
 
-hdiutil create \
-  -volname "Airlock" \
-  -srcfolder "$DMG_STAGING" \
-  -ov \
-  -format UDZO \
-  "$DMG_PATH" >/dev/null
+  hdiutil create \
+    -volname "Airlock" \
+    -srcfolder "$DMG_STAGING" \
+    -ov \
+    -format UDZO \
+    "$DMG_PATH" >/dev/null
 
-rm -rf "$DMG_STAGING"
-hdiutil verify "$DMG_PATH" >/dev/null
-cp -f "$DMG_PATH" "$DOWNLOADS_DMG"
+  rm -rf "$DMG_STAGING"
+  hdiutil verify "$DMG_PATH" >/dev/null
+  cp -f "$DMG_PATH" "$DOWNLOADS_DMG"
 
-echo "Built app: $APP_BUNDLE"
-echo "Built DMG: $DMG_PATH"
-echo "Copied to: $DOWNLOADS_DMG"
+  echo "Built app: $APP_BUNDLE"
+  echo "Built DMG: $DMG_PATH"
+  echo "Copied to: $DOWNLOADS_DMG"
+fi
+
+if [[ "$RELAUNCH" -eq 1 ]]; then
+  echo "==> Relaunching ${APP_NAME}.app..."
+  pkill -x "$APP_NAME" || true
+  sleep 0.4
+  open "$APP_BUNDLE"
+fi

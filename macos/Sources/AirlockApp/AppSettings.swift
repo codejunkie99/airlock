@@ -1,0 +1,224 @@
+import AppKit
+import Foundation
+import ServiceManagement
+
+enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
+    case system
+    case light
+    case dark
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .system: return "System"
+        case .light: return "Light"
+        case .dark: return "Dark"
+        }
+    }
+
+    var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+}
+
+enum HudPosition: String, CaseIterable, Identifiable, Sendable {
+    case topRight
+    case topLeft
+    case topCenter
+    case bottomRight
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .topRight: return "Top Right"
+        case .topLeft: return "Top Left"
+        case .topCenter: return "Top Center"
+        case .bottomRight: return "Bottom Right"
+        }
+    }
+}
+
+enum ApprovalAlertSound: String, CaseIterable, Identifiable, Sendable {
+    case tink = "Tink"
+    case glass = "Glass"
+    case ping = "Ping"
+    case pop = "Pop"
+    case hero = "Hero"
+    case submarine = "Submarine"
+
+    var id: String { rawValue }
+
+    var displayName: String { rawValue }
+
+    var soundName: NSSound.Name {
+        NSSound.Name(rawValue)
+    }
+}
+
+enum PollIntervalOption: Int, CaseIterable, Identifiable, Sendable {
+    case fast = 2
+    case balanced = 4
+    case battery = 10
+
+    var id: Int { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .fast: return "2s"
+        case .balanced: return "4s"
+        case .battery: return "10s"
+        }
+    }
+}
+
+enum LaunchAtLoginStatus: Equatable, Sendable {
+    case enabled
+    case disabled
+    case requiresApproval
+    case unavailable(String)
+
+    var isOn: Bool {
+        switch self {
+        case .enabled, .requiresApproval:
+            return true
+        case .disabled, .unavailable:
+            return false
+        }
+    }
+
+    var badgeLabel: String? {
+        switch self {
+        case .enabled: return "Active"
+        case .disabled: return nil
+        case .requiresApproval: return "Needs approval"
+        case .unavailable: return "App bundle required"
+        }
+    }
+
+    var badgeTone: SoftTone {
+        switch self {
+        case .enabled: return .success
+        case .disabled: return .neutral
+        case .requiresApproval: return .warning
+        case .unavailable: return .neutral
+        }
+    }
+
+    static func current() -> LaunchAtLoginStatus {
+        guard Bundle.main.bundleURL.pathExtension == "app" else {
+            return .unavailable("Run from Airlock.app to register a macOS login item.")
+        }
+        switch SMAppService.mainApp.status {
+        case .enabled:
+            return .enabled
+        case .requiresApproval:
+            return .requiresApproval
+        case .notRegistered:
+            return .disabled
+        case .notFound:
+            return .unavailable("Move Airlock.app to Applications to enable launch at login.")
+        @unknown default:
+            return .disabled
+        }
+    }
+}
+
+enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
+    case general = "General"
+    case hud = "HUD & Alerts"
+    case protection = "Protection"
+    case system = "CLI & Data"
+
+    var id: String { rawValue }
+}
+
+struct AppPreferences: Equatable, Sendable {
+    var appearance: AppAppearance
+    var openWindowOnLaunch: Bool
+    var showMenuBarMetric: Bool
+    var pollInterval: PollIntervalOption
+    var approvalSoundEnabled: Bool
+    var approvalSound: ApprovalAlertSound
+    var hudPosition: HudPosition
+    var installWithRules: Bool
+    var installHooks: Bool
+
+    static let defaults = AppPreferences(
+        appearance: .system,
+        openWindowOnLaunch: true,
+        showMenuBarMetric: false,
+        pollInterval: .balanced,
+        approvalSoundEnabled: true,
+        approvalSound: .tink,
+        hudPosition: .topRight,
+        installWithRules: true,
+        installHooks: true
+    )
+
+    private enum Keys {
+        static let appearance = "airlock.pref.appearance"
+        static let openWindowOnLaunch = "airlock.pref.openWindowOnLaunch"
+        static let showMenuBarMetric = "airlock.pref.showMenuBarMetric"
+        static let pollInterval = "airlock.pref.pollInterval"
+        static let approvalSoundEnabled = "airlock.pref.approvalSoundEnabled"
+        static let approvalSound = "airlock.pref.approvalSound"
+        static let hudPosition = "airlock.pref.hudPosition"
+        static let installWithRules = "airlock.pref.installWithRules"
+        static let installHooks = "airlock.pref.installHooks"
+    }
+
+    static func load(from store: UserDefaults = .standard) -> AppPreferences {
+        var prefs = AppPreferences.defaults
+
+        if let raw = store.string(forKey: Keys.appearance),
+           let parsed = AppAppearance(rawValue: raw) {
+            prefs.appearance = parsed
+        }
+        if store.object(forKey: Keys.openWindowOnLaunch) != nil {
+            prefs.openWindowOnLaunch = store.bool(forKey: Keys.openWindowOnLaunch)
+        }
+        if store.object(forKey: Keys.showMenuBarMetric) != nil {
+            prefs.showMenuBarMetric = store.bool(forKey: Keys.showMenuBarMetric)
+        }
+        if store.object(forKey: Keys.pollInterval) != nil,
+           let parsed = PollIntervalOption(rawValue: store.integer(forKey: Keys.pollInterval)) {
+            prefs.pollInterval = parsed
+        }
+        if store.object(forKey: Keys.approvalSoundEnabled) != nil {
+            prefs.approvalSoundEnabled = store.bool(forKey: Keys.approvalSoundEnabled)
+        }
+        if let raw = store.string(forKey: Keys.approvalSound),
+           let parsed = ApprovalAlertSound(rawValue: raw) {
+            prefs.approvalSound = parsed
+        }
+        if let raw = store.string(forKey: Keys.hudPosition),
+           let parsed = HudPosition(rawValue: raw) {
+            prefs.hudPosition = parsed
+        }
+        if store.object(forKey: Keys.installWithRules) != nil {
+            prefs.installWithRules = store.bool(forKey: Keys.installWithRules)
+        }
+        if store.object(forKey: Keys.installHooks) != nil {
+            prefs.installHooks = store.bool(forKey: Keys.installHooks)
+        }
+        return prefs
+    }
+
+    func save(to store: UserDefaults = .standard) {
+        store.set(appearance.rawValue, forKey: Keys.appearance)
+        store.set(openWindowOnLaunch, forKey: Keys.openWindowOnLaunch)
+        store.set(showMenuBarMetric, forKey: Keys.showMenuBarMetric)
+        store.set(pollInterval.rawValue, forKey: Keys.pollInterval)
+        store.set(approvalSoundEnabled, forKey: Keys.approvalSoundEnabled)
+        store.set(approvalSound.rawValue, forKey: Keys.approvalSound)
+        store.set(hudPosition.rawValue, forKey: Keys.hudPosition)
+        store.set(installWithRules, forKey: Keys.installWithRules)
+        store.set(installHooks, forKey: Keys.installHooks)
+    }
+}

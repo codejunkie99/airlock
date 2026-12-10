@@ -8,6 +8,9 @@ enum CommandTab: String, CaseIterable, Identifiable {
     case firewall = "Firewall"
     case rewind = "Rewind & MCP"
     case vault = "Vault & System"
+    case settings = "Settings"
+
+    static let primaryTabs: [CommandTab] = [.overview, .agents, .firewall, .rewind, .vault]
 
     var id: String { rawValue }
 
@@ -18,6 +21,7 @@ enum CommandTab: String, CaseIterable, Identifiable {
         case .firewall: return "shield.lefthalf.filled"
         case .rewind: return "arrow.counterclockwise.circle"
         case .vault: return "lock.doc"
+        case .settings: return "gearshape"
         }
     }
 }
@@ -51,6 +55,8 @@ struct CommandCenterView: View {
                             RewindMcpTabView(appState: appState)
                         case .vault:
                             VaultSystemTabView(appState: appState)
+                        case .settings:
+                            SettingsTabView(appState: appState)
                         }
                     }
                     .frame(maxWidth: 760, alignment: .leading)
@@ -115,6 +121,10 @@ struct CommandCenterView: View {
                     .keyboardShortcut("4", modifiers: .command)
                 Button("Vault & System") { appState.requestedTab = .vault }
                     .keyboardShortcut("5", modifiers: .command)
+                Button("Settings") { appState.requestedTab = .settings }
+                    .keyboardShortcut("6", modifiers: .command)
+                Button("Settings Shortcut") { appState.requestedTab = .settings }
+                    .keyboardShortcut(",", modifiers: .command)
                 Button("Refresh") { Task { await appState.refresh() } }
                     .keyboardShortcut("r", modifiers: .command)
             }
@@ -158,7 +168,7 @@ struct CommandCenterView: View {
 
             // Primary navigation
             VStack(spacing: 2) {
-                ForEach(CommandTab.allCases) { tab in
+                ForEach(CommandTab.primaryTabs) { tab in
                     SidebarNavItem(
                         tab: tab,
                         selected: appState.requestedTab == tab,
@@ -172,6 +182,19 @@ struct CommandCenterView: View {
             .padding(.horizontal, 10)
 
             Spacer()
+
+            // Pinned Settings menu entry
+            SidebarNavItem(
+                tab: .settings,
+                selected: appState.requestedTab == .settings,
+                badgeCount: nil,
+                badgeTone: .neutral,
+                shortcutHint: "⌘,"
+            ) {
+                appState.requestedTab = .settings
+            }
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
 
             // Live status footer
             VStack(alignment: .leading, spacing: 10) {
@@ -224,6 +247,8 @@ struct CommandCenterView: View {
             return appState.checkpoints.isEmpty ? nil : appState.checkpoints.count
         case .vault:
             return appState.totals.secretsRedacted > 0 ? Int(clamping: appState.totals.secretsRedacted) : nil
+        case .settings:
+            return nil
         }
     }
 
@@ -239,6 +264,8 @@ struct CommandCenterView: View {
             return .neutral
         case .vault:
             return .warning
+        case .settings:
+            return .neutral
         }
     }
 }
@@ -248,6 +275,7 @@ private struct SidebarNavItem: View {
     let selected: Bool
     let badgeCount: Int?
     let badgeTone: SoftTone
+    var shortcutHint: String? = nil
     let action: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -280,6 +308,9 @@ private struct SidebarNavItem: View {
 
                 if let badgeCount {
                     SoftBadge(tone: badgeTone, size: .sm, count: badgeCount)
+                        .fixedSize()
+                } else if let shortcutHint {
+                    Keycap(shortcutHint)
                         .fixedSize()
                 }
             }
@@ -1061,7 +1092,10 @@ struct AgentsTabView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                Toggle("", isOn: $appState.installWithRules)
+                Toggle("", isOn: Binding(
+                    get: { appState.installWithRules },
+                    set: { appState.setInstallWithRules($0) }
+                ))
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .tint(AirlockTheme.accent)
@@ -1079,7 +1113,10 @@ struct AgentsTabView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                Toggle("", isOn: $appState.installHooks)
+                Toggle("", isOn: Binding(
+                    get: { appState.installHooks },
+                    set: { appState.setInstallHooks($0) }
+                ))
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .tint(AirlockTheme.accent)
