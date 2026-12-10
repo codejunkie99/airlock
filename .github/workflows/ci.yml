@@ -1,0 +1,90 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  macos-arm64-ci:
+    name: macOS arm64 Rust, SwiftUI & MCP Schema
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable + clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+          components: clippy
+
+      - name: Run Rust unit & integration tests
+        run: cargo test --locked
+
+      - name: Run Clippy (zero warnings)
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Build release Rust binary
+        run: cargo build --release --locked
+
+      - name: Build native SwiftUI macOS app (warnings as errors)
+        working-directory: macos
+        run: swift build -c release -Xswiftc -warnings-as-errors
+
+      - name: Verify CLI version & MCP tools/list schema
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./target/release/airlock --version
+          python3 - <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          proc = subprocess.Popen(
+              ["./target/release/airlock", "mcp"],
+              stdin=subprocess.PIPE,
+              stdout=subprocess.PIPE,
+              stderr=subprocess.PIPE,
+              text=True,
+          )
+          try:
+              init_msg = json.dumps({
+                  "jsonrpc": "2.0",
+                  "id": 1,
+                  "method": "initialize",
+                  "params": {
+                      "protocolVersion": "2024-11-05",
+                      "capabilities": {},
+                      "clientInfo": {"name": "ci", "version": "1.0"},
+                  },
+              })
+              proc.stdin.write(init_msg + "\n")
+              proc.stdin.flush()
+              init_resp = proc.stdout.readline()
+              if not init_resp:
+                  sys.exit("No initialize response from airlock mcp")
+
+              proc.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+              proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}) + "\n")
+              proc.stdin.flush()
+              list_resp = proc.stdout.readline()
+              if not list_resp:
+                  sys.exit("No tools/list response from airlock mcp")
+
+              proc.stdin.close()
+              parsed = json.loads(list_resp)
+              names = [t["name"] for t in parsed["result"]["tools"]]
+              if names != ["run", "run_batch", "session"]:
+                  sys.exit(f"Unexpected MCP tools: {names}")
+              if '"anyOf"' in list_resp or '"oneOf"' in list_resp:
+                  sys.exit("MCP schema contains forbidden anyOf/oneOf")
+              print(f"MCP schema OK: {len(names)} tools ({', '.join(names)}), 0 anyOf, 0 oneOf")
+          finally:
+              proc.terminate()
+              try:
+                  proc.wait(timeout=5)
+              except subprocess.TimeoutExpired:
+                  proc.kill()
+          PY

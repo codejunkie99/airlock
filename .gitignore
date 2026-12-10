@@ -1,0 +1,29 @@
+# Rust build output
+/target
+/dist
+
+# Binaries, symbols, and backups
+*.exe
+*.pdb
+*.bak
+*.airlock.bak
+*.old.*
+
+# Secrets, logs, and temporary spill files
+.env
+.env.*
+*.log
+airlock-out-*.txt
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+# macOS SwiftPM build output
+/macos/.build/
+/macos/.swiftpm/
+
+# Website local tooling and unused draft footage
+/website/.taste-skill/
+/website/assets/servicing-mission-4-atlantis-cargo-bay-carrier*

@@ -1,0 +1,55 @@
+[
+  {
+    "ref": "commons:24425543",
+    "file": "assets/hatch-for-mir-station-mma-2011-2.jpg",
+    "title": "Hatch for Mir station (MMA 2011) (2)",
+    "creator": "Armael",
+    "licence": "CC0",
+    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "source": "Wikimedia Commons",
+    "page": "https://commons.wikimedia.org/wiki/File:Hatch_for_Mir_station_(MMA_2011)_(2).JPG"
+  },
+  {
+    "ref": "commons:24425544",
+    "file": "assets/hatch-for-mir-station-mma-2011-1.jpg",
+    "title": "Hatch for Mir station (MMA 2011) (1)",
+    "creator": "Armael",
+    "licence": "CC0",
+    "licenceUrl": "https://creativecommons.org/publicdomain/zero/1.0/deed.en",
+    "source": "Wikimedia Commons",
+    "page": "https://commons.wikimedia.org/wiki/File:Hatch_for_Mir_station_(MMA_2011)_(1).JPG"
+  },
+  {
+    "ref": "commons:9696923",
+    "file": "assets/sts132-hatch-closure.jpg",
+    "title": "STS132 Hatch Closure",
+    "creator": "NASA/Jim Grossmann",
+    "licence": "public domain",
+    "licenceUrl": "https://creativecommons.org/publicdomain/mark/1.0/",
+    "source": "Wikimedia Commons",
+    "page": "https://commons.wikimedia.org/wiki/File:STS132_Hatch_Closure.jpg"
+  },
+  {
+    "ref": "commons:15276681",
+    "file": "assets/sts-134-eva1-andrew-feustel-enters-the.jpg",
+    "title": "STS-134 EVA1 Andrew Feustel enters the Quest airlock",
+    "creator": "NASA",
+    "licence": "public domain",
+    "licenceUrl": "https://creativecommons.org/publicdomain/mark/1.0/",
+    "source": "Wikimedia Commons",
+    "page": "https://commons.wikimedia.org/wiki/File:STS-134_EVA1_Andrew_Feustel_enters_the_Quest_airlock.jpg"
+  },
+  {
+    "ref": "nasa:GSFC_20170802_m12602_Dellingr_deploymentphotoseq",
+    "file": "assets/nasa-set-to-launch-shoebox-sized-satellite.mp4",
+    "poster": "assets/nasa-set-to-launch-shoebox-sized-satellite-poster.jpg",
+    "kind": "video",
+    "duration": 10,
+    "title": "NASA Set To Launch Shoebox-sized Satellite Studying Earth's Upper Atmosphere: B-Roll 1",
+    "creator": "Joy Ng, Emil Lawrence Kepko, Charles E. Clagett, Lori J. Kepko (NASA GSFC)",
+    "licence": "public domain (NASA)",
+    "licenceUrl": "https://www.nasa.gov/nasa-brand-center/images-and-media/",
+    "source": "NASA Image and Video Library",
+    "page": "https://images.nasa.gov/details/GSFC_20170802_m12602_Dellingr_deploymentphotoseq"
+  }
+]
