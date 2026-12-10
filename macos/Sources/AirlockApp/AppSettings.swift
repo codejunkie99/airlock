@@ -138,6 +138,25 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
     var id: String { rawValue }
 }
 
+struct PricingModelOption: Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let shortName: String
+    let rateLabel: String
+
+    static let all: [PricingModelOption] = [
+        PricingModelOption(id: "claude-sonnet", name: "Claude Sonnet", shortName: "Sonnet", rateLabel: "$3.00/M"),
+        PricingModelOption(id: "claude-opus", name: "Claude Opus", shortName: "Opus", rateLabel: "$15.00/M"),
+        PricingModelOption(id: "gpt-5", name: "GPT-5", shortName: "GPT-5", rateLabel: "$2.50/M"),
+        PricingModelOption(id: "gemini-pro", name: "Gemini Pro", shortName: "Gemini", rateLabel: "$1.25/M")
+    ]
+
+    static func resolve(_ presetId: String) -> PricingModelOption {
+        let key = presetId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return all.first(where: { $0.id == key }) ?? all[0]
+    }
+}
+
 struct AppPreferences: Equatable, Sendable {
     var appearance: AppAppearance
     var openWindowOnLaunch: Bool

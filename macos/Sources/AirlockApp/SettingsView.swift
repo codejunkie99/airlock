@@ -26,12 +26,13 @@ struct SettingsTabView: View {
         TraySegmentedOption(value: $0, label: $0.displayName)
     }
 
-    private let pricingOptions: [(String, String)] = [
-        ("claude-sonnet", "Sonnet ($3/M)"),
-        ("claude-opus", "Opus ($15/M)"),
-        ("gpt-5", "GPT-5 ($2.5/M)"),
-        ("gemini-pro", "Gemini ($1.25/M)")
-    ]
+    private let soundDropdownOptions: [AffectDropdownOption<ApprovalAlertSound>] = ApprovalAlertSound.allCases.map { sound in
+        AffectDropdownOption(
+            value: sound,
+            title: sound.displayName,
+            icon: .systemImage("speaker.wave.2")
+        )
+    }
 
     var body: some View {
         // Page Header
@@ -288,14 +289,20 @@ struct SettingsTabView: View {
                     subtitle: "Choose the macOS system sound used for incoming approval prompts."
                 ) {
                     HStack(spacing: 8) {
-                        Menu {
-                            ForEach(ApprovalAlertSound.allCases) { sound in
-                                Button(sound.displayName) {
-                                    appState.setApprovalSound(sound)
-                                }
-                            }
-                        } label: {
+                        AffectDropdownPicker(
+                            options: soundDropdownOptions,
+                            selection: appState.preferences.approvalSound,
+                            controlHeight: 28,
+                            cornerRadius: 7,
+                            menuMinWidth: 168,
+                            alignment: .trailing
+                        ) { sound in
+                            appState.setApprovalSound(sound)
+                        } label: { isOpen in
                             HStack(spacing: 6) {
+                                Image(systemName: "speaker.wave.2")
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(AirlockTheme.muted)
                                 Text(appState.preferences.approvalSound.displayName)
                                     .font(.system(size: 12, weight: .medium))
                                     .tracking(-0.08)
@@ -303,12 +310,9 @@ struct SettingsTabView: View {
                                     .lineLimit(1)
                                 Image(systemName: "chevron.up.chevron.down")
                                     .font(.system(size: 9, weight: .semibold))
-                                    .foregroundStyle(AirlockTheme.muted)
+                                    .foregroundStyle(isOpen ? AirlockTheme.ink : AirlockTheme.muted)
                             }
                         }
-                        .menuStyle(.button)
-                        .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 28, cornerRadius: 7))
-                        .menuIndicator(.hidden)
                         .fixedSize()
 
                         Button {
@@ -484,28 +488,13 @@ struct SettingsTabView: View {
                 title: "Token Pricing Model",
                 subtitle: "Rate used to estimate USD savings across Overview and telemetry."
             ) {
-                let activeLabel = pricingOptions.first(where: { $0.0 == appState.policy.pricingPreset })?.1 ?? "Sonnet ($3/M)"
-                Menu {
-                    ForEach(pricingOptions, id: \.0) { opt in
-                        Button(opt.1) { appState.setPricingPreset(opt.0) }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        BrandLogoGlyph(agentId: appState.policy.pricingPreset, size: 13)
-                        Text(activeLabel)
-                            .font(.system(size: 12, weight: .medium))
-                            .tracking(-0.08)
-                            .foregroundStyle(AirlockTheme.ink)
-                            .lineLimit(1)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(AirlockTheme.muted)
-                    }
+                PricingModelPicker(
+                    selectedPreset: appState.policy.pricingPreset,
+                    controlHeight: 28,
+                    compactTrigger: false
+                ) { preset in
+                    appState.setPricingPreset(preset)
                 }
-                .menuStyle(.button)
-                .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 28, cornerRadius: 7))
-                .menuIndicator(.hidden)
-                .fixedSize()
             }
 
             GroupDivider(leadingInset: 42)

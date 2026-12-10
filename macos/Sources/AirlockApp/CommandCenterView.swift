@@ -349,13 +349,6 @@ struct OverviewTabView: View {
     @ObservedObject var appState: AppState
     @State private var hoveredSparkPoint: SparkPoint?
 
-    private let pricingOptions: [(String, String)] = [
-        ("claude-sonnet", "Sonnet ($3/M)"),
-        ("claude-opus", "Opus ($15/M)"),
-        ("gpt-5", "GPT-5 ($2.5/M)"),
-        ("gemini-pro", "Gemini ($1.25/M)")
-    ]
-
     private let windowOptions: [TraySegmentedOption<String>] = [
         TraySegmentedOption(value: "24h", label: "24h"),
         TraySegmentedOption(value: "7d", label: "7d"),
@@ -402,38 +395,13 @@ struct OverviewTabView: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 8) {
-                Menu {
-                    ForEach(pricingOptions, id: \.0) { opt in
-                        Button(opt.1) { appState.setPricingPreset(opt.0) }
-                    }
-                } label: {
-                    let activeLabel = pricingOptions.first(where: { $0.0 == appState.policy.pricingPreset })?.1 ?? "Sonnet ($3/M)"
-                    HStack(spacing: 6) {
-                        BrandLogoGlyph(
-                            agentId: appState.policy.pricingPreset,
-                            size: 13
-                        )
-                        ZStack(alignment: .leading) {
-                            Text("Gemini ($1.25/M)")
-                                .font(.system(size: 12, weight: .medium))
-                                .tracking(-0.08)
-                                .lineLimit(1)
-                                .hidden()
-                            Text(activeLabel)
-                                .font(.system(size: 12, weight: .medium))
-                                .tracking(-0.08)
-                                .foregroundStyle(AirlockTheme.ink)
-                                .lineLimit(1)
-                        }
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(AirlockTheme.muted)
-                    }
+                PricingModelPicker(
+                    selectedPreset: appState.policy.pricingPreset,
+                    controlHeight: 29,
+                    compactTrigger: true
+                ) { preset in
+                    appState.setPricingPreset(preset)
                 }
-                .menuStyle(.button)
-                .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 29, cornerRadius: 7))
-                .menuIndicator(.hidden)
-                .fixedSize()
 
                 TraySegmentedControl(
                     options: windowOptions,

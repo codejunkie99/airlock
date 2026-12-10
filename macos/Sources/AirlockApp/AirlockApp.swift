@@ -154,6 +154,36 @@ enum PreviewRenderer {
                 to: dir.appendingPathComponent("\(variant.prefix)_settings.png")
             )
 
+            let pricingPreviewOpts = PricingModelOption.all.map { opt in
+                AffectDropdownOption(
+                    value: opt.id,
+                    title: opt.name,
+                    trailingDetail: opt.rateLabel,
+                    icon: .brandLogo(opt.id)
+                )
+            }
+            renderFitted(
+                VStack(alignment: .trailing, spacing: 6) {
+                    PricingModelPicker(
+                        selectedPreset: "gemini-pro",
+                        controlHeight: 29,
+                        compactTrigger: true,
+                        onSelect: { _ in }
+                    )
+                    AffectDropdownMenuCard(
+                        previewOptions: pricingPreviewOpts,
+                        selection: "gemini-pro",
+                        menuMinWidth: 232
+                    )
+                }
+                .padding(24)
+                .background(AirlockTheme.windowBg),
+                minSize: CGSize(width: 280, height: 220),
+                variant: variant,
+                restoreState: restoreDemoState,
+                to: dir.appendingPathComponent("\(variant.prefix)_dropdown.png")
+            )
+
             renderFitted(
                 MenuBarPopoverView(appState: demoState)
                     .fixedSize(horizontal: false, vertical: true),
