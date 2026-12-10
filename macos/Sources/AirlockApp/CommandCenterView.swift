@@ -991,6 +991,7 @@ struct OverviewTabView: View {
         HStack(spacing: 8) {
             PricingModelPicker(
                 selectedPreset: appState.policy.pricingPreset,
+                liveTools: appState.livePricingTools,
                 controlHeight: 29,
                 compactTrigger: true
             ) { preset in

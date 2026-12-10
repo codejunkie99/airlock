@@ -1,0 +1,50 @@
+name: Dynamic Pricing Sync
+
+on:
+  schedule:
+    # Daily check at 06:00 UTC using conditional ETag (HTTP 304 when unchanged)
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Bypass cached ETag and re-parse full upstream pricing registry"
+        type: boolean
+        default: false
+  repository_dispatch:
+    types:
+      - pricing-update-check
+
+permissions:
+  contents: write
+
+concurrency:
+  group: dynamic-pricing-sync
+  cancel-in-progress: true
+
+jobs:
+  sync-pricing:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run conditional ETag pricing sync
+        id: sync
+        run: |
+          TRIGGER="${GITHUB_EVENT_NAME}"
+          FORCE_FLAG=""
+          if [ "${{ inputs.force }}" = "true" ]; then
+            FORCE_FLAG="--force"
+          fi
+          python3 scripts/sync-pricing.py --output pricing.json --trigger "github_${TRIGGER}" ${FORCE_FLAG}
+
+      - name: Commit updated pricing.json if rates changed
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          git config user.name "airlock-pricing-bot[bot]"
+          git config user.email "airlock-pricing-bot@users.noreply.github.com"
+          git add pricing.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(pricing): ${{ steps.sync.outputs.summary }}"
+            git push
+          fi

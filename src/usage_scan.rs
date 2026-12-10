@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -135,6 +135,10 @@ pub struct UsageScanReport {
     pub license_price_usd: f64,
     pub payback_multiple: f64,
     pub est_days_to_payback: Option<u64>,
+    pub pricing_source: String,
+    pub pricing_updated_at_ms: u64,
+    #[serde(default)]
+    pub unknown_models_seen: Vec<String>,
     pub providers: Vec<ProviderUsageEntry>,
     pub sources: Vec<SourceUsageEntry>,
 }
@@ -222,6 +226,7 @@ struct ScanAccumulator {
     sources: BTreeMap<String, AggSource>,
     min_mtime_secs: Option<u64>,
     max_mtime_secs: Option<u64>,
+    unknown_models: BTreeSet<String>,
 }
 
 impl ScanAccumulator {
@@ -255,7 +260,10 @@ impl ScanAccumulator {
             return;
         }
         let provider_id = classify_provider(&clean_model, provider_hint);
-        let rates = rates_for_model(&clean_model, provider_id);
+        let (rates, matched_catalog) = rates_for_model(&clean_model, provider_id);
+        if !matched_catalog && clean_model != "unknown" {
+            self.unknown_models.insert(clean_model.clone());
+        }
         let spend = rates.spend_usd(bucket);
         let ctx_spend = rates.context_spend_usd(bucket);
 
@@ -368,88 +376,17 @@ fn provider_display_name(id: &str) -> &'static str {
     }
 }
 
-fn rates_for_model(model: &str, provider_id: &str) -> ModelRates {
-    let m = model.to_ascii_lowercase();
-    match provider_id {
-        "anthropic" => {
-            if m.contains("haiku") {
-                ModelRates {
-                    input_per_m: 0.80,
-                    cached_read_per_m: 0.08,
-                    cache_write_per_m: 1.00,
-                    output_per_m: 4.00,
-                }
-            } else if m.contains("opus-3") || m.contains("opus-4-0") || m.contains("opus-4-1") {
-                ModelRates {
-                    input_per_m: 15.00,
-                    cached_read_per_m: 1.50,
-                    cache_write_per_m: 18.75,
-                    output_per_m: 75.00,
-                }
-            } else if m.contains("opus") {
-                ModelRates {
-                    input_per_m: 5.00,
-                    cached_read_per_m: 0.50,
-                    cache_write_per_m: 6.25,
-                    output_per_m: 25.00,
-                }
-            } else {
-                ModelRates {
-                    input_per_m: 3.00,
-                    cached_read_per_m: 0.30,
-                    cache_write_per_m: 3.75,
-                    output_per_m: 15.00,
-                }
-            }
-        }
-        "google" => {
-            if m.contains("flash") || m.contains("lite") {
-                ModelRates {
-                    input_per_m: 0.15,
-                    cached_read_per_m: 0.0375,
-                    cache_write_per_m: 0.15,
-                    output_per_m: 0.60,
-                }
-            } else {
-                ModelRates {
-                    input_per_m: 1.25,
-                    cached_read_per_m: 0.125,
-                    cache_write_per_m: 1.25,
-                    output_per_m: 10.00,
-                }
-            }
-        }
-        "openai" => {
-            if m.contains("gpt-4o") && !m.contains("mini") {
-                ModelRates {
-                    input_per_m: 2.50,
-                    cached_read_per_m: 1.25,
-                    cache_write_per_m: 2.50,
-                    output_per_m: 10.00,
-                }
-            } else if m.contains("mini") || m.contains("nano") {
-                ModelRates {
-                    input_per_m: 0.25,
-                    cached_read_per_m: 0.025,
-                    cache_write_per_m: 0.25,
-                    output_per_m: 2.00,
-                }
-            } else {
-                ModelRates {
-                    input_per_m: 1.25,
-                    cached_read_per_m: 0.125,
-                    cache_write_per_m: 1.25,
-                    output_per_m: 10.00,
-                }
-            }
-        }
-        _ => ModelRates {
-            input_per_m: 0.60,
-            cached_read_per_m: 0.10,
-            cache_write_per_m: 0.60,
-            output_per_m: 2.40,
+fn rates_for_model(model: &str, provider_id: &str) -> (ModelRates, bool) {
+    let (dyn_rates, matched) = crate::pricing::lookup_model_rates(model, provider_id);
+    (
+        ModelRates {
+            input_per_m: dyn_rates.input_per_m,
+            cached_read_per_m: dyn_rates.cached_read_per_m,
+            cache_write_per_m: dyn_rates.cache_write_per_m,
+            output_per_m: dyn_rates.output_per_m,
         },
-    }
+        matched,
+    )
 }
 
 fn home_dir() -> Option<PathBuf> {
@@ -992,6 +929,9 @@ fn finalize_report(acc: ScanAccumulator, window: ScanWindow, scan_ms: u64) -> Us
         None
     };
 
+    let pricing_meta = crate::pricing::load_catalog();
+    let unknown_models_seen: Vec<String> = acc.unknown_models.into_iter().take(12).collect();
+
     UsageScanReport {
         window: window.as_str().to_string(),
         scan_ms,
@@ -1015,6 +955,9 @@ fn finalize_report(acc: ScanAccumulator, window: ScanWindow, scan_ms: u64) -> Us
         license_price_usd: LICENSE_PRICE_USD,
         payback_multiple,
         est_days_to_payback,
+        pricing_source: pricing_meta.source,
+        pricing_updated_at_ms: pricing_meta.updated_at_ms,
+        unknown_models_seen,
         providers,
         sources,
     }

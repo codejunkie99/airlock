@@ -103,6 +103,23 @@ final class EngineBridge: @unchecked Sendable {
         return try JSONDecoder().decode(UsageScanReport.self, from: data)
     }
 
+    func syncPricing(force: Bool, ifStale: Bool, trigger: String) async throws -> PricingSyncResult {
+        var args = ["pricing", "sync", "--trigger", trigger, "--json"]
+        if force {
+            args.append("--force")
+        }
+        if ifStale {
+            args.append("--if-stale")
+        }
+        let data = try await run(args: args, timeoutSeconds: 30)
+        return try JSONDecoder().decode(PricingSyncResult.self, from: data)
+    }
+
+    func setPricingAutoSync(_ enabled: Bool) async throws -> PricingCatalogSummary {
+        let data = try await run(args: ["pricing", "set-auto", enabled ? "true" : "false", "--json"])
+        return try JSONDecoder().decode(PricingCatalogSummary.self, from: data)
+    }
+
     func updatePolicy(args: [String]) async throws -> PolicyConfig {
         let data = try await run(args: ["policy", "set"] + args)
         return try JSONDecoder().decode(PolicyConfig.self, from: data)

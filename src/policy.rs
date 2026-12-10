@@ -225,19 +225,7 @@ pub fn save_policy_to(path: &Path, cfg: &PolicyConfig) -> Result<(), String> {
 }
 
 pub fn usd_per_million_tokens(preset: &str) -> f64 {
-    match preset.trim().to_ascii_lowercase().as_str() {
-        // Tool-wise coding agent presets (primary)
-        "all-tools" | "blended" | "auto" => 2.50,
-        "claude-code" | "claude-desktop" | "cursor" => 3.00,
-        "codex" | "antigravity" => 1.25,
-        "windsurf" => 2.00,
-        // Legacy aliases preserved for backward-compatible policy.json files
-        "claude-opus" | "opus" => 15.0,
-        "claude-sonnet" | "sonnet" => 3.0,
-        "gpt-5" | "gpt5" | "gpt-4o" => 2.5,
-        "gemini-pro" | "gemini" => 1.25,
-        _ => 2.50,
-    }
+    crate::pricing::tool_usd_per_million(preset)
 }
 
 pub fn project_label_from_cwd(cwd: Option<&Path>) -> String {

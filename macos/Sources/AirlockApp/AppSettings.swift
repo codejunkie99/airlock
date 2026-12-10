@@ -150,7 +150,7 @@ struct PricingModelOption: Identifiable, Hashable, Sendable {
             id: "all-tools",
             name: "All Tools",
             shortName: "All Tools",
-            rateLabel: "$2.50/M",
+            rateLabel: "$2.30/M",
             icon: .systemImage("square.grid.2x2")
         ),
         PricingModelOption(
@@ -164,21 +164,21 @@ struct PricingModelOption: Identifiable, Hashable, Sendable {
             id: "cursor",
             name: "Cursor",
             shortName: "Cursor",
-            rateLabel: "$3.00/M",
+            rateLabel: "$2.50/M",
             icon: .brandLogo("cursor")
         ),
         PricingModelOption(
             id: "codex",
             name: "Codex",
             shortName: "Codex",
-            rateLabel: "$1.25/M",
+            rateLabel: "$2.00/M",
             icon: .brandLogo("codex")
         ),
         PricingModelOption(
             id: "antigravity",
             name: "Antigravity",
             shortName: "Antigravity",
-            rateLabel: "$1.25/M",
+            rateLabel: "$2.25/M",
             icon: .brandLogo("antigravity")
         ),
         PricingModelOption(
@@ -192,26 +192,50 @@ struct PricingModelOption: Identifiable, Hashable, Sendable {
             id: "windsurf",
             name: "Windsurf",
             shortName: "Windsurf",
-            rateLabel: "$2.00/M",
+            rateLabel: "$1.85/M",
             icon: .brandLogo("windsurf")
         )
     ]
 
-    static func resolve(_ presetId: String) -> PricingModelOption {
+    static func icon(for toolId: String) -> DropdownLeadingIcon {
+        switch toolId {
+        case "all-tools":
+            return .systemImage("square.grid.2x2")
+        default:
+            return .brandLogo(toolId)
+        }
+    }
+
+    /// Merges live rates from `pricing.json` (`PricingCatalogSummary.tools`) into the picker options.
+    static func resolvedOptions(from liveTools: [ToolPricingEntry]) -> [PricingModelOption] {
+        guard !liveTools.isEmpty else { return all }
+        return liveTools.map { entry in
+            PricingModelOption(
+                id: entry.id,
+                name: entry.name,
+                shortName: entry.shortName,
+                rateLabel: entry.rateLabel,
+                icon: icon(for: entry.id)
+            )
+        }
+    }
+
+    static func resolve(_ presetId: String, liveTools: [ToolPricingEntry] = []) -> PricingModelOption {
+        let catalog = resolvedOptions(from: liveTools)
         let key = presetId.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if let direct = all.first(where: { $0.id == key }) {
+        if let direct = catalog.first(where: { $0.id == key }) {
             return direct
         }
         // Backward-compatible mapping for older saved policy.json presets
         switch key {
         case "claude-sonnet", "sonnet", "claude-opus", "opus":
-            return all.first(where: { $0.id == "claude-code" }) ?? all[0]
+            return catalog.first(where: { $0.id == "claude-code" }) ?? catalog[0]
         case "gpt-5", "gpt5", "gpt-4o":
-            return all.first(where: { $0.id == "codex" }) ?? all[0]
+            return catalog.first(where: { $0.id == "codex" }) ?? catalog[0]
         case "gemini-pro", "gemini":
-            return all.first(where: { $0.id == "antigravity" }) ?? all[0]
+            return catalog.first(where: { $0.id == "antigravity" }) ?? catalog[0]
         default:
-            return all[0]
+            return catalog[0]
         }
     }
 }

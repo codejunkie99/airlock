@@ -248,6 +248,20 @@ enum PreviewRenderer {
                     restoreState: restoreDemoState,
                     to: dir.appendingPathComponent("dark_compact_onboarding.png")
                 )
+
+                render(
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 18) {
+                            SettingsTabView(appState: demoState, initialSection: .protection)
+                        }
+                        .padding(28)
+                    }
+                    .background(AirlockTheme.windowBg),
+                    size: CGSize(width: 780, height: 740),
+                    variant: variant,
+                    restoreState: restoreDemoState,
+                    to: dir.appendingPathComponent("dark_settings_protection.png")
+                )
             }
 
             renderFitted(
@@ -1155,7 +1169,8 @@ enum PreviewRenderer {
             mcpServers: mcpServers,
             mcpEvents: mcpEvents,
             sandboxAvailable: true,
-            repoPolicy: repoPolicy
+            repoPolicy: repoPolicy,
+            pricingCatalog: makePreviewPricingCatalog(nowMs: nowMs)
         )
 
         let redactInput = """
@@ -1845,6 +1860,31 @@ enum PreviewRenderer {
             redactReport: emptyRedactReport,
             doctorReport: emptyDoctorReport,
             checkpointDiffs: [:]
+        )
+    }
+
+    private static func makePreviewPricingCatalog(nowMs: UInt64) -> PricingCatalogSummary {
+        PricingCatalogSummary(
+            source: "models.dev",
+            sourceUrl: "https://models.dev/api.json",
+            etag: "\"6270deb88e3c06d095ba43b814dcba35\"",
+            checkedAtMs: nowMs - 120_000,
+            updatedAtMs: nowMs - 3_600_000,
+            ttlHours: 24,
+            autoSync: true,
+            stale: false,
+            lastTrigger: "app_launch",
+            trackedModels: 207,
+            tools: [
+                ToolPricingEntry(id: "all-tools", name: "All Tools", shortName: "All Tools", usdPerMillion: 2.30, derivation: "Blended across all coding tools"),
+                ToolPricingEntry(id: "claude-code", name: "Claude Code", shortName: "Claude Code", usdPerMillion: 3.00, derivation: "Anthropic flagship coding tier"),
+                ToolPricingEntry(id: "cursor", name: "Cursor", shortName: "Cursor", usdPerMillion: 2.50, derivation: "Anthropic + OpenAI coding blend"),
+                ToolPricingEntry(id: "codex", name: "Codex", shortName: "Codex", usdPerMillion: 2.00, derivation: "OpenAI flagship coding tier"),
+                ToolPricingEntry(id: "antigravity", name: "Antigravity", shortName: "Antigravity", usdPerMillion: 2.25, derivation: "Google Gemini coding tier"),
+                ToolPricingEntry(id: "claude-desktop", name: "Claude Desktop", shortName: "Claude", usdPerMillion: 3.00, derivation: "Anthropic flagship tier"),
+                ToolPricingEntry(id: "windsurf", name: "Windsurf", shortName: "Windsurf", usdPerMillion: 1.85, derivation: "Multi-provider standard blend")
+            ],
+            recentChanges: []
         )
     }
 

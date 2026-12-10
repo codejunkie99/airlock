@@ -44,6 +44,9 @@ final class AppState: ObservableObject {
     @Published var usageScan: UsageScanReport?
     @Published var isScanningUsage: Bool = false
 
+    // Dynamic event-driven pricing state
+    @Published var isSyncingPricing: Bool = false
+
     // V2 Rewind, Keychain Ghost Vault & MCP Proxy state
     @Published var checkpointDiffs: [String: CheckpointDiff] = [:]
     @Published var rewindingCheckpointId: String? = nil
@@ -58,6 +61,8 @@ final class AppState: ObservableObject {
     private var initialLoadTask: Task<Void, Never>?
     private var windowRefreshTask: Task<Void, Never>?
     private var usageScanTask: Task<Void, Never>?
+    private var pricingSyncTask: Task<Void, Never>?
+    private var pricingEventMonitor: PricingEventMonitor?
     private var toastTask: Task<Void, Never>?
     private var isRefreshInFlight = false
     private var inFlightRefreshWindow: String?
@@ -106,6 +111,14 @@ final class AppState: ObservableObject {
         status?.repoPolicy
     }
 
+    var pricingCatalog: PricingCatalogSummary? {
+        status?.pricingCatalog
+    }
+
+    var livePricingTools: [ToolPricingEntry] {
+        status?.pricingCatalog?.tools ?? []
+    }
+
     var dataDirectoryURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/Airlock", isDirectory: true)
@@ -122,10 +135,12 @@ final class AppState: ObservableObject {
         self.cliInstalledOnPath = startServices ? EngineBridge.shared.isCliInstalledOnPath : true
         guard startServices else { return }
         startPolling()
+        startPricingEventMonitor()
         initialLoadTask = Task { [weak self] in
             guard let self else { return }
             await self.refresh()
             await self.loadLicenses()
+            self.triggerPricingSync(force: false, ifStale: true, trigger: "app_launch", userInitiated: false)
         }
         if showOnboarding {
             runUsageScan()
@@ -154,6 +169,10 @@ final class AppState: ObservableObject {
         windowRefreshTask = nil
         usageScanTask?.cancel()
         usageScanTask = nil
+        pricingSyncTask?.cancel()
+        pricingSyncTask = nil
+        pricingEventMonitor?.stop()
+        pricingEventMonitor = nil
         toastTask?.cancel()
         toastTask = nil
     }
@@ -686,6 +705,90 @@ final class AppState: ObservableObject {
         showToast("Copied \(label)", accent: AirlockTheme.accent)
     }
 
+    // MARK: - Event-Triggered Dynamic Pricing Engine
+
+    private func startPricingEventMonitor() {
+        guard servicesEnabled else { return }
+        pricingEventMonitor?.stop()
+        let monitor = PricingEventMonitor(
+            dataDirectory: dataDirectoryURL,
+            onFileChanged: { [weak self] in
+                guard let self else { return }
+                Task {
+                    await self.refresh(silent: true, force: true)
+                    if self.showOnboarding && !self.isScanningUsage {
+                        self.runUsageScan(window: self.onboardingWindow)
+                    }
+                }
+            },
+            onSystemTrigger: { [weak self] trigger in
+                self?.triggerPricingSync(force: false, ifStale: true, trigger: trigger, userInitiated: false)
+            }
+        )
+        pricingEventMonitor = monitor
+        monitor.start()
+    }
+
+    func triggerPricingSync(
+        force: Bool = false,
+        ifStale: Bool = false,
+        trigger: String = "manual",
+        userInitiated: Bool = true
+    ) {
+        guard servicesEnabled else { return }
+        if isSyncingPricing && !force {
+            return
+        }
+        pricingSyncTask?.cancel()
+        isSyncingPricing = true
+        pricingSyncTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.isSyncingPricing = false }
+            do {
+                let result = try await EngineBridge.shared.syncPricing(
+                    force: force,
+                    ifStale: ifStale,
+                    trigger: trigger
+                )
+                guard !Task.isCancelled else { return }
+                if result.changed || userInitiated {
+                    await self.refresh(silent: true, force: true)
+                    if result.changed && self.showOnboarding {
+                        self.runUsageScan(window: self.onboardingWindow)
+                    }
+                }
+                if result.changed && !result.changes.isEmpty {
+                    self.showToast(result.message, accent: AirlockTheme.emerald)
+                } else if userInitiated {
+                    let accent = result.status == "error" ? AirlockTheme.amber : AirlockTheme.accent
+                    self.showToast(result.message, accent: accent)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                if userInitiated {
+                    self.showToast("Pricing sync failed: \(error.localizedDescription)", accent: AirlockTheme.crimson)
+                }
+            }
+        }
+    }
+
+    func setPricingAutoSync(_ enabled: Bool) {
+        guard servicesEnabled else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                _ = try await EngineBridge.shared.setPricingAutoSync(enabled)
+                await self.refresh(silent: true, force: true)
+                self.showToast(
+                    enabled ? "Automatic event-triggered pricing enabled" : "Automatic pricing sync paused",
+                    accent: enabled ? AirlockTheme.emerald : AirlockTheme.slate
+                )
+            } catch {
+                self.showToast("Pricing config error: \(error.localizedDescription)", accent: AirlockTheme.crimson)
+            }
+        }
+    }
+
     // MARK: - First-Run Onboarding & Multi-Tool Usage Audit
 
     func setOnboardingWindow(_ window: String) {
@@ -709,6 +812,15 @@ final class AppState: ObservableObject {
                 guard !Task.isCancelled, self.usageScanGeneration == generation else { return }
                 self.usageScan = report
                 self.isScanningUsage = false
+                if let unknown = report.unknownModelsSeen.first,
+                   (self.pricingCatalog?.autoSync ?? true) {
+                    self.triggerPricingSync(
+                        force: false,
+                        ifStale: false,
+                        trigger: "unknown_model:\(unknown)",
+                        userInitiated: false
+                    )
+                }
             } catch {
                 guard !Task.isCancelled, self.usageScanGeneration == generation else { return }
                 self.isScanningUsage = false

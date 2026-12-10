@@ -1,0 +1,1431 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{OnceLock, RwLock};
+use std::time::{Duration, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::metrics;
+
+pub const DEFAULT_MODELS_DEV_URL: &str = "https://models.dev/api.json";
+pub const DEFAULT_LITELLM_URL: &str =
+    "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
+pub const DEFAULT_TTL_HOURS: u64 = 24;
+const MIN_UNKNOWN_MODEL_COOLDOWN_MS: u64 = 10 * 60 * 1000; // 10 minutes
+const MAX_RECENT_CHANGES: usize = 12;
+
+static WRITE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DynamicModelRates {
+    pub input_per_m: f64,
+    pub cached_read_per_m: f64,
+    pub cache_write_per_m: f64,
+    pub output_per_m: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ToolPricingEntry {
+    pub id: String,
+    pub name: String,
+    pub short_name: String,
+    pub usd_per_million: f64,
+    pub derivation: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PricingChangeRecord {
+    pub ts_ms: u64,
+    pub trigger: String,
+    pub source: String,
+    pub tool_id: String,
+    pub tool_name: String,
+    pub old_usd_per_million: f64,
+    pub new_usd_per_million: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PricingCatalog {
+    pub schema_version: u32,
+    pub source: String,
+    pub source_url: String,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub checked_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub ttl_hours: u64,
+    pub auto_sync: bool,
+    pub last_trigger: String,
+    pub tools: Vec<ToolPricingEntry>,
+    pub models: BTreeMap<String, DynamicModelRates>,
+    pub recent_changes: Vec<PricingChangeRecord>,
+}
+
+/// Lightweight status summary sent in `airlock status --json` to Airlock.app (zero model names).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PricingCatalogSummary {
+    pub source: String,
+    pub source_url: String,
+    pub etag: Option<String>,
+    pub checked_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub ttl_hours: u64,
+    pub auto_sync: bool,
+    pub stale: bool,
+    pub last_trigger: String,
+    pub tracked_models: usize,
+    pub tools: Vec<ToolPricingEntry>,
+    pub recent_changes: Vec<PricingChangeRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PricingSyncResult {
+    /// "updated" | "not_modified" | "fresh" | "cooldown" | "disabled" | "error"
+    pub status: String,
+    pub changed: bool,
+    pub trigger: String,
+    pub source: String,
+    pub checked_at_ms: u64,
+    pub updated_at_ms: u64,
+    pub tracked_models: usize,
+    pub changes: Vec<PricingChangeRecord>,
+    pub message: String,
+    pub summary: PricingCatalogSummary,
+}
+
+impl Default for PricingCatalog {
+    fn default() -> Self {
+        embedded_baseline_catalog()
+    }
+}
+
+impl PricingCatalog {
+    pub fn is_stale(&self, now_ms: u64) -> bool {
+        if self.checked_at_ms == 0 {
+            return true;
+        }
+        let ttl_ms = self.ttl_hours.max(1).saturating_mul(3_600_000);
+        now_ms.saturating_sub(self.checked_at_ms) >= ttl_ms
+    }
+
+    pub fn summary(&self, now_ms: u64) -> PricingCatalogSummary {
+        PricingCatalogSummary {
+            source: self.source.clone(),
+            source_url: self.source_url.clone(),
+            etag: self.etag.clone(),
+            checked_at_ms: self.checked_at_ms,
+            updated_at_ms: self.updated_at_ms,
+            ttl_hours: self.ttl_hours,
+            auto_sync: self.auto_sync,
+            stale: self.is_stale(now_ms),
+            last_trigger: self.last_trigger.clone(),
+            tracked_models: self.models.len(),
+            tools: self.tools.clone(),
+            recent_changes: self.recent_changes.clone(),
+        }
+    }
+
+    pub fn tool_rate(&self, preset: &str) -> f64 {
+        let key = preset.trim().to_ascii_lowercase();
+        let canonical = match key.as_str() {
+            "all-tools" | "blended" | "auto" => "all-tools",
+            "claude-code" | "claude-sonnet" | "sonnet" => "claude-code",
+            "claude-desktop" => "claude-desktop",
+            "cursor" => "cursor",
+            "codex" | "gpt-5" | "gpt5" | "gpt-4o" => "codex",
+            "antigravity" | "gemini-pro" | "gemini" => "antigravity",
+            "windsurf" => "windsurf",
+            "claude-opus" | "opus" => {
+                // Preserve exact legacy Opus pricing if an older policy explicitly selected it
+                if let Some(m) = self
+                    .models
+                    .get("claude-opus-5-5")
+                    .or_else(|| self.models.get("claude-opus-4-6"))
+                {
+                    return round2(m.input_per_m);
+                }
+                return 4.00;
+            }
+            _ => "all-tools",
+        };
+        if let Some(entry) = self.tools.iter().find(|t| t.id == canonical) {
+            return entry.usd_per_million;
+        }
+        self.tools
+            .first()
+            .map(|t| t.usd_per_million)
+            .unwrap_or(2.30)
+    }
+
+    pub fn lookup_model_rates(
+        &self,
+        raw_model: &str,
+        provider_id: &str,
+    ) -> (DynamicModelRates, bool) {
+        let key = normalize_key(raw_model);
+        if let Some(&r) = self.models.get(&key) {
+            return (r, true);
+        }
+
+        // Strip provider prefix (e.g. "anthropic/claude-opus-5-5")
+        if let Some((_, suffix)) = key.split_once('/') {
+            if let Some(&r) = self.models.get(suffix) {
+                return (r, true);
+            }
+        }
+
+        // Strip trailing date stamp (e.g. "-20260922") or effort/size qualifiers ("-medium", "-xhigh", "-high", "-low", "-fast", "-preview")
+        let stripped = strip_model_qualifiers(&key);
+        if stripped != key {
+            if let Some(&r) = self.models.get(&stripped) {
+                return (r, true);
+            }
+        }
+
+        // Prefix match against longest matching catalog key (e.g. "gemini-4-hydrogen-medium" -> "gemini-4-hydrogen")
+        let mut best: Option<(&str, DynamicModelRates)> = None;
+        for (k, &rates) in &self.models {
+            if k.len() >= 5 && (key.starts_with(k.as_str()) || stripped.starts_with(k.as_str())) {
+                let next_char = key.as_bytes().get(k.len()).copied();
+                if next_char.is_none() || matches!(next_char, Some(b'-' | b'_' | b'@' | b':')) {
+                    if best.is_none_or(|(bk, _)| k.len() > bk.len()) {
+                        best = Some((k.as_str(), rates));
+                    }
+                }
+            }
+        }
+        if let Some((_, r)) = best {
+            return (r, true);
+        }
+
+        // Fallback heuristic when an unseen model appears (marks matched = false to fire event trigger)
+        (heuristic_fallback_rates(&key, provider_id), false)
+    }
+}
+
+pub fn pricing_path() -> PathBuf {
+    if let Ok(p) = std::env::var("AIRLOCK_PRICING_PATH") {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed);
+        }
+    }
+    metrics::app_support_dir().join("pricing.json")
+}
+
+struct CachedCatalog {
+    path: PathBuf,
+    mtime_nanos: Option<u128>,
+    catalog: PricingCatalog,
+}
+
+static CATALOG_CACHE: OnceLock<RwLock<Option<CachedCatalog>>> = OnceLock::new();
+
+fn cache_lock() -> &'static RwLock<Option<CachedCatalog>> {
+    CATALOG_CACHE.get_or_init(|| RwLock::new(None))
+}
+
+fn file_mtime_nanos(path: &Path) -> Option<u128> {
+    fs::metadata(path)
+        .ok()?
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_nanos())
+}
+
+pub fn load_catalog() -> PricingCatalog {
+    let path = pricing_path();
+    let mtime = file_mtime_nanos(&path);
+
+    if let Ok(guard) = cache_lock().read() {
+        if let Some(cached) = guard.as_ref() {
+            if cached.path == path && cached.mtime_nanos == mtime {
+                return cached.catalog.clone();
+            }
+        }
+    }
+
+    let catalog = load_catalog_from(&path);
+    if let Ok(mut guard) = cache_lock().write() {
+        *guard = Some(CachedCatalog {
+            path,
+            mtime_nanos: mtime,
+            catalog: catalog.clone(),
+        });
+    }
+    catalog
+}
+
+pub fn load_catalog_from(path: &Path) -> PricingCatalog {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return embedded_baseline_catalog();
+    };
+    let mut cat: PricingCatalog = serde_json::from_str(&raw).unwrap_or_default();
+    if cat.tools.is_empty() {
+        cat.tools = embedded_baseline_catalog().tools;
+    }
+    if cat.models.is_empty() {
+        cat.models = embedded_baseline_catalog().models;
+    }
+    if cat.ttl_hours == 0 {
+        cat.ttl_hours = DEFAULT_TTL_HOURS;
+    }
+    cat
+}
+
+pub fn save_catalog_to(path: &Path, catalog: &PricingCatalog) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create {}: {e}", parent.display()))?;
+    }
+    let json = serde_json::to_string_pretty(catalog)
+        .map_err(|e| format!("failed to serialize pricing catalog: {e}"))?;
+    let pid = std::process::id();
+    let seq = WRITE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!("pricing.tmp.{pid}.{seq}.json"));
+    fs::write(&tmp, format!("{json}\n"))
+        .map_err(|e| format!("failed to write {}: {e}", tmp.display()))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("failed to replace {}: {e}", path.display())
+    })?;
+
+    let mtime = file_mtime_nanos(path);
+    if let Ok(mut guard) = cache_lock().write() {
+        *guard = Some(CachedCatalog {
+            path: path.to_path_buf(),
+            mtime_nanos: mtime,
+            catalog: catalog.clone(),
+        });
+    }
+    Ok(())
+}
+
+pub fn load_summary() -> PricingCatalogSummary {
+    load_catalog().summary(metrics::now_unix_ms())
+}
+
+pub fn tool_usd_per_million(preset: &str) -> f64 {
+    load_catalog().tool_rate(preset)
+}
+
+pub fn lookup_model_rates(raw_model: &str, provider_id: &str) -> (DynamicModelRates, bool) {
+    load_catalog().lookup_model_rates(raw_model, provider_id)
+}
+
+pub fn set_auto_sync(enabled: bool) -> Result<PricingCatalogSummary, String> {
+    let path = pricing_path();
+    let mut cat = load_catalog_from(&path);
+    cat.auto_sync = enabled;
+    save_catalog_to(&path, &cat)?;
+    Ok(cat.summary(metrics::now_unix_ms()))
+}
+
+/// Event-driven sync entrypoint invoked by:
+/// - `airlock pricing sync` (CLI / GitHub / launchd / manual button)
+/// - `app_launch`, `mac_wake`, `network_online`, or `unknown_model` event triggers
+pub async fn sync_pricing_catalog(
+    force: bool,
+    if_stale: bool,
+    trigger: &str,
+) -> PricingSyncResult {
+    let path = pricing_path();
+    sync_pricing_catalog_at(&path, force, if_stale, trigger, None).await
+}
+
+pub async fn sync_pricing_catalog_at(
+    path: &Path,
+    force: bool,
+    if_stale: bool,
+    trigger: &str,
+    source_override: Option<&str>,
+) -> PricingSyncResult {
+    let now_ms = metrics::now_unix_ms();
+    let mut current = load_catalog_from(path);
+    let trigger_clean = if trigger.trim().is_empty() {
+        "manual"
+    } else {
+        trigger.trim()
+    };
+
+    if !force && if_stale && !current.auto_sync {
+        return PricingSyncResult {
+            status: "disabled".to_string(),
+            changed: false,
+            trigger: trigger_clean.to_string(),
+            source: current.source.clone(),
+            checked_at_ms: current.checked_at_ms,
+            updated_at_ms: current.updated_at_ms,
+            tracked_models: current.models.len(),
+            changes: Vec::new(),
+            message: "Auto-sync is disabled in Settings.".to_string(),
+            summary: current.summary(now_ms),
+        };
+    }
+
+    if !force && if_stale && !current.is_stale(now_ms) {
+        return PricingSyncResult {
+            status: "fresh".to_string(),
+            changed: false,
+            trigger: trigger_clean.to_string(),
+            source: current.source.clone(),
+            checked_at_ms: current.checked_at_ms,
+            updated_at_ms: current.updated_at_ms,
+            tracked_models: current.models.len(),
+            changes: Vec::new(),
+            message: "Cached pricing is fresh.".to_string(),
+            summary: current.summary(now_ms),
+        };
+    }
+
+    if !force
+        && trigger_clean.starts_with("unknown_model")
+        && current.checked_at_ms > 0
+        && now_ms.saturating_sub(current.checked_at_ms) < MIN_UNKNOWN_MODEL_COOLDOWN_MS
+    {
+        return PricingSyncResult {
+            status: "cooldown".to_string(),
+            changed: false,
+            trigger: trigger_clean.to_string(),
+            source: current.source.clone(),
+            checked_at_ms: current.checked_at_ms,
+            updated_at_ms: current.updated_at_ms,
+            tracked_models: current.models.len(),
+            changes: Vec::new(),
+            message: "Pricing check skipped (recent sync cooldown).".to_string(),
+            summary: current.summary(now_ms),
+        };
+    }
+
+    let primary_url = source_override
+        .map(str::to_string)
+        .or_else(|| std::env::var("AIRLOCK_PRICING_SOURCE_URL").ok().filter(|s| !s.trim().is_empty()))
+        .unwrap_or_else(|| DEFAULT_MODELS_DEV_URL.to_string());
+
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(18))
+        .user_agent(format!("airlock/{} (+https://github.com/codejunkie99/airlock)", env!("CARGO_PKG_VERSION")))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return error_result(current, trigger_clean, now_ms, format!("HTTP client init failed: {e}"));
+        }
+    };
+
+    // Attempt primary source (models.dev or override) with ETag / If-Modified-Since
+    let primary_attempt = fetch_source(
+        &client,
+        &primary_url,
+        if !force && current.source_url == primary_url {
+            current.etag.as_deref()
+        } else {
+            None
+        },
+        if !force && current.source_url == primary_url {
+            current.last_modified.as_deref()
+        } else {
+            None
+        },
+    )
+    .await;
+
+    let (source_name, source_url, new_etag, new_last_mod, parsed) = match primary_attempt {
+        Ok(FetchOutcome::NotModified { etag, last_modified }) => {
+            current.checked_at_ms = now_ms;
+            current.last_trigger = trigger_clean.to_string();
+            if etag.is_some() {
+                current.etag = etag;
+            }
+            if last_modified.is_some() {
+                current.last_modified = last_modified;
+            }
+            let _ = save_catalog_to(path, &current);
+            return PricingSyncResult {
+                status: "not_modified".to_string(),
+                changed: false,
+                trigger: trigger_clean.to_string(),
+                source: current.source.clone(),
+                checked_at_ms: current.checked_at_ms,
+                updated_at_ms: current.updated_at_ms,
+                tracked_models: current.models.len(),
+                changes: Vec::new(),
+                message: format!("Prices unchanged (HTTP 304 from {}).", current.source),
+                summary: current.summary(now_ms),
+            };
+        }
+        Ok(FetchOutcome::Body {
+            body,
+            etag,
+            last_modified,
+        }) => match parse_models_dev_payload(&body).or_else(|_| parse_litellm_payload(&body)) {
+            Ok((name, parsed)) => (name, primary_url, etag, last_modified, parsed),
+            Err(parse_err) => {
+                // Fall back to LiteLLM if primary wasn't already LiteLLM and no explicit override was set
+                if source_override.is_none() && primary_url != DEFAULT_LITELLM_URL {
+                    match fetch_and_parse_litellm(&client).await {
+                        Ok(res) => res,
+                        Err(fb_err) => {
+                            return error_result(
+                                current,
+                                trigger_clean,
+                                now_ms,
+                                format!("Primary parse failed ({parse_err}); fallback failed ({fb_err})"),
+                            );
+                        }
+                    }
+                } else {
+                    return error_result(
+                        current,
+                        trigger_clean,
+                        now_ms,
+                        format!("Failed to parse pricing payload: {parse_err}"),
+                    );
+                }
+            }
+        },
+        Err(primary_err) => {
+            if source_override.is_none() && primary_url != DEFAULT_LITELLM_URL {
+                match fetch_and_parse_litellm(&client).await {
+                    Ok(res) => res,
+                    Err(fb_err) => {
+                        return error_result(
+                            current,
+                            trigger_clean,
+                            now_ms,
+                            format!("Primary fetch failed ({primary_err}); fallback failed ({fb_err})"),
+                        );
+                    }
+                }
+            } else {
+                return error_result(
+                    current,
+                    trigger_clean,
+                    now_ms,
+                    format!("Pricing sync failed: {primary_err}"),
+                );
+            }
+        }
+    };
+
+    let (changes, any_change) = apply_parsed_update(
+        &mut current,
+        &source_name,
+        &source_url,
+        new_etag,
+        new_last_mod,
+        parsed,
+        trigger_clean,
+        now_ms,
+    );
+
+    if let Err(e) = save_catalog_to(path, &current) {
+        return error_result(current, trigger_clean, now_ms, e);
+    }
+
+    let status = if any_change { "updated" } else { "not_modified" };
+    let message = if !changes.is_empty() {
+        let summary_bits: Vec<String> = changes
+            .iter()
+            .take(3)
+            .map(|c| {
+                format!(
+                    "{} ${:.2} -> ${:.2}/M",
+                    c.tool_name, c.old_usd_per_million, c.new_usd_per_million
+                )
+            })
+            .collect();
+        format!("Updated from {}: {}", source_name, summary_bits.join(", "))
+    } else if any_change {
+        format!(
+            "Synced {} model rates from {} (tool rates unchanged).",
+            current.models.len(),
+            source_name
+        )
+    } else {
+        format!("All {} model and tool rates up to date ({}).", current.models.len(), source_name)
+    };
+
+    PricingSyncResult {
+        status: status.to_string(),
+        changed: any_change,
+        trigger: trigger_clean.to_string(),
+        source: current.source.clone(),
+        checked_at_ms: current.checked_at_ms,
+        updated_at_ms: current.updated_at_ms,
+        tracked_models: current.models.len(),
+        changes,
+        message,
+        summary: current.summary(now_ms),
+    }
+}
+
+fn error_result(
+    current: PricingCatalog,
+    trigger: &str,
+    now_ms: u64,
+    message: String,
+) -> PricingSyncResult {
+    PricingSyncResult {
+        status: "error".to_string(),
+        changed: false,
+        trigger: trigger.to_string(),
+        source: current.source.clone(),
+        checked_at_ms: current.checked_at_ms,
+        updated_at_ms: current.updated_at_ms,
+        tracked_models: current.models.len(),
+        changes: Vec::new(),
+        message,
+        summary: current.summary(now_ms),
+    }
+}
+
+enum FetchOutcome {
+    NotModified {
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+    Body {
+        body: String,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    },
+}
+
+async fn fetch_source(
+    client: &reqwest::Client,
+    url: &str,
+    etag: Option<&str>,
+    last_modified: Option<&str>,
+) -> Result<FetchOutcome, String> {
+    let mut req = client.get(url);
+    if let Some(tag) = etag {
+        req = req.header("If-None-Match", tag);
+    }
+    if let Some(lm) = last_modified {
+        req = req.header("If-Modified-Since", lm);
+    }
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format!("request to {url} failed: {e}"))?;
+    let resp_etag = resp
+        .headers()
+        .get("etag")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let resp_lm = resp
+        .headers()
+        .get("last-modified")
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+
+    if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(FetchOutcome::NotModified {
+            etag: resp_etag,
+            last_modified: resp_lm,
+        });
+    }
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {} from {url}", resp.status()));
+    }
+    let body = resp
+        .text()
+        .await
+        .map_err(|e| format!("failed reading response body: {e}"))?;
+    Ok(FetchOutcome::Body {
+        body,
+        etag: resp_etag,
+        last_modified: resp_lm,
+    })
+}
+
+struct ParsedProviderCatalog {
+    models: BTreeMap<String, DynamicModelRates>,
+    tools: Vec<ToolPricingEntry>,
+}
+
+async fn fetch_and_parse_litellm(
+    client: &reqwest::Client,
+) -> Result<(String, String, Option<String>, Option<String>, ParsedProviderCatalog), String> {
+    match fetch_source(client, DEFAULT_LITELLM_URL, None, None).await? {
+        FetchOutcome::Body {
+            body,
+            etag,
+            last_modified,
+        } => {
+            let (name, parsed) = parse_litellm_payload(&body)?;
+            Ok((
+                name,
+                DEFAULT_LITELLM_URL.to_string(),
+                etag,
+                last_modified,
+                parsed,
+            ))
+        }
+        FetchOutcome::NotModified { .. } => Err("unexpected 304 without conditional headers".into()),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CandidateModel {
+    id: String,
+    release_date: String,
+    input_per_m: f64,
+}
+
+fn parse_models_dev_payload(body: &str) -> Result<(String, ParsedProviderCatalog), String> {
+    let root: Value = serde_json::from_str(body).map_err(|e| format!("invalid json: {e}"))?;
+    let Some(obj) = root.as_object() else {
+        return Err("models.dev root is not an object".into());
+    };
+    // Verify this is models.dev shape (has anthropic/openai/google with nested "models" object)
+    if !obj
+        .get("anthropic")
+        .and_then(|v| v.get("models"))
+        .and_then(Value::as_object)
+        .is_some()
+    {
+        return Err("not a models.dev provider payload".into());
+    }
+
+    let mut models = BTreeMap::new();
+    let mut anthropic_cands = Vec::new();
+    let mut openai_cands = Vec::new();
+    let mut google_cands = Vec::new();
+
+    for provider_key in ["anthropic", "openai", "google", "opencode", "deepseek", "xai"] {
+        let Some(p_models) = obj
+            .get(provider_key)
+            .and_then(|v| v.get("models"))
+            .and_then(Value::as_object)
+        else {
+            continue;
+        };
+
+        for (raw_id, entry) in p_models {
+            let Some(cost) = entry.get("cost").and_then(Value::as_object) else {
+                continue;
+            };
+            let Some(input) = cost.get("input").and_then(Value::as_f64) else {
+                continue;
+            };
+            let output = cost
+                .get("output")
+                .and_then(Value::as_f64)
+                .unwrap_or(input * 5.0);
+            if !input.is_finite() || !output.is_finite() || input < 0.0 || output < 0.0 {
+                continue;
+            }
+            let cached_read = cost
+                .get("cache_read")
+                .and_then(Value::as_f64)
+                .unwrap_or_else(|| round4(input * 0.10));
+            let cache_write = cost
+                .get("cache_write")
+                .and_then(Value::as_f64)
+                .unwrap_or_else(|| {
+                    if provider_key == "anthropic" {
+                        round4(input * 1.25)
+                    } else {
+                        input
+                    }
+                });
+
+            let norm_id = normalize_key(raw_id);
+            let rates = DynamicModelRates {
+                input_per_m: round4(input),
+                cached_read_per_m: round4(cached_read),
+                cache_write_per_m: round4(cache_write),
+                output_per_m: round4(output),
+            };
+            // Primary providers take precedence over aggregator entries (e.g. opencode re-listing models)
+            if matches!(provider_key, "anthropic" | "openai" | "google")
+                || !models.contains_key(&norm_id)
+            {
+                models.insert(norm_id.clone(), rates);
+            }
+
+            if input > 0.0 {
+                let release_date = entry
+                    .get("release_date")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string();
+                let cand = CandidateModel {
+                    id: norm_id,
+                    release_date,
+                    input_per_m: input,
+                };
+                match provider_key {
+                    "anthropic" => anthropic_cands.push(cand),
+                    "openai" => openai_cands.push(cand),
+                    "google" => google_cands.push(cand),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    if models.is_empty() {
+        return Err("no priced models extracted from models.dev".into());
+    }
+
+    let tools = derive_tool_rates(&anthropic_cands, &openai_cands, &google_cands);
+    Ok((
+        "models.dev".to_string(),
+        ParsedProviderCatalog { models, tools },
+    ))
+}
+
+fn parse_litellm_payload(body: &str) -> Result<(String, ParsedProviderCatalog), String> {
+    let root: Value = serde_json::from_str(body).map_err(|e| format!("invalid json: {e}"))?;
+    let Some(obj) = root.as_object() else {
+        return Err("litellm root is not an object".into());
+    };
+
+    let mut models = BTreeMap::new();
+    let mut anthropic_cands = Vec::new();
+    let mut openai_cands = Vec::new();
+    let mut google_cands = Vec::new();
+
+    for (raw_id, entry) in obj {
+        if raw_id == "sample_spec" || raw_id.contains('/') {
+            continue;
+        }
+        let Some(eobj) = entry.as_object() else {
+            continue;
+        };
+        let provider = eobj
+            .get("litellm_provider")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let is_anthropic = provider == "anthropic" || raw_id.starts_with("claude-");
+        let is_openai = provider == "openai" || raw_id.starts_with("gpt-");
+        let is_google =
+            provider == "gemini" || provider == "google" || raw_id.starts_with("gemini-");
+        if !(is_anthropic || is_openai || is_google) {
+            continue;
+        }
+
+        let Some(in_tok) = eobj.get("input_cost_per_token").and_then(Value::as_f64) else {
+            continue;
+        };
+        let out_tok = eobj
+            .get("output_cost_per_token")
+            .and_then(Value::as_f64)
+            .unwrap_or(in_tok * 5.0);
+        if !in_tok.is_finite() || in_tok < 0.0 || out_tok < 0.0 {
+            continue;
+        }
+        let input = round4(in_tok * 1_000_000.0);
+        let output = round4(out_tok * 1_000_000.0);
+        let cached_read = eobj
+            .get("cache_read_input_token_cost")
+            .and_then(Value::as_f64)
+            .map(|v| round4(v * 1_000_000.0))
+            .unwrap_or_else(|| round4(input * 0.10));
+        let cache_write = eobj
+            .get("cache_creation_input_token_cost")
+            .and_then(Value::as_f64)
+            .map(|v| round4(v * 1_000_000.0))
+            .unwrap_or_else(|| if is_anthropic { round4(input * 1.25) } else { input });
+
+        let norm_id = normalize_key(raw_id);
+        models.insert(
+            norm_id.clone(),
+            DynamicModelRates {
+                input_per_m: input,
+                cached_read_per_m: cached_read,
+                cache_write_per_m: cache_write,
+                output_per_m: output,
+            },
+        );
+
+        if input > 0.0 {
+            let cand = CandidateModel {
+                id: norm_id,
+                release_date: String::new(),
+                input_per_m: input,
+            };
+            if is_anthropic {
+                anthropic_cands.push(cand);
+            } else if is_openai {
+                openai_cands.push(cand);
+            } else if is_google {
+                google_cands.push(cand);
+            }
+        }
+    }
+
+    if models.is_empty() {
+        return Err("no priced models extracted from litellm".into());
+    }
+
+    let tools = derive_tool_rates(&anthropic_cands, &openai_cands, &google_cands);
+    Ok((
+        "litellm".to_string(),
+        ParsedProviderCatalog { models, tools },
+    ))
+}
+
+fn newest_matching(cands: &[CandidateModel], predicate: impl Fn(&str) -> bool) -> Option<f64> {
+    cands
+        .iter()
+        .filter(|c| predicate(&c.id))
+        .max_by(|a, b| {
+            a.release_date
+                .cmp(&b.release_date)
+                .then_with(|| a.id.cmp(&b.id))
+        })
+        .map(|c| c.input_per_m)
+}
+
+fn is_non_coding_variant(id: &str) -> bool {
+    id.contains("audio")
+        || id.contains("image")
+        || id.contains("video")
+        || id.contains("tts")
+        || id.contains("transcribe")
+        || id.contains("translate")
+        || id.contains("embedding")
+        || id.contains("healthcare")
+        || id.contains("realtime")
+        || id.contains("search")
+        || id.contains("research")
+}
+
+/// Computes dynamic tool-wise $/M input rates strictly from live provider flagship tiers.
+/// Zero model names are exposed to the user UI.
+fn derive_tool_rates(
+    anthropic: &[CandidateModel],
+    openai: &[CandidateModel],
+    google: &[CandidateModel],
+) -> Vec<ToolPricingEntry> {
+    // Anthropic: blend newest Sonnet + newest Opus (e.g. ($2 + $4)/2 = $3.00/M)
+    let latest_sonnet = newest_matching(anthropic, |id| {
+        !is_non_coding_variant(id) && id.contains("sonnet")
+    });
+    let latest_opus = newest_matching(anthropic, |id| {
+        !is_non_coding_variant(id) && id.contains("opus")
+    });
+    let claude_rate = round_nickel(match (latest_sonnet, latest_opus) {
+        (Some(s), Some(o)) => (s + o) * 0.5,
+        (Some(s), None) => s,
+        (None, Some(o)) => o,
+        (None, None) => 3.00,
+    });
+
+    // Google (Antigravity): blend newest fast/hydrogen tier + newest flagship neon/pro tier (e.g. ($1.50 + $3.00)/2 = $2.25/M)
+    let latest_google_fast = newest_matching(google, |id| {
+        !is_non_coding_variant(id)
+            && !id.contains("lite")
+            && (id.contains("hydrogen") || id.contains("flash"))
+    });
+    let latest_google_flagship = newest_matching(google, |id| {
+        !is_non_coding_variant(id)
+            && (id.contains("neon") || id.contains("carbon") || id.contains("pro"))
+    });
+    let antigravity_rate = round_nickel(match (latest_google_fast, latest_google_flagship) {
+        (Some(f), Some(p)) => (f + p) * 0.5,
+        (Some(f), None) => f,
+        (None, Some(p)) => p,
+        (None, None) => 2.25,
+    });
+
+    // OpenAI (Codex): newest primary coding tier (sol / codex / gpt-5 standard, excluding mini/nano/luna/pro)
+    let latest_openai_coding = newest_matching(openai, |id| {
+        !is_non_coding_variant(id)
+            && !id.contains("mini")
+            && !id.contains("nano")
+            && !id.contains("luna")
+            && !id.contains("-pro")
+            && (id.contains("-sol") || id.contains("codex") || id == "gpt-5" || id == "gpt-5.1" || id == "gpt-5.2")
+    });
+    let codex_rate = round_nickel(latest_openai_coding.unwrap_or(2.00));
+
+    // Cursor: 50/50 Anthropic + OpenAI coding blend
+    let cursor_rate = round_nickel((claude_rate + codex_rate) * 0.5);
+
+    // Windsurf: standard-tier blend across Anthropic, Google, and OpenAI
+    let standard_anthropic = latest_sonnet.unwrap_or(claude_rate);
+    let standard_google = latest_google_fast.unwrap_or(antigravity_rate);
+    let standard_openai = codex_rate;
+    let windsurf_rate = round_nickel((standard_anthropic + standard_google + standard_openai) / 3.0);
+
+    // All Tools: cross-tool average
+    let all_tools_rate = round_nickel(
+        (claude_rate + cursor_rate + antigravity_rate + codex_rate + windsurf_rate) / 5.0,
+    );
+
+    vec![
+        ToolPricingEntry {
+            id: "all-tools".to_string(),
+            name: "All Tools".to_string(),
+            short_name: "All Tools".to_string(),
+            usd_per_million: all_tools_rate,
+            derivation: "Blended across all coding tools".to_string(),
+        },
+        ToolPricingEntry {
+            id: "claude-code".to_string(),
+            name: "Claude Code".to_string(),
+            short_name: "Claude Code".to_string(),
+            usd_per_million: claude_rate,
+            derivation: "Anthropic flagship coding tier".to_string(),
+        },
+        ToolPricingEntry {
+            id: "cursor".to_string(),
+            name: "Cursor".to_string(),
+            short_name: "Cursor".to_string(),
+            usd_per_million: cursor_rate,
+            derivation: "Anthropic + OpenAI coding blend".to_string(),
+        },
+        ToolPricingEntry {
+            id: "codex".to_string(),
+            name: "Codex".to_string(),
+            short_name: "Codex".to_string(),
+            usd_per_million: codex_rate,
+            derivation: "OpenAI flagship coding tier".to_string(),
+        },
+        ToolPricingEntry {
+            id: "antigravity".to_string(),
+            name: "Antigravity".to_string(),
+            short_name: "Antigravity".to_string(),
+            usd_per_million: antigravity_rate,
+            derivation: "Google Gemini coding tier".to_string(),
+        },
+        ToolPricingEntry {
+            id: "claude-desktop".to_string(),
+            name: "Claude Desktop".to_string(),
+            short_name: "Claude".to_string(),
+            usd_per_million: claude_rate,
+            derivation: "Anthropic flagship tier".to_string(),
+        },
+        ToolPricingEntry {
+            id: "windsurf".to_string(),
+            name: "Windsurf".to_string(),
+            short_name: "Windsurf".to_string(),
+            usd_per_million: windsurf_rate,
+            derivation: "Multi-provider standard blend".to_string(),
+        },
+    ]
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_parsed_update(
+    current: &mut PricingCatalog,
+    source_name: &str,
+    source_url: &str,
+    etag: Option<String>,
+    last_modified: Option<String>,
+    parsed: ParsedProviderCatalog,
+    trigger: &str,
+    now_ms: u64,
+) -> (Vec<PricingChangeRecord>, bool) {
+    let old_tools: BTreeMap<String, f64> = current
+        .tools
+        .iter()
+        .map(|t| (t.id.clone(), t.usd_per_million))
+        .collect();
+
+    let mut changes = Vec::new();
+    for t in &parsed.tools {
+        if let Some(&old_rate) = old_tools.get(&t.id) {
+            if (old_rate - t.usd_per_million).abs() >= 0.009 {
+                changes.push(PricingChangeRecord {
+                    ts_ms: now_ms,
+                    trigger: trigger.to_string(),
+                    source: source_name.to_string(),
+                    tool_id: t.id.clone(),
+                    tool_name: t.name.clone(),
+                    old_usd_per_million: old_rate,
+                    new_usd_per_million: t.usd_per_million,
+                });
+            }
+        }
+    }
+
+    let models_changed = current.models != parsed.models;
+    let tools_changed = !changes.is_empty() || current.tools != parsed.tools;
+    let any_change = models_changed || tools_changed || current.source != source_name;
+
+    current.source = source_name.to_string();
+    current.source_url = source_url.to_string();
+    current.etag = etag;
+    current.last_modified = last_modified;
+    current.checked_at_ms = now_ms;
+    current.last_trigger = trigger.to_string();
+    current.tools = parsed.tools;
+    current.models = parsed.models;
+
+    if any_change {
+        current.updated_at_ms = now_ms;
+    }
+
+    if !changes.is_empty() {
+        let mut history = changes.clone();
+        history.extend(current.recent_changes.iter().cloned());
+        history.truncate(MAX_RECENT_CHANGES);
+        current.recent_changes = history;
+    }
+
+    (changes, any_change)
+}
+
+fn normalize_key(raw: &str) -> String {
+    raw.trim().to_ascii_lowercase()
+}
+
+fn strip_model_qualifiers(key: &str) -> String {
+    let mut s = key.to_string();
+    // Strip trailing 8-digit date stamp like -20251101
+    if s.len() > 9 {
+        let tail = &s[s.len() - 9..];
+        if tail.starts_with('-') && tail[1..].bytes().all(|b| b.is_ascii_digit()) {
+            s.truncate(s.len() - 9);
+        }
+    }
+    for suffix in [
+        "-xhigh", "-high", "-medium", "-low", "-minimal", "-preview", "-latest", "-thinking",
+    ] {
+        if let Some(base) = s.strip_suffix(suffix) {
+            if !base.is_empty() {
+                s = base.to_string();
+            }
+        }
+    }
+    s
+}
+
+fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
+    match provider_id {
+        "anthropic" => {
+            if m.contains("haiku") {
+                DynamicModelRates {
+                    input_per_m: 0.10,
+                    cached_read_per_m: 0.01,
+                    cache_write_per_m: 0.125,
+                    output_per_m: 0.50,
+                }
+            } else if m.contains("fable") {
+                DynamicModelRates {
+                    input_per_m: 8.00,
+                    cached_read_per_m: 0.20,
+                    cache_write_per_m: 10.00,
+                    output_per_m: 40.00,
+                }
+            } else if m.contains("opus-3") || m.contains("opus-4-0") || m.contains("opus-4-1") {
+                DynamicModelRates {
+                    input_per_m: 15.00,
+                    cached_read_per_m: 1.50,
+                    cache_write_per_m: 18.75,
+                    output_per_m: 75.00,
+                }
+            } else if m.contains("opus") {
+                DynamicModelRates {
+                    input_per_m: 4.00,
+                    cached_read_per_m: 0.20,
+                    cache_write_per_m: 5.00,
+                    output_per_m: 20.00,
+                }
+            } else {
+                DynamicModelRates {
+                    input_per_m: 2.00,
+                    cached_read_per_m: 0.10,
+                    cache_write_per_m: 2.50,
+                    output_per_m: 10.00,
+                }
+            }
+        }
+        "google" => {
+            if m.contains("lite") {
+                DynamicModelRates {
+                    input_per_m: 0.30,
+                    cached_read_per_m: 0.03,
+                    cache_write_per_m: 0.30,
+                    output_per_m: 2.50,
+                }
+            } else if m.contains("flash") || m.contains("hydrogen") {
+                DynamicModelRates {
+                    input_per_m: 1.50,
+                    cached_read_per_m: 0.075,
+                    cache_write_per_m: 1.50,
+                    output_per_m: 7.50,
+                }
+            } else if m.contains("carbon") || m.contains("argon") {
+                DynamicModelRates {
+                    input_per_m: 4.00,
+                    cached_read_per_m: 0.20,
+                    cache_write_per_m: 4.00,
+                    output_per_m: 20.00,
+                }
+            } else {
+                DynamicModelRates {
+                    input_per_m: 3.00,
+                    cached_read_per_m: 0.15,
+                    cache_write_per_m: 3.00,
+                    output_per_m: 15.00,
+                }
+            }
+        }
+        "openai" => {
+            if m.contains("astra") {
+                DynamicModelRates {
+                    input_per_m: 8.00,
+                    cached_read_per_m: 0.40,
+                    cache_write_per_m: 10.00,
+                    output_per_m: 40.00,
+                }
+            } else if m.contains("mini") || m.contains("nano") || m.contains("luna") {
+                DynamicModelRates {
+                    input_per_m: 0.20,
+                    cached_read_per_m: 0.02,
+                    cache_write_per_m: 0.25,
+                    output_per_m: 1.20,
+                }
+            } else if m.contains("gpt-6") || m.contains("sol") {
+                DynamicModelRates {
+                    input_per_m: 2.00,
+                    cached_read_per_m: 0.10,
+                    cache_write_per_m: 2.50,
+                    output_per_m: 10.00,
+                }
+            } else {
+                DynamicModelRates {
+                    input_per_m: 1.25,
+                    cached_read_per_m: 0.125,
+                    cache_write_per_m: 1.25,
+                    output_per_m: 10.00,
+                }
+            }
+        }
+        _ => DynamicModelRates {
+            input_per_m: 0.60,
+            cached_read_per_m: 0.06,
+            cache_write_per_m: 0.60,
+            output_per_m: 2.40,
+        },
+    }
+}
+
+/// Embedded baseline synced against official docs & models.dev on 2026-12-10.
+/// Used offline until the first automatic event-triggered live sync completes.
+pub fn embedded_baseline_catalog() -> PricingCatalog {
+    let mut models = BTreeMap::new();
+    let seed: &[(&str, f64, f64, f64, f64)] = &[
+        // Anthropic
+        ("claude-fable-5-2", 8.00, 0.20, 10.00, 40.00),
+        ("claude-fable-5-1", 10.00, 0.25, 12.50, 50.00),
+        ("claude-fable-5", 10.00, 1.00, 12.50, 50.00),
+        ("claude-opus-5-5", 4.00, 0.20, 5.00, 20.00),
+        ("claude-opus-5", 5.00, 0.50, 6.25, 25.00),
+        ("claude-opus-4-6", 5.00, 0.50, 6.25, 25.00),
+        ("claude-opus-4-5", 5.00, 0.50, 6.25, 25.00),
+        ("claude-sonnet-5-5", 2.00, 0.10, 2.50, 10.00),
+        ("claude-sonnet-5", 2.00, 0.20, 2.50, 10.00),
+        ("claude-sonnet-4-5", 3.00, 0.30, 3.75, 15.00),
+        ("claude-haiku-5-5", 0.10, 0.01, 0.125, 0.50),
+        // Google Gemini
+        ("gemini-4-carbon", 4.00, 0.20, 4.00, 20.00),
+        ("gemini-4-argon", 4.00, 0.20, 4.00, 20.00),
+        ("gemini-4-neon", 3.00, 0.15, 3.00, 15.00),
+        ("gemini-4-hydrogen", 1.50, 0.075, 1.50, 7.50),
+        ("gemini-3.8-flash", 0.75, 0.075, 0.75, 3.75),
+        ("gemini-3.5-flash-lite", 0.30, 0.03, 0.30, 2.50),
+        ("gemini-2.5-pro", 1.25, 0.125, 1.25, 10.00),
+        // OpenAI
+        ("gpt-6.2-astra", 8.00, 0.40, 10.00, 40.00),
+        ("gpt-6.2-sol", 2.00, 0.10, 2.50, 10.00),
+        ("gpt-6.1-sol", 2.00, 0.10, 2.50, 10.00),
+        ("gpt-6.1-terra", 1.00, 0.05, 1.25, 5.00),
+        ("gpt-6-astra", 10.00, 1.00, 12.50, 50.00),
+        ("gpt-6-sol", 2.00, 0.20, 2.50, 10.00),
+        ("gpt-6-luna", 0.10, 0.01, 0.125, 0.50),
+        ("gpt-5", 1.25, 0.125, 1.25, 10.00),
+        ("gpt-5-codex", 1.25, 0.125, 1.25, 10.00),
+        ("gpt-5-mini", 0.25, 0.025, 0.25, 2.00),
+        ("gpt-5-nano", 0.05, 0.005, 0.05, 0.40),
+    ];
+    for &(id, inp, cr, cw, out) in seed {
+        models.insert(
+            id.to_string(),
+            DynamicModelRates {
+                input_per_m: inp,
+                cached_read_per_m: cr,
+                cache_write_per_m: cw,
+                output_per_m: out,
+            },
+        );
+    }
+
+    let tools = vec![
+        ToolPricingEntry {
+            id: "all-tools".to_string(),
+            name: "All Tools".to_string(),
+            short_name: "All Tools".to_string(),
+            usd_per_million: 2.30,
+            derivation: "Blended across all coding tools".to_string(),
+        },
+        ToolPricingEntry {
+            id: "claude-code".to_string(),
+            name: "Claude Code".to_string(),
+            short_name: "Claude Code".to_string(),
+            usd_per_million: 3.00,
+            derivation: "Anthropic flagship coding tier".to_string(),
+        },
+        ToolPricingEntry {
+            id: "cursor".to_string(),
+            name: "Cursor".to_string(),
+            short_name: "Cursor".to_string(),
+            usd_per_million: 2.50,
+            derivation: "Anthropic + OpenAI coding blend".to_string(),
+        },
+        ToolPricingEntry {
+            id: "codex".to_string(),
+            name: "Codex".to_string(),
+            short_name: "Codex".to_string(),
+            usd_per_million: 2.00,
+            derivation: "OpenAI flagship coding tier".to_string(),
+        },
+        ToolPricingEntry {
+            id: "antigravity".to_string(),
+            name: "Antigravity".to_string(),
+            short_name: "Antigravity".to_string(),
+            usd_per_million: 2.25,
+            derivation: "Google Gemini coding tier".to_string(),
+        },
+        ToolPricingEntry {
+            id: "claude-desktop".to_string(),
+            name: "Claude Desktop".to_string(),
+            short_name: "Claude".to_string(),
+            usd_per_million: 3.00,
+            derivation: "Anthropic flagship tier".to_string(),
+        },
+        ToolPricingEntry {
+            id: "windsurf".to_string(),
+            name: "Windsurf".to_string(),
+            short_name: "Windsurf".to_string(),
+            usd_per_million: 1.85,
+            derivation: "Multi-provider standard blend".to_string(),
+        },
+    ];
+
+    PricingCatalog {
+        schema_version: 1,
+        source: "embedded-baseline".to_string(),
+        source_url: DEFAULT_MODELS_DEV_URL.to_string(),
+        etag: None,
+        last_modified: None,
+        checked_at_ms: 0,
+        updated_at_ms: 0,
+        ttl_hours: DEFAULT_TTL_HOURS,
+        auto_sync: true,
+        last_trigger: "embedded".to_string(),
+        tools,
+        models,
+        recent_changes: Vec::new(),
+    }
+}
+
+fn round_nickel(val: f64) -> f64 {
+    ((val * 20.0).round() / 20.0).max(0.05)
+}
+
+fn round2(val: f64) -> f64 {
+    (val * 100.0).round() / 100.0
+}
+
+fn round4(val: f64) -> f64 {
+    (val * 10_000.0).round() / 10_000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_models_dev_payload_and_derives_dynamic_tool_rates() {
+        let sample = r#"{
+          "anthropic": {
+            "models": {
+              "claude-sonnet-5-5": { "release_date": "2026-09-28", "cost": { "input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 2.5 } },
+              "claude-opus-5-5": { "release_date": "2026-09-22", "cost": { "input": 4.0, "output": 20.0, "cache_read": 0.2, "cache_write": 5.0 } }
+            }
+          },
+          "openai": {
+            "models": {
+              "gpt-6.2-sol": { "release_date": "2026-11-17", "cost": { "input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 2.5 } },
+              "gpt-6.2-sol-healthcare": { "release_date": "2026-11-24", "cost": { "input": 99.0, "output": 99.0 } }
+            }
+          },
+          "google": {
+            "models": {
+              "gemini-4-neon": { "release_date": "2026-11-18", "cost": { "input": 3.0, "output": 15.0, "cache_read": 0.15 } },
+              "gemini-4-hydrogen": { "release_date": "2026-11-12", "cost": { "input": 1.5, "output": 7.5, "cache_read": 0.075 } }
+            }
+          }
+        }"#;
+
+        let (source, parsed) = parse_models_dev_payload(sample).unwrap();
+        assert_eq!(source, "models.dev");
+        assert_eq!(parsed.models.get("claude-opus-5-5").unwrap().input_per_m, 4.0);
+        assert_eq!(parsed.models.get("gemini-4-neon").unwrap().cached_read_per_m, 0.15);
+
+        let by_id: BTreeMap<_, _> = parsed
+            .tools
+            .iter()
+            .map(|t| (t.id.as_str(), t.usd_per_million))
+            .collect();
+        assert_eq!(by_id["claude-code"], 3.00);
+        assert_eq!(by_id["codex"], 2.00);
+        assert_eq!(by_id["antigravity"], 2.25);
+        assert_eq!(by_id["cursor"], 2.50);
+        assert_eq!(by_id["windsurf"], 1.85);
+        assert_eq!(by_id["all-tools"], 2.30);
+    }
+
+    #[test]
+    fn records_diff_only_when_rates_actually_change() {
+        let mut cat = embedded_baseline_catalog();
+        let updated_payload = r#"{
+          "anthropic": { "models": { "claude-sonnet-6": { "release_date": "2027-01-01", "cost": { "input": 1.5, "output": 7.5, "cache_read": 0.08, "cache_write": 1.9 } }, "claude-opus-6": { "release_date": "2027-01-01", "cost": { "input": 3.5, "output": 17.5, "cache_read": 0.18, "cache_write": 4.4 } } } },
+          "openai": { "models": { "gpt-6.2-sol": { "release_date": "2026-11-17", "cost": { "input": 2.0, "output": 10.0, "cache_read": 0.1, "cache_write": 2.5 } } } },
+          "google": { "models": { "gemini-4-neon": { "release_date": "2026-11-18", "cost": { "input": 3.0, "output": 15.0, "cache_read": 0.15 } }, "gemini-4-hydrogen": { "release_date": "2026-11-12", "cost": { "input": 1.5, "output": 7.5, "cache_read": 0.075 } } } }
+        }"#;
+        let (src, parsed) = parse_models_dev_payload(updated_payload).unwrap();
+        let (changes, changed) = apply_parsed_update(
+            &mut cat,
+            &src,
+            DEFAULT_MODELS_DEV_URL,
+            Some("\"etag-1\"".into()),
+            None,
+            parsed,
+            "unknown_model:claude-sonnet-6",
+            1_700_000_000_000,
+        );
+        assert!(changed);
+        assert!(changes.iter().any(|c| c.tool_id == "claude-code" && c.old_usd_per_million == 3.0 && c.new_usd_per_million == 2.5));
+        assert_eq!(cat.tool_rate("claude-code"), 2.50);
+    }
+
+    #[test]
+    fn matches_variant_and_date_suffixed_models_and_flags_unknown() {
+        let cat = embedded_baseline_catalog();
+        let (rates, matched) = cat.lookup_model_rates("gemini-4-hydrogen-medium", "google");
+        assert!(matched);
+        assert_eq!(rates.input_per_m, 1.50);
+
+        let (rates2, matched2) = cat.lookup_model_rates("claude-opus-4-5-20251101", "anthropic");
+        assert!(matched2);
+        assert_eq!(rates2.input_per_m, 5.00);
+
+        let (_rates3, matched3) = cat.lookup_model_rates("claude-omega-99", "anthropic");
+        assert!(!matched3);
+    }
+}

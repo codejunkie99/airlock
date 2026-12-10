@@ -552,6 +552,104 @@ struct RepoPolicySummary: Codable, Hashable, Sendable {
     }
 }
 
+struct ToolPricingEntry: Codable, Identifiable, Hashable, Sendable {
+    let id: String
+    let name: String
+    let shortName: String
+    let usdPerMillion: Double
+    let derivation: String
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, derivation
+        case shortName = "short_name"
+        case usdPerMillion = "usd_per_million"
+    }
+
+    var rateLabel: String {
+        String(format: "$%.2f/M", usdPerMillion)
+    }
+}
+
+struct PricingChangeRecord: Codable, Identifiable, Hashable, Sendable {
+    let tsMs: UInt64
+    let trigger: String
+    let source: String
+    let toolId: String
+    let toolName: String
+    let oldUsdPerMillion: Double
+    let newUsdPerMillion: Double
+
+    var id: String { "\(tsMs)-\(toolId)" }
+
+    enum CodingKeys: String, CodingKey {
+        case trigger, source
+        case tsMs = "ts_ms"
+        case toolId = "tool_id"
+        case toolName = "tool_name"
+        case oldUsdPerMillion = "old_usd_per_million"
+        case newUsdPerMillion = "new_usd_per_million"
+    }
+
+    var date: Date {
+        Date(timeIntervalSince1970: TimeInterval(tsMs) / 1000.0)
+    }
+}
+
+struct PricingCatalogSummary: Codable, Equatable, Sendable {
+    let source: String
+    let sourceUrl: String
+    let etag: String?
+    let checkedAtMs: UInt64
+    let updatedAtMs: UInt64
+    let ttlHours: UInt64
+    let autoSync: Bool
+    let stale: Bool
+    let lastTrigger: String
+    let trackedModels: Int
+    let tools: [ToolPricingEntry]
+    let recentChanges: [PricingChangeRecord]
+
+    enum CodingKeys: String, CodingKey {
+        case source, etag, stale, tools
+        case sourceUrl = "source_url"
+        case checkedAtMs = "checked_at_ms"
+        case updatedAtMs = "updated_at_ms"
+        case ttlHours = "ttl_hours"
+        case autoSync = "auto_sync"
+        case lastTrigger = "last_trigger"
+        case trackedModels = "tracked_models"
+        case recentChanges = "recent_changes"
+    }
+
+    var checkedDate: Date? {
+        checkedAtMs > 0 ? Date(timeIntervalSince1970: TimeInterval(checkedAtMs) / 1000.0) : nil
+    }
+
+    var updatedDate: Date? {
+        updatedAtMs > 0 ? Date(timeIntervalSince1970: TimeInterval(updatedAtMs) / 1000.0) : nil
+    }
+}
+
+struct PricingSyncResult: Codable, Sendable {
+    let status: String
+    let changed: Bool
+    let trigger: String
+    let source: String
+    let checkedAtMs: UInt64
+    let updatedAtMs: UInt64
+    let trackedModels: Int
+    let changes: [PricingChangeRecord]
+    let message: String
+    let summary: PricingCatalogSummary
+
+    enum CodingKeys: String, CodingKey {
+        case status, changed, trigger, source, changes, message, summary
+        case checkedAtMs = "checked_at_ms"
+        case updatedAtMs = "updated_at_ms"
+        case trackedModels = "tracked_models"
+    }
+}
+
 struct AirlockStatusPayload: Codable, Sendable {
     let version: String
     let hudConnected: Bool
@@ -566,6 +664,7 @@ struct AirlockStatusPayload: Codable, Sendable {
     let mcpEvents: [McpTrafficEvent]
     let sandboxAvailable: Bool
     let repoPolicy: RepoPolicySummary?
+    let pricingCatalog: PricingCatalogSummary?
 
     enum CodingKeys: String, CodingKey {
         case version, policy, snapshot, audit, checkpoints
@@ -577,6 +676,7 @@ struct AirlockStatusPayload: Codable, Sendable {
         case mcpEvents = "mcp_events"
         case sandboxAvailable = "sandbox_available"
         case repoPolicy = "repo_policy"
+        case pricingCatalog = "pricing_catalog"
     }
 
     init(
@@ -592,7 +692,8 @@ struct AirlockStatusPayload: Codable, Sendable {
         mcpServers: [DiscoveredMcpServer] = [],
         mcpEvents: [McpTrafficEvent] = [],
         sandboxAvailable: Bool = false,
-        repoPolicy: RepoPolicySummary? = nil
+        repoPolicy: RepoPolicySummary? = nil,
+        pricingCatalog: PricingCatalogSummary? = nil
     ) {
         self.version = version
         self.hudConnected = hudConnected
@@ -607,6 +708,7 @@ struct AirlockStatusPayload: Codable, Sendable {
         self.mcpEvents = mcpEvents
         self.sandboxAvailable = sandboxAvailable
         self.repoPolicy = repoPolicy
+        self.pricingCatalog = pricingCatalog
     }
 
     init(from decoder: Decoder) throws {
@@ -624,6 +726,7 @@ struct AirlockStatusPayload: Codable, Sendable {
         self.mcpEvents = try c.decodeIfPresent([McpTrafficEvent].self, forKey: .mcpEvents) ?? []
         self.sandboxAvailable = try c.decodeIfPresent(Bool.self, forKey: .sandboxAvailable) ?? false
         self.repoPolicy = try c.decodeIfPresent(RepoPolicySummary.self, forKey: .repoPolicy)
+        self.pricingCatalog = try c.decodeIfPresent(PricingCatalogSummary.self, forKey: .pricingCatalog)
     }
 }
 
@@ -912,6 +1015,9 @@ struct UsageScanReport: Codable, Sendable {
     let licensePriceUsd: Double
     let paybackMultiple: Double
     let estDaysToPayback: UInt64?
+    let pricingSource: String
+    let pricingUpdatedAtMs: UInt64
+    let unknownModelsSeen: [String]
     let providers: [ProviderUsageEntry]
     let sources: [SourceUsageEntry]
 
@@ -938,6 +1044,9 @@ struct UsageScanReport: Codable, Sendable {
         case licensePriceUsd = "license_price_usd"
         case paybackMultiple = "payback_multiple"
         case estDaysToPayback = "est_days_to_payback"
+        case pricingSource = "pricing_source"
+        case pricingUpdatedAtMs = "pricing_updated_at_ms"
+        case unknownModelsSeen = "unknown_models_seen"
     }
 
     init(
@@ -963,6 +1072,9 @@ struct UsageScanReport: Codable, Sendable {
         licensePriceUsd: Double,
         paybackMultiple: Double,
         estDaysToPayback: UInt64?,
+        pricingSource: String = "models.dev",
+        pricingUpdatedAtMs: UInt64 = 0,
+        unknownModelsSeen: [String] = [],
         providers: [ProviderUsageEntry] = [],
         sources: [SourceUsageEntry]
     ) {
@@ -988,6 +1100,9 @@ struct UsageScanReport: Codable, Sendable {
         self.licensePriceUsd = licensePriceUsd
         self.paybackMultiple = paybackMultiple
         self.estDaysToPayback = estDaysToPayback
+        self.pricingSource = pricingSource
+        self.pricingUpdatedAtMs = pricingUpdatedAtMs
+        self.unknownModelsSeen = unknownModelsSeen
         self.providers = providers
         self.sources = sources
     }
@@ -1016,6 +1131,9 @@ struct UsageScanReport: Codable, Sendable {
         self.licensePriceUsd = try c.decodeIfPresent(Double.self, forKey: .licensePriceUsd) ?? 100.0
         self.paybackMultiple = try c.decodeIfPresent(Double.self, forKey: .paybackMultiple) ?? 0
         self.estDaysToPayback = try c.decodeIfPresent(UInt64.self, forKey: .estDaysToPayback)
+        self.pricingSource = try c.decodeIfPresent(String.self, forKey: .pricingSource) ?? "models.dev"
+        self.pricingUpdatedAtMs = try c.decodeIfPresent(UInt64.self, forKey: .pricingUpdatedAtMs) ?? 0
+        self.unknownModelsSeen = try c.decodeIfPresent([String].self, forKey: .unknownModelsSeen) ?? []
         self.providers = try c.decodeIfPresent([ProviderUsageEntry].self, forKey: .providers) ?? []
         self.sources = try c.decodeIfPresent([SourceUsageEntry].self, forKey: .sources) ?? []
     }

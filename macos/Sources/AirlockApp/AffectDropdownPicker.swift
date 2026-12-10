@@ -122,24 +122,27 @@ struct AffectDropdownPicker<Value: Hashable, TriggerLabel: View>: View {
 
 struct PricingModelPicker: View {
     let selectedPreset: String
+    var liveTools: [ToolPricingEntry] = []
     var controlHeight: CGFloat = 29
     var compactTrigger: Bool = true
     let onSelect: (String) -> Void
 
-    private static let dropdownOptions: [AffectDropdownOption<String>] = PricingModelOption.all.map { opt in
-        AffectDropdownOption(
-            value: opt.id,
-            title: opt.name,
-            trailingDetail: opt.rateLabel,
-            icon: opt.icon
-        )
+    private var dropdownOptions: [AffectDropdownOption<String>] {
+        PricingModelOption.resolvedOptions(from: liveTools).map { opt in
+            AffectDropdownOption(
+                value: opt.id,
+                title: opt.name,
+                trailingDetail: opt.rateLabel,
+                icon: opt.icon
+            )
+        }
     }
 
     var body: some View {
-        let active = PricingModelOption.resolve(selectedPreset)
+        let active = PricingModelOption.resolve(selectedPreset, liveTools: liveTools)
 
         AffectDropdownPicker(
-            options: Self.dropdownOptions,
+            options: dropdownOptions,
             selection: active.id,
             controlHeight: controlHeight,
             cornerRadius: 7,

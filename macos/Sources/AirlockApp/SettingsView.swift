@@ -3,13 +3,20 @@ import SwiftUI
 
 struct SettingsTabView: View {
     @ObservedObject var appState: AppState
+    var initialSection: SettingsSection = .general
     @Environment(\.airlockContentWidth) private var contentWidth
 
-    @State private var section: SettingsSection = .general
+    @State private var section: SettingsSection
     @State private var licenseInput: String = ""
     @State private var showLicenses = false
     @State private var copiedKey: String? = nil
     @State private var copyResetTask: Task<Void, Never>? = nil
+
+    init(appState: AppState, initialSection: SettingsSection = .general) {
+        self.appState = appState
+        self.initialSection = initialSection
+        _section = State(initialValue: initialSection)
+    }
 
     private let sectionOptions: [TraySegmentedOption<SettingsSection>] = SettingsSection.allCases.map {
         TraySegmentedOption(value: $0, label: $0.rawValue)
@@ -510,9 +517,17 @@ struct SettingsTabView: View {
 
         TrayCard(innerRadius: 12) {
             HStack(spacing: 8) {
-                Text("Token Economics & Agent Defaults")
+                Text("Token Economics & Dynamic Pricing")
                     .airlockType(.cardTitle)
                 Spacer()
+                if let catalog = appState.pricingCatalog {
+                    SoftBadge(
+                        catalog.source == "embedded-baseline" ? "Offline baseline" : "Live · \(catalog.source)",
+                        tone: catalog.stale ? .warning : .success,
+                        leadingDot: true
+                    )
+                    .fixedSize()
+                }
             }
             .padding(.horizontal, 10)
             .padding(.top, 6)
@@ -521,16 +536,62 @@ struct SettingsTabView: View {
             settingsRow(
                 icon: "dollarsign.circle",
                 title: "Token Pricing Tool",
-                subtitle: "Coding tool rate used to estimate USD savings across Overview and telemetry.",
+                subtitle: "Live tool-wise rate used to estimate USD savings across Overview and telemetry.",
                 stackWhenCompact: true
             ) {
                 PricingModelPicker(
                     selectedPreset: appState.policy.pricingPreset,
+                    liveTools: appState.livePricingTools,
                     controlHeight: 28,
                     compactTrigger: false
                 ) { preset in
                     appState.setPricingPreset(preset)
                 }
+            }
+
+            GroupDivider(leadingInset: 42)
+
+            settingsRow(
+                icon: "bolt.badge.clock",
+                title: "Auto-Sync Prices on Events",
+                subtitle: "Automatically checks official provider registries (via HTTP ETag) on launch, wake, reconnect, file changes, or unseen models."
+            ) {
+                Toggle("", isOn: Binding(
+                    get: { appState.pricingCatalog?.autoSync ?? true },
+                    set: { appState.setPricingAutoSync($0) }
+                ))
+                .labelsHidden()
+                .toggleStyle(.switch)
+                .controlSize(.small)
+                .tint(AirlockTheme.accent)
+            }
+
+            GroupDivider(leadingInset: 42)
+
+            settingsRow(
+                icon: "arrow.triangle.2.circlepath",
+                title: "Pricing Registry Sync",
+                subtitle: pricingSyncStatusLine,
+                stackWhenCompact: true
+            ) {
+                Button {
+                    appState.triggerPricingSync(force: true, ifStale: false, trigger: "manual", userInitiated: true)
+                } label: {
+                    HStack(spacing: 5) {
+                        if appState.isSyncingPricing {
+                            ProgressView()
+                                .controlSize(.small)
+                                .scaleEffect(0.72)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 10.5, weight: .semibold))
+                        }
+                        Text(appState.isSyncingPricing ? "Checking..." : "Check Now")
+                    }
+                }
+                .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 27, cornerRadius: 7))
+                .disabled(appState.isSyncingPricing)
+                .fixedSize()
             }
 
             GroupDivider(leadingInset: 42)
@@ -912,6 +973,23 @@ struct SettingsTabView: View {
             .help("Copy \(path)")
         }
         .tactileRow()
+    }
+
+    private var pricingSyncStatusLine: String {
+        guard let cat = appState.pricingCatalog else {
+            return "Tracks official provider rates locally in pricing.json with ETag caching."
+        }
+        let checkedLabel: String = {
+            if let d = cat.checkedDate {
+                return "checked \(AirlockFormat.safeRelativeTime(d))"
+            }
+            return "not synced yet"
+        }()
+        let triggerLabel = cat.lastTrigger.replacingOccurrences(of: "_", with: " ")
+        if let latest = cat.recentChanges.first {
+            return "\(cat.trackedModels) models · \(checkedLabel) (\(triggerLabel)) · last change: \(latest.toolName) \(String(format: "$%.2f", latest.oldUsdPerMillion)) -> \(String(format: "$%.2f/M", latest.newUsdPerMillion))"
+        }
+        return "\(cat.trackedModels) models · \(checkedLabel) · trigger: \(triggerLabel) · TTL \(cat.ttlHours)h"
     }
 
     private func modeDescription(for mode: ProtectionMode) -> String {

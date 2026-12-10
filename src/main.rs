@@ -9,6 +9,7 @@ mod mcp_proxy;
 mod metrics;
 mod output;
 mod policy;
+mod pricing;
 mod redact;
 #[cfg(windows)]
 mod runner_win;
@@ -271,6 +272,39 @@ enum McpServersAction {
 }
 
 #[derive(Subcommand)]
+enum PricingAction {
+    /// Inspect cached dynamic pricing catalog, tool rates, and recent changes
+    Status {
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fetch live provider pricing docs/registries with ETag conditional caching and update only if rates changed
+    Sync {
+        /// Force a fresh fetch even if cached catalog is within its TTL
+        #[arg(long)]
+        force: bool,
+        /// Only fetch when cached catalog is missing or older than its TTL
+        #[arg(long)]
+        if_stale: bool,
+        /// Event trigger label recorded in pricing history (e.g. app_launch, mac_wake, network_online, unknown_model, manual)
+        #[arg(long, default_value = "manual")]
+        trigger: String,
+        /// Output machine-readable JSON result
+        #[arg(long)]
+        json: bool,
+    },
+    /// Enable or disable event-triggered automatic pricing updates
+    SetAuto {
+        /// true or false
+        enabled: String,
+        /// Output machine-readable JSON summary
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum Commands {
     /// Run a single POSIX/bash command in-process (or isolated external process)
     Run {
@@ -386,6 +420,11 @@ enum Commands {
     Policy {
         #[command(subcommand)]
         action: PolicyAction,
+    },
+    /// Inspect or event-sync live dynamic token pricing from provider registries
+    Pricing {
+        #[command(subcommand)]
+        action: PricingAction,
     },
     /// Manage instant APFS workspace checkpoints and one-click rewind
     Checkpoint {
@@ -1479,6 +1518,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
             let mcp_events = mcp_proxy::load_recent_mcp_events(40);
             let sandbox_available = sandbox::is_available();
             let repo_policy = policy::discover_repo_policy(None);
+            let pricing_catalog = pricing::load_summary();
             let payload = serde_json::json!({
                 "version": env!("CARGO_PKG_VERSION"),
                 "hud_connected": hud_connected,
@@ -1493,6 +1533,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
                 "mcp_events": mcp_events,
                 "sandbox_available": sandbox_available,
                 "repo_policy": repo_policy,
+                "pricing_catalog": pricing_catalog,
             });
             if json {
                 println!("{}", serde_json::to_string_pretty(&payload)?);
@@ -1645,6 +1686,54 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
                         eprintln!("{e}");
                         std::process::exit(1);
                     }
+                }
+            }
+        },
+        Commands::Pricing { action } => match action {
+            PricingAction::Status { json } => {
+                let summary = pricing::load_summary();
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&summary)?);
+                } else {
+                    println!(
+                        "Airlock pricing | source={} | tracked_models={} | auto_sync={} | stale={} | last_trigger={}",
+                        summary.source,
+                        summary.tracked_models,
+                        summary.auto_sync,
+                        summary.stale,
+                        summary.last_trigger
+                    );
+                    for t in &summary.tools {
+                        println!("  {:<15} ${:.2}/M  ({})", t.name, t.usd_per_million, t.derivation);
+                    }
+                }
+            }
+            PricingAction::Sync {
+                force,
+                if_stale,
+                trigger,
+                json,
+            } => {
+                let result = pricing::sync_pricing_catalog(force, if_stale, &trigger).await;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&result)?);
+                } else {
+                    println!(
+                        "Airlock pricing sync [{}]: {} ({})",
+                        result.status, result.message, result.trigger
+                    );
+                }
+            }
+            PricingAction::SetAuto { enabled, json } => {
+                let flag = matches!(
+                    enabled.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                );
+                let summary = pricing::set_auto_sync(flag).map_err(anyhow::Error::msg)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&summary)?);
+                } else {
+                    println!("Airlock pricing auto_sync={}", summary.auto_sync);
                 }
             }
         },

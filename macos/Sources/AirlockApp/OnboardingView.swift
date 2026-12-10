@@ -675,7 +675,7 @@ struct OnboardingFlowView: View {
                 }
             }
         } footer: {
-            Text("Tool-wise totals computed directly from local session logs. Savings apply only to prompt and cached context (0% on model output).")
+            Text("Tool-wise totals computed from local session logs using live \(scan.pricingSource) rates. Savings apply only to prompt and cached context (0% on model output).")
                 .font(.system(size: 11))
                 .foregroundStyle(AirlockTheme.muted)
                 .fixedSize(horizontal: false, vertical: true)
