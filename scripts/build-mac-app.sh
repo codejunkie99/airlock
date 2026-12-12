@@ -6,6 +6,8 @@ VERSION="1.0.0"
 APP_NAME="Airlock"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
+INSTALLED_APP="/Applications/${APP_NAME}.app"
+SUPPORT_BIN="$HOME/Library/Application Support/${APP_NAME}/bin/airlock"
 DMG_STAGING="$DIST_DIR/dmg-staging"
 DMG_NAME="${APP_NAME}-${VERSION}-arm64.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
@@ -13,13 +15,16 @@ DOWNLOADS_DMG="$HOME/Downloads/$DMG_NAME"
 
 FAST_UI=0
 RELAUNCH=0
+INSTALL_APP=0
 for arg in "$@"; do
   case "$arg" in
     --fast|--ui-only) FAST_UI=1 ;;
     --relaunch) RELAUNCH=1 ;;
+    --install) INSTALL_APP=1 ;;
     -h|--help)
-      echo "Usage: $0 [--fast|--ui-only] [--relaunch]"
+      echo "Usage: $0 [--fast|--ui-only] [--install] [--relaunch]"
       echo "  --fast, --ui-only  Skip Rust/icon/DMG steps when artifacts already exist"
+      echo "  --install          Copy built Airlock.app into /Applications (also automatic if already installed there)"
       echo "  --relaunch         Quit any running Airlock.app and open the updated bundle"
       exit 0
       ;;
@@ -145,9 +150,32 @@ EOF
   echo "Copied to: $DOWNLOADS_DMG"
 fi
 
+if [[ "$INSTALL_APP" -eq 1 || -d "$INSTALLED_APP" ]]; then
+  echo "==> Syncing ${INSTALLED_APP}..."
+  if [[ "$RELAUNCH" -eq 1 ]]; then
+    pkill -x "$APP_NAME" || true
+    sleep 0.4
+  fi
+  mkdir -p "$INSTALLED_APP"
+  rsync -a --delete "$APP_BUNDLE/" "$INSTALLED_APP/"
+  codesign --verify --deep --strict "$INSTALLED_APP"
+  echo "Updated installed app: $INSTALLED_APP"
+fi
+
+if [[ -d "$(dirname "$SUPPORT_BIN")" ]]; then
+  cp "$ROOT_DIR/target/release/airlock" "${SUPPORT_BIN}.tmp.$$"
+  chmod 755 "${SUPPORT_BIN}.tmp.$$"
+  mv -f "${SUPPORT_BIN}.tmp.$$" "$SUPPORT_BIN"
+  echo "Updated engine binary: $SUPPORT_BIN"
+fi
+
 if [[ "$RELAUNCH" -eq 1 ]]; then
-  echo "==> Relaunching ${APP_NAME}.app..."
+  LAUNCH_TARGET="$APP_BUNDLE"
+  if [[ -d "$INSTALLED_APP" ]]; then
+    LAUNCH_TARGET="$INSTALLED_APP"
+  fi
+  echo "==> Relaunching ${LAUNCH_TARGET}..."
   pkill -x "$APP_NAME" || true
   sleep 0.4
-  open "$APP_BUNDLE"
+  open "$LAUNCH_TARGET"
 fi
