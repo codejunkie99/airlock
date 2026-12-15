@@ -1,10 +1,12 @@
-# Airlock
+# tokenmaxx
 
 **Local AI-agent firewall, secret vault, APFS rewind engine, universal MCP proxy, and fast 3-tool MCP runner for Apple Silicon macOS.**
 
-Airlock sits between your AI coding agents (Claude Code, Cursor, Antigravity, Codex, Claude Desktop, and Windsurf) and your Mac. It combines a native SwiftUI menu bar app (`Airlock.app`) with a single compiled Rust engine (`airlock`) to inspect commands, sandbox subprocesses in the macOS kernel, scrub credentials before they reach models, rewind workspace mutations, and speed up local tool calls.
+tokenmaxx sits between your AI coding agents (Claude Code, Cursor, Antigravity, Codex, Claude Desktop, and Windsurf) and your Mac. It combines a native SwiftUI menu bar app (`tokenmaxx.app`) with a single compiled Rust engine (`airlock`) to inspect commands, sandbox subprocesses in the macOS kernel, scrub credentials before they reach models, rewind workspace mutations, and speed up local tool calls.
 
 ---
+
+The macOS app is now **tokenmaxx**. Existing agent setups still use the `airlock` command, MCP server name, and local data directory. In Overview, press **⌃⌘S** to collapse or expand the sidebar. Click a workspace for its activity over the selected time range.
 
 ## Core Capabilities
 
@@ -12,7 +14,7 @@ Airlock sits between your AI coding agents (Claude Code, Cursor, Antigravity, Co
 - **macOS Kernel Seatbelt Sandbox:** Wraps external child commands in `/usr/bin/sandbox-exec` so scripts cannot read `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.docker`, `~/.npmrc`, `~/.netrc`, `~/.pypirc`, `~/Library/Keychains`, or browser profiles (Chrome, Arc, Brave), and cannot write outside allowed workspace roots.
 - **APFS Rewind Checkpoints:** Captures zero-copy APFS `clonefile` snapshots automatically before mutating commands (or on demand). Inspect added, modified, and deleted files, then rewind a repository atomically while saving a reversible safety checkpoint first.
 - **Universal MCP Proxy & Inspector:** Wraps third-party stdio MCP servers (GitHub, Postgres, Playwright, and others) with `airlock proxy` to enforce firewall rules, gate specific tools, scrub leaked secrets, cap payloads at `16,384 B`, and log JSON-RPC `tools/call` events locally.
-- **Keychain Ghost Secrets & Real-Time Secret Scrubber:** Stores credentials in macOS Keychain (`com.airlock.mac.vault`) via stdin and hands agents opaque `airlock_ghost_...` handles. Airlock injects real values only at execution time and scrubs raw, base64, and percent-encoded matches alongside PEM private keys, JWTs, Bearer tokens, URL credentials, prefixed API keys, and `.env` assignments before output reaches any model or spill file.
+- **Keychain Ghost Secrets & Real-Time Secret Scrubber:** Stores credentials in macOS Keychain (`com.airlock.mac.vault`) via stdin and hands agents opaque `airlock_ghost_...` handles. tokenmaxx injects real values only at execution time and scrubs raw, base64, and percent-encoded matches alongside PEM private keys, JWTs, Bearer tokens, URL credentials, prefixed API keys, and `.env` assignments before output reaches any model or spill file.
 - **Monotonic Team Policy (`airlock.toml`):** Commit an `airlock.toml` file in any repository to lock down protected branches, blocked commands, gated MCP tools, kernel sandboxing, and Touch ID rules. Repo policies can only tighten global settings and can never weaken or pause them.
 - **Fast 3-Tool MCP Runner & `smart_digest`:** Exposes strictly three MCP tools (`run`, `run_batch`, `session`) with zero `anyOf`/`oneOf` schema bloat, 50+ zero-spawn POSIX built-ins (`rg`, `fd`, `awk`, `jq`, `sed`, `diff`, `outline`, `slice`, `fetch`, `websearch`, `compact`), a live-invalidated 64 MB RAM workspace cache, 150 ms orphan-pipe cleanup, and `< 8.8 KB` inline web/output distillation.
 
@@ -26,11 +28,11 @@ Requires macOS 14+ on Apple Silicon, Rust (`cargo`), and Swift 5.10+:
 
 ```bash
 ./scripts/build-mac-app.sh
-open dist/Airlock.app
+open dist/tokenmaxx.app
 ```
 
-1. Open `Airlock.app` (it runs in the macOS menu bar).
-2. Open the **Agents** tab and toggle on any detected coding agent (Airlock saves `.airlock.bak` backups before editing configs).
+1. Open `tokenmaxx.app` (it runs in the macOS menu bar).
+2. Open the **Agents** tab and toggle on any detected coding agent (tokenmaxx saves `.airlock.bak` backups before editing configs).
 3. In **Vault & System > Diagnostics**, click **Install CLI** to link `~/.local/bin/airlock`, or run `airlock` directly from Terminal.
 
 ### Build and Configure via CLI
@@ -43,7 +45,7 @@ cargo build --release --locked
 ./target/release/airlock doctor
 ```
 
-Restart your agent (or reload MCP servers) after enabling Airlock. To remove Airlock entries, rules, and hooks cleanly, run `airlock uninstall`.
+Restart your agent (or reload MCP servers) after enabling tokenmaxx. To remove tokenmaxx entries, rules, and hooks cleanly, run `airlock uninstall`.
 
 ---
 
@@ -68,7 +70,7 @@ Restart your agent (or reload MCP servers) after enabling Airlock. To remove Air
 
 ## Context & Latency Savings
 
-Airlock's 3-tool MCP runner consolidates multi-step searches into one `run_batch` call (default `8,800 B` inline budget) and distills large HTML/JSON/Markdown pages into compact line-numbered structural maps cached locally for 1 hour in `~/Library/Caches/Airlock/web/`:
+tokenmaxx's 3-tool MCP runner consolidates multi-step searches into one `run_batch` call (default `8,800 B` inline budget) and distills large HTML/JSON/Markdown pages into compact line-numbered structural maps cached locally for 1 hour in `~/Library/Caches/Airlock/web/`:
 
 | Feature | Default Behavior | Benefit |
 | --- | --- | --- |

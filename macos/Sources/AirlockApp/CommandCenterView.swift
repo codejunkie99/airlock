@@ -16,25 +16,13 @@ enum CommandTab: String, CaseIterable, Identifiable {
 
     var icon: String {
         switch self {
-        case .overview: return "chart.bar.xaxis"
-        case .agents: return "square.grid.3x3"
-        case .firewall: return "shield.lefthalf.filled"
-        case .rewind: return "arrow.counterclockwise.circle"
+        case .overview: return "chart.bar"
+        case .agents: return "square.grid.2x2"
+        case .firewall: return "shield"
+        case .rewind: return "arrow.counterclockwise"
         case .vault: return "lock.doc"
         case .settings: return "gearshape"
         }
-    }
-}
-
-private enum ShellLayoutTier {
-    case wide    // >= 840pt: full 224pt sidebar
-    case rail    // 660..<840pt: 64pt icon rail sidebar
-    case compact // < 660pt: top navigation bar + full-width canvas
-
-    static func forWidth(_ width: CGFloat) -> ShellLayoutTier {
-        if width >= 840 { return .wide }
-        if width >= 660 { return .rail }
-        return .compact
     }
 }
 
@@ -42,21 +30,35 @@ struct CommandCenterView: View {
     @ObservedObject var appState: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    @State private var resizedWidth: CGFloat?
+    @State private var sidebarProjects = SidebarProjects()
+    @StateObject private var projectSearch = ProjectSearch()
+    @State private var workspaceRoute: WorkspaceRoute?
+    @State private var revealFence = false
+
     var body: some View {
         ZStack {
             if appState.showOnboarding {
                 OnboardingFlowView(appState: appState)
-                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.975)))
+                    .transition(.opacity)
             } else {
                 commandCenterShell
                     .transition(.opacity)
             }
         }
         .animation(
-            AirlockMotion.resolve(AirlockMotion.standard(duration: 0.24), reduceMotion: reduceMotion),
+            reduceMotion ? nil : AirlockMotion.quick,
             value: appState.showOnboarding
         )
         .frame(minWidth: 560, minHeight: 460)
+        .controlSize(.small)
+        .sheet(item: $workspaceRoute) { route in
+            WorkspaceBrowser(appState: appState, route: route) {
+                workspaceRoute = nil
+                selectTabInstant(.firewall)
+                revealFence = true
+            }
+        }
     }
 
     private func selectTabInstant(_ tab: CommandTab) {
@@ -67,59 +69,93 @@ struct CommandCenterView: View {
         }
     }
 
+    private func findProject() {
+        if !appState.sidebar.isVisible { appState.sidebar.toggle() }
+        projectSearch.begin()
+    }
+
     private var commandCenterShell: some View {
         GeometryReader { geo in
             let width = geo.size.width
-            let tier = ShellLayoutTier.forWidth(width)
-            let sidebarWidth: CGFloat = switch tier {
-            case .wide: 224
-            case .rail: 64
-            case .compact: 0
-            }
-            let horizontalPad: CGFloat = width < 600 ? 16 : (width < 780 ? 22 : 32)
-            let verticalPad: CGFloat = geo.size.height < 560 ? 18 : 26
-            let availableContentWidth = max(320, min(760, width - sidebarWidth - horizontalPad * 2))
+            let compact = width < SidebarMetrics.inlineThreshold
+            let sidebar = appState.sidebar
+            let maximum = compact ? SidebarMetrics.maximumWidth : min(SidebarMetrics.maximumWidth, width - 584)
+            let panelWidth = min(resizedWidth ?? appState.sidebarWidth, maximum)
+            let reserved: CGFloat = sidebar.isVisible && !compact ? panelWidth : 0
+            let horizontalPad: CGFloat = compact ? 14 : 20
+            let verticalPad: CGFloat = geo.size.height < 560 ? 6 : 9
+            let contentLimit: CGFloat = appState.requestedTab == .overview ? 1120 : 760
+            let availableContentWidth = max(320, min(contentLimit, width - reserved - horizontalPad * 2))
 
-            Group {
-                if tier == .compact {
-                    VStack(spacing: 0) {
-                        compactTopNavBar
-                        Rectangle()
-                            .fill(AirlockTheme.panelStroke)
-                            .frame(height: 0.5)
-                        mainContentPane(
-                            horizontalPad: horizontalPad,
-                            verticalPad: verticalPad,
-                            availableContentWidth: availableContentWidth
-                        )
-                    }
-                } else {
-                    HStack(spacing: 0) {
-                        if tier == .wide {
-                            sidebar
-                                .frame(width: 224)
-                        } else {
-                            iconRailSidebar
-                                .frame(width: 64)
+            ZStack(alignment: .leading) {
+                mainContentPane(
+                    horizontalPad: horizontalPad,
+                    verticalPad: verticalPad,
+                    availableContentWidth: availableContentWidth
+                )
+                .padding(.leading, reserved)
+                .accessibilityHidden(sidebar.overlayPresented)
+
+                if sidebar.overlayPresented {
+                    Color.black.opacity(0.16)
+                        .contentShape(Rectangle())
+                        .onTapGesture { appState.dismissSidebarOverlay() }
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                }
+
+                CommandSidebar(
+                    appState: appState, projectState: $sidebarProjects,
+                    search: projectSearch, findProject: findProject
+                ) { route in
+                    appState.dismissSidebarOverlay()
+                    workspaceRoute = route
+                }
+                .frame(width: panelWidth)
+                .background(SidebarMetrics.surface, ignoresSafeAreaEdges: .vertical)
+                .overlay(alignment: .trailing) {
+                    Rectangle()
+                        .fill(AirlockTheme.panelStroke)
+                        .frame(width: 0.5)
+                        .ignoresSafeArea(edges: .vertical)
+                        .overlay {
+                            if !compact {
+                                SidebarDivider(width: panelWidth, maximum: maximum, temporary: $resizedWidth) {
+                                    appState.sidebarWidth = $0
+                                }
+                            }
                         }
-
-                        Rectangle()
-                            .fill(AirlockTheme.panelStroke)
-                            .frame(width: 0.5)
-
-                        mainContentPane(
-                            horizontalPad: horizontalPad,
-                            verticalPad: verticalPad,
-                            availableContentWidth: availableContentWidth
-                        )
-                    }
+                }
+                .offset(x: sidebar.isVisible ? 0 : -panelWidth)
+                .allowsHitTesting(sidebar.isVisible)
+                .accessibilityHidden(!sidebar.isVisible)
+                .zIndex(1)
+            }
+            .animation(reduceMotion ? nil : .smooth(duration: 0.22), value: sidebar.isVisible)
+            .onChange(of: compact, initial: true) { _, value in
+                guard value != appState.sidebar.compact else { return }
+                resizedWidth = nil
+                appState.sidebar.setCompact(value)
+            }
+            .onChange(of: sidebar.isVisible) { _, visible in
+                if !visible {
+                    projectSearch.end()
+                    resizedWidth = nil
                 }
             }
+            .onChange(of: appState.history.current) { _, _ in appState.dismissSidebarOverlay() }
         }
         .frame(minWidth: 560, minHeight: 460)
         .background {
-            // Emil Kowalski rule: never animate keyboard-initiated shortcuts (100+ times/day)
             ZStack {
+                Button("Toggle Sidebar") { appState.sidebar.toggle() }
+                    .keyboardShortcut("s", modifiers: [.control, .command])
+                Button("Find project", action: findProject)
+                    .keyboardShortcut("f", modifiers: .command)
+                if appState.sidebar.overlayPresented && !projectSearch.isActive {
+                    Button("Dismiss Sidebar") { appState.dismissSidebarOverlay() }
+                        .keyboardShortcut(.cancelAction)
+                }
                 Button("Overview") { selectTabInstant(.overview) }
                     .keyboardShortcut("1", modifiers: .command)
                 Button("Agents") { selectTabInstant(.agents) }
@@ -134,6 +170,12 @@ struct CommandCenterView: View {
                     .keyboardShortcut("6", modifiers: .command)
                 Button("Settings Shortcut") { selectTabInstant(.settings) }
                     .keyboardShortcut(",", modifiers: .command)
+                Button("Back") { appState.history.back() }
+                    .keyboardShortcut("[", modifiers: .command)
+                    .disabled(!appState.history.canGoBack)
+                Button("Forward") { appState.history.forward() }
+                    .keyboardShortcut("]", modifiers: .command)
+                    .disabled(!appState.history.canGoForward)
                 Button("Refresh") { Task { await appState.refresh() } }
                     .keyboardShortcut("r", modifiers: .command)
             }
@@ -144,39 +186,52 @@ struct CommandCenterView: View {
         }
     }
 
+    private var paneBackground: Color {
+        appState.requestedTab == .overview ? AirlockTheme.sidebarBg : AirlockTheme.windowBg
+    }
+
     private func mainContentPane(
         horizontalPad: CGFloat,
         verticalPad: CGFloat,
         availableContentWidth: CGFloat
     ) -> some View {
         ZStack(alignment: .bottomTrailing) {
-            AirlockTheme.windowBg.ignoresSafeArea()
+            paneBackground.ignoresSafeArea()
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: availableContentWidth < 560 ? 14 : 18) {
-                    switch appState.requestedTab {
-                    case .overview:
-                        OverviewTabView(appState: appState)
-                    case .agents:
-                        AgentsTabView(appState: appState)
-                    case .firewall:
-                        FirewallTabView(appState: appState)
-                    case .rewind:
-                        RewindMcpTabView(appState: appState)
-                    case .vault:
-                        VaultSystemTabView(appState: appState)
-                    case .settings:
-                        SettingsTabView(appState: appState)
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        switch appState.requestedTab {
+                        case .overview:
+                            OverviewTabView(appState: appState) { workspaceRoute = $0 }
+                        case .agents:
+                            AgentsTabView(appState: appState)
+                        case .firewall:
+                            FirewallTabView(appState: appState)
+                        case .rewind:
+                            RewindMcpTabView(appState: appState)
+                        case .vault:
+                            VaultSystemTabView(appState: appState)
+                        case .settings:
+                            SettingsTabView(appState: appState)
+                        }
                     }
+                    .environment(\.airlockContentWidth, availableContentWidth)
+                    .frame(maxWidth: availableContentWidth, alignment: .leading)
+                    .padding(.horizontal, horizontalPad)
+                    .padding(.top, verticalPad)
+                    .padding(.bottom, 22)
+                    .frame(maxWidth: .infinity, alignment: .center)
                 }
-                .environment(\.airlockContentWidth, availableContentWidth)
-                .frame(maxWidth: 760, alignment: .leading)
-                .padding(.horizontal, horizontalPad)
-                .padding(.top, verticalPad)
-                .padding(.bottom, 32)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .id(appState.history.current)
+                .transition(.opacity)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.13), value: appState.requestedTab)
+                .onChange(of: revealFence) { _, requested in
+                    guard requested else { return }
+                    scroll.scrollTo("workspace-fence", anchor: .top)
+                    revealFence = false
+                }
             }
-            .id(appState.requestedTab)
 
             if let toast = appState.toastText {
                 Button {
@@ -207,464 +262,17 @@ struct CommandCenterView: View {
                             .strokeBorder(AirlockTheme.border, lineWidth: 0.5)
                     )
                 }
-                .buttonStyle(TactilePressButtonStyle(scale: 0.97))
+                .buttonStyle(TactilePressButtonStyle())
                 .frame(maxWidth: min(420, availableContentWidth), alignment: .trailing)
                 .padding(18)
                 .help("Click to dismiss")
-                .transition(
-                    reduceMotion
-                        ? .opacity
-                        : .opacity
-                            .combined(with: .scale(scale: 0.96, anchor: .bottomTrailing))
-                            .combined(with: .move(edge: .bottom))
-                )
+                .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(y: 6)))
             }
         }
         .animation(
             AirlockMotion.resolve(AirlockMotion.standard(duration: 0.22), reduceMotion: reduceMotion),
             value: appState.toastText != nil
         )
-    }
-
-    private var iconRailSidebar: some View {
-        let mode = appState.policy.mode
-        let modeAccent = AirlockTheme.color(for: mode)
-        let pendingCount = appState.approvalQueue.count + (appState.activeApproval != nil ? 1 : 0)
-
-        return VStack(spacing: 0) {
-            Color.clear.frame(height: 44)
-
-            ApertureEmblem(
-                size: 26,
-                accent: appState.activeApproval != nil ? SoftTone.warning.dot : modeAccent,
-                pulsing: appState.activeApproval != nil
-            )
-            .help("Airlock · \(mode.displayName)")
-            .padding(.bottom, 16)
-
-            VStack(spacing: 4) {
-                ForEach(CommandTab.primaryTabs) { tab in
-                    IconRailNavButton(
-                        tab: tab,
-                        selected: appState.requestedTab == tab,
-                        badgeCount: sidebarCount(for: tab, pendingApprovals: pendingCount),
-                        badgeTone: sidebarCountTone(for: tab, pendingApprovals: pendingCount)
-                    ) {
-                        appState.requestedTab = tab
-                    }
-                }
-            }
-
-            Spacer()
-
-            IconRailNavButton(
-                tab: .settings,
-                selected: appState.requestedTab == .settings,
-                badgeCount: nil,
-                badgeTone: .neutral
-            ) {
-                appState.requestedTab = .settings
-            }
-            .padding(.bottom, 10)
-
-            Circle()
-                .fill(appState.activeApproval != nil ? SoftTone.warning.dot : (appState.status?.hudConnected == false ? AirlockTheme.muted : SoftTone.success.dot))
-                .frame(width: 7, height: 7)
-                .help(appState.activeApproval != nil ? "Approval pending" : (appState.status?.hudConnected == false ? "Approval HUD offline" : "Approval HUD live"))
-                .padding(.bottom, 16)
-        }
-        .frame(maxWidth: .infinity)
-        .background(AirlockTheme.sidebarBg)
-    }
-
-    private var compactTopNavBar: some View {
-        let mode = appState.policy.mode
-        let modeAccent = AirlockTheme.color(for: mode)
-        let pendingCount = appState.approvalQueue.count + (appState.activeApproval != nil ? 1 : 0)
-
-        return HStack(spacing: 8) {
-            // Clearance for native macOS traffic-light window controls
-            Spacer().frame(width: 64)
-
-            ApertureEmblem(
-                size: 22,
-                accent: appState.activeApproval != nil ? SoftTone.warning.dot : modeAccent,
-                pulsing: appState.activeApproval != nil
-            )
-            .help("Airlock · \(mode.displayName)")
-
-            Spacer(minLength: 4)
-
-            HStack(spacing: 2) {
-                ForEach(CommandTab.primaryTabs) { tab in
-                    CompactTopNavButton(
-                        tab: tab,
-                        selected: appState.requestedTab == tab,
-                        badgeCount: sidebarCount(for: tab, pendingApprovals: pendingCount),
-                        badgeTone: sidebarCountTone(for: tab, pendingApprovals: pendingCount)
-                    ) {
-                        appState.requestedTab = tab
-                    }
-                }
-            }
-            .padding(2.5)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(AirlockTheme.trayBg)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(AirlockTheme.borderSubtle, lineWidth: 0.5)
-                    )
-            )
-
-            Spacer(minLength: 4)
-
-            CompactTopNavButton(
-                tab: .settings,
-                selected: appState.requestedTab == .settings,
-                badgeCount: nil,
-                badgeTone: .neutral
-            ) {
-                appState.requestedTab = .settings
-            }
-        }
-        .padding(.horizontal, 12)
-        .frame(height: 46)
-        .background(AirlockTheme.sidebarBg)
-    }
-
-    private var sidebar: some View {
-        let mode = appState.policy.mode
-        let modeAccent = AirlockTheme.color(for: mode)
-        let pendingCount = appState.approvalQueue.count + (appState.activeApproval != nil ? 1 : 0)
-
-        return VStack(alignment: .leading, spacing: 0) {
-            // Clearance for native macOS traffic-light window controls
-            Color.clear.frame(height: 44)
-
-            // Brand header
-            HStack(spacing: 9) {
-                ApertureEmblem(
-                    size: 28,
-                    accent: appState.activeApproval != nil ? SoftTone.warning.dot : modeAccent,
-                    pulsing: appState.activeApproval != nil
-                )
-                Text("Airlock")
-                    .airlockType(.panelTitle)
-                    .lineLimit(1)
-                Spacer(minLength: 4)
-                SoftBadge(
-                    mode.displayName,
-                    tone: AirlockTheme.tone(for: mode),
-                    size: .sm,
-                    leadingDot: true
-                )
-                .fixedSize()
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 18)
-
-            // Primary navigation
-            VStack(spacing: 2) {
-                ForEach(CommandTab.primaryTabs) { tab in
-                    SidebarNavItem(
-                        tab: tab,
-                        selected: appState.requestedTab == tab,
-                        badgeCount: sidebarCount(for: tab, pendingApprovals: pendingCount),
-                        badgeTone: sidebarCountTone(for: tab, pendingApprovals: pendingCount)
-                    ) {
-                        appState.requestedTab = tab
-                    }
-                }
-            }
-            .padding(.horizontal, 10)
-
-            Spacer()
-
-            // Pinned Settings menu entry
-            SidebarNavItem(
-                tab: .settings,
-                selected: appState.requestedTab == .settings,
-                badgeCount: nil,
-                badgeTone: .neutral,
-                shortcutHint: "⌘,"
-            ) {
-                appState.requestedTab = .settings
-            }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
-
-            // Live status footer
-            VStack(alignment: .leading, spacing: 10) {
-                Rectangle()
-                    .fill(AirlockTheme.panelStroke)
-                    .frame(height: 0.5)
-
-                if appState.activeApproval != nil {
-                    SoftBadge(
-                        "Approval pending",
-                        tone: .warning,
-                        size: .sm,
-                        leadingDot: true,
-                        livePulse: true
-                    )
-                } else if appState.status?.hudConnected == false {
-                    SoftBadge(
-                        "Approval HUD offline",
-                        tone: .neutral,
-                        size: .sm,
-                        leadingDot: true
-                    )
-                } else {
-                    SoftBadge(
-                        "Approval HUD live",
-                        tone: .success,
-                        size: .sm,
-                        leadingDot: true
-                    )
-                }
-
-                Text("v\(appState.status?.version ?? "1.0.0") · Apple Silicon")
-                    .airlockType(.monoSmall, color: AirlockTheme.placeholder)
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
-        }
-        .background(AirlockTheme.sidebarBg)
-    }
-
-    private func sidebarCount(for tab: CommandTab, pendingApprovals: Int) -> Int? {
-        switch tab {
-        case .overview:
-            return nil
-        case .agents:
-            return appState.detectedAgentCount > 0 ? appState.connectedAgentCount : nil
-        case .firewall:
-            return pendingApprovals > 0 ? pendingApprovals : nil
-        case .rewind:
-            return appState.checkpoints.isEmpty ? nil : appState.checkpoints.count
-        case .vault:
-            return appState.totals.secretsRedacted > 0 ? Int(clamping: appState.totals.secretsRedacted) : nil
-        case .settings:
-            return nil
-        }
-    }
-
-    private func sidebarCountTone(for tab: CommandTab, pendingApprovals: Int) -> SoftTone {
-        switch tab {
-        case .overview:
-            return .neutral
-        case .agents:
-            return appState.connectedAgentCount > 0 ? .success : .neutral
-        case .firewall:
-            return pendingApprovals > 0 ? .warning : .neutral
-        case .rewind:
-            return .neutral
-        case .vault:
-            return .warning
-        case .settings:
-            return .neutral
-        }
-    }
-}
-
-private struct SidebarNavItem: View {
-    let tab: CommandTab
-    let selected: Bool
-    let badgeCount: Int?
-    let badgeTone: SoftTone
-    var shortcutHint: String? = nil
-    let action: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 7, style: .continuous)
-
-        Button(action: action) {
-            HStack(spacing: 9) {
-                Image(systemName: tab.icon)
-                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? AirlockTheme.ink : AirlockTheme.muted)
-                    .frame(width: 18)
-
-                ZStack(alignment: .leading) {
-                    Text(tab.rawValue)
-                        .font(.system(size: 13, weight: .medium))
-                        .tracking(-0.08)
-                        .lineLimit(1)
-                        .hidden()
-                    Text(tab.rawValue)
-                        .font(.system(size: 13, weight: selected ? .medium : .regular))
-                        .tracking(-0.08)
-                        .foregroundStyle(selected ? AirlockTheme.ink : AirlockTheme.muted)
-                        .lineLimit(1)
-                }
-
-                Spacer(minLength: 4)
-
-                if let badgeCount {
-                    SoftBadge(tone: badgeTone, size: .sm, count: badgeCount)
-                        .fixedSize()
-                } else if let shortcutHint {
-                    Keycap(shortcutHint)
-                        .fixedSize()
-                }
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 30)
-            .background(
-                ZStack {
-                    if selected {
-                        shape
-                            .fill(AirlockTheme.surface)
-                            .shadow(color: AirlockTheme.cardShadow, radius: 1.5, x: 0, y: 0.75)
-                    } else if isHovered {
-                        shape.fill(AirlockTheme.hoverBg)
-                    }
-                }
-            )
-            .overlay(
-                shape.strokeBorder(
-                    selected ? AirlockTheme.cardStroke : Color.clear,
-                    lineWidth: 0.5
-                )
-            )
-            .animation(reduceMotion ? nil : AirlockMotion.hover, value: isHovered)
-            .contentShape(shape)
-        }
-        .buttonStyle(TactilePressButtonStyle(scale: 0.985))
-        .onHover { hovering in
-            isHovered = hovering
-        }
-    }
-}
-
-private struct IconRailNavButton: View {
-    let tab: CommandTab
-    let selected: Bool
-    let badgeCount: Int?
-    let badgeTone: SoftTone
-    let action: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
-
-        Button(action: action) {
-            ZStack(alignment: .topTrailing) {
-                Image(systemName: tab.icon)
-                    .font(.system(size: 14, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? AirlockTheme.ink : AirlockTheme.muted)
-                    .frame(width: 38, height: 34)
-                    .background(
-                        ZStack {
-                            if selected {
-                                shape
-                                    .fill(AirlockTheme.surface)
-                                    .shadow(color: AirlockTheme.cardShadow, radius: 1.5, x: 0, y: 0.75)
-                            } else if isHovered {
-                                shape.fill(AirlockTheme.hoverBg)
-                            }
-                        }
-                    )
-                    .overlay(
-                        shape.strokeBorder(
-                            selected ? AirlockTheme.cardStroke : Color.clear,
-                            lineWidth: 0.5
-                        )
-                    )
-
-                if let count = badgeCount, count > 0 {
-                    Circle()
-                        .fill(badgeTone.dot)
-                        .frame(width: 6, height: 6)
-                        .offset(x: -5, y: 5)
-                }
-            }
-            .animation(reduceMotion ? nil : AirlockMotion.hover, value: isHovered)
-            .contentShape(shape)
-        }
-        .buttonStyle(TactilePressButtonStyle(scale: 0.97))
-        .onHover { isHovered = $0 }
-        .help(tab.rawValue)
-        .accessibilityLabel(tab.rawValue)
-    }
-}
-
-private struct CompactTopNavButton: View {
-    let tab: CommandTab
-    let selected: Bool
-    let badgeCount: Int?
-    let badgeTone: SoftTone
-    let action: () -> Void
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var isHovered = false
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: tab.icon)
-                    .font(.system(size: 12.5, weight: selected ? .semibold : .regular))
-                    .foregroundStyle(selected ? AirlockTheme.ink : AirlockTheme.muted)
-
-                if selected && tab != .settings {
-                    Text(shortTitle)
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .tracking(-0.08)
-                        .foregroundStyle(AirlockTheme.ink)
-                        .lineLimit(1)
-                }
-
-                if let count = badgeCount, count > 0 {
-                    Circle()
-                        .fill(badgeTone.dot)
-                        .frame(width: 5, height: 5)
-                }
-            }
-            .padding(.horizontal, selected && tab != .settings ? 9 : 8)
-            .frame(height: 27)
-            .background(
-                ZStack {
-                    if selected {
-                        shape
-                            .fill(AirlockTheme.surface)
-                            .shadow(color: AirlockTheme.cardShadow, radius: 1.5, x: 0, y: 0.75)
-                    } else if isHovered {
-                        shape.fill(AirlockTheme.hoverBg)
-                    }
-                }
-            )
-            .overlay(
-                shape.strokeBorder(
-                    selected ? AirlockTheme.cardStroke : Color.clear,
-                    lineWidth: 0.5
-                )
-            )
-            .animation(reduceMotion ? nil : AirlockMotion.hover, value: isHovered)
-            .contentShape(shape)
-        }
-        .buttonStyle(TactilePressButtonStyle(scale: 0.97))
-        .onHover { isHovered = $0 }
-        .help(tab.rawValue)
-        .accessibilityLabel(tab.rawValue)
-    }
-
-    private var shortTitle: String {
-        switch tab {
-        case .overview: return "Overview"
-        case .agents: return "Agents"
-        case .firewall: return "Firewall"
-        case .rewind: return "Rewind"
-        case .vault: return "Vault"
-        case .settings: return "Settings"
-        }
     }
 }
 
@@ -673,8 +281,7 @@ private struct CompactTopNavButton: View {
 struct OverviewTabView: View {
     @ObservedObject var appState: AppState
     @Environment(\.airlockContentWidth) private var contentWidth
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var hoveredSparkPoint: SparkPoint?
+    let openWorkspace: (WorkspaceRoute) -> Void
 
     private let windowOptions: [TraySegmentedOption<String>] = [
         TraySegmentedOption(value: "24h", label: "24h"),
@@ -682,48 +289,12 @@ struct OverviewTabView: View {
         TraySegmentedOption(value: "all", label: "All")
     ]
 
-    private static let bucketHourFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateFormat = "HH:mm"
-        return df
-    }()
-
-    private static let bucketDayFormatter: DateFormatter = {
-        let df = DateFormatter()
-        df.dateFormat = "MMM d"
-        return df
-    }()
-
-    private var windowBadgeLabel: String {
-        switch appState.selectedWindow {
-        case "24h": return "Last 24h"
-        case "7d": return "Last 7d"
-        default: return "All time"
-        }
-    }
+    private var windowBadgeLabel: String { appState.windowLabel }
 
     var body: some View {
-        let totals = appState.totals
-        let snapshot = appState.status?.snapshot
-        let isCompact = contentWidth < 600
-        let hasTraffic = totals.bytesSaved > 0
-            || totals.sentB > 0
-            || totals.secretsRedacted > 0
-            || totals.threatsBlocked > 0
-        let totalPayloadB = totals.bytesSaved + totals.sentB
-        let trimmedPct = totalPayloadB > 0
-            ? Int(round(Double(totals.bytesSaved) / Double(totalPayloadB) * 100.0))
-            : 0
-        let isUpdating = appState.isRefreshing && !AirlockTheme.isStaticPreview
-        let blurRadius: CGFloat = (isUpdating && !reduceMotion) ? 1.5 : 0.0
-        let crossfadeAnim = AirlockMotion.resolve(
-            .timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.16),
-            reduceMotion: reduceMotion
-        )
-
         // Adaptive Page Header
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .bottom, spacing: 12) {
+            HStack(spacing: 12) {
                 overviewTitleBlock
                 Spacer(minLength: 8)
                 overviewHeaderControls
@@ -737,7 +308,7 @@ struct OverviewTabView: View {
 
         // First-Run Onboarding Banner (adaptive layout on narrow windows)
         if appState.status != nil && appState.connectedAgentCount == 0 {
-            TrayCard(innerRadius: 12) {
+            TrayCard(innerRadius: 10) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 14) {
                         firstRunBannerCopy
@@ -748,243 +319,69 @@ struct OverviewTabView: View {
                         firstRunBannerActions
                     }
                 }
-                .padding(16)
+                .padding(12)
             }
         }
 
-        // Responsive Metric Strip: 4-column wide -> 2x2 grid on narrow aspect ratios
-        TrayCard(innerRadius: 12) {
-            Group {
-                if contentWidth < 620 {
-                    VStack(spacing: 0) {
-                        HStack(spacing: 0) {
-                            overviewMetric(
-                                label: "Est. Saved",
-                                value: formattedUsd(totals.estUsdSaved),
-                                detail: "\(Formatters.compactTokens(totals.estTokensSaved)) tokens"
-                            )
-                            verticalDivider
-                            overviewMetric(
-                                label: "Secrets Scrubbed",
-                                value: AirlockFormat.compactCount(totals.secretsRedacted),
-                                detail: appState.policy.secretRedaction ? "Scrubber armed" : "Scrubber paused",
-                                valueColor: totals.secretsRedacted > 0 ? SoftTone.warning.ink : AirlockTheme.ink
-                            )
-                        }
-                        .padding(.vertical, 12)
-
-                        GroupDivider(leadingInset: 14)
-
-                        HStack(spacing: 0) {
-                            overviewMetric(
-                                label: "Threats Stopped",
-                                value: AirlockFormat.compactCount(totals.threatsBlocked),
-                                detail: AirlockFormat.plural(appState.policy.allowRules.count, singular: "saved rule"),
-                                valueColor: totals.threatsBlocked > 0 ? SoftTone.danger.ink : AirlockTheme.ink
-                            )
-                            verticalDivider
-                            overviewMetric(
-                                label: "Compression",
-                                value: String(format: "%.1fx", totals.compressionRatio),
-                                detail: trimmedPct > 0
-                                    ? "\(trimmedPct)% trimmed · \(AirlockFormat.groupedInt(totals.medianMs)) ms"
-                                    : (totals.commands > 0 ? "\(AirlockFormat.groupedInt(totals.medianMs)) ms median" : "Ready")
-                            )
-                        }
-                        .padding(.vertical, 12)
-                    }
-                } else {
-                    HStack(spacing: 0) {
-                        overviewMetric(
-                            label: "Est. Saved",
-                            value: formattedUsd(totals.estUsdSaved),
-                            detail: "\(Formatters.compactTokens(totals.estTokensSaved)) tokens"
-                        )
-                        .help("\(AirlockFormat.plural(totals.estTokensSaved, singular: "token")) saved")
-                        verticalDivider
-                        overviewMetric(
-                            label: "Secrets Scrubbed",
-                            value: AirlockFormat.compactCount(totals.secretsRedacted),
-                            detail: appState.policy.secretRedaction ? "Scrubber armed" : "Scrubber paused",
-                            valueColor: totals.secretsRedacted > 0 ? SoftTone.warning.ink : AirlockTheme.ink
-                        )
-                        .help("\(AirlockFormat.plural(totals.secretsRedacted, singular: "secret")) scrubbed")
-                        verticalDivider
-                        overviewMetric(
-                            label: "Threats Stopped",
-                            value: AirlockFormat.compactCount(totals.threatsBlocked),
-                            detail: AirlockFormat.plural(appState.policy.allowRules.count, singular: "saved rule"),
-                            valueColor: totals.threatsBlocked > 0 ? SoftTone.danger.ink : AirlockTheme.ink
-                        )
-                        .help("\(AirlockFormat.plural(totals.threatsBlocked, singular: "threat")) stopped")
-                        verticalDivider
-                        overviewMetric(
-                            label: "Compression",
-                            value: String(format: "%.1fx", totals.compressionRatio),
-                            detail: trimmedPct > 0
-                                ? "\(trimmedPct)% trimmed · \(AirlockFormat.groupedInt(totals.medianMs)) ms"
-                                : (totals.commands > 0 ? "\(AirlockFormat.groupedInt(totals.medianMs)) ms median" : "Ready")
-                        )
-                    }
-                    .padding(.vertical, 14)
-                }
-            }
-            .blur(radius: blurRadius)
-            .opacity(isUpdating ? 0.80 : 1.0)
-            .animation(crossfadeAnim, value: isUpdating)
+        if appState.statusUnavailable {
+            offlineCard
         }
-
-        // 60-Tick Context & Firewall Split
-        if hasTraffic {
-            SixtyTickSplitCard(
-                title: "Context & Firewall Split",
-                totalLabel: splitTotalLabel(totals),
-                slices: buildTickSlices(totals),
-                iconName: "chart.bar.xaxis",
-                openLabel: "Audit Log",
-                isLive: appState.connectedAgentCount > 0,
-                onOpenDetail: {
-                    appState.requestedTab = .vault
-                }
-            )
-        } else {
-            TrayCard(innerRadius: 12) {
-                HStack(spacing: 10) {
-                    iconTile("chart.bar.xaxis")
-                    Text("Context & Firewall Split")
-                        .airlockType(.cardTitle)
-                    Spacer()
-                    SoftBadge("Idle", tone: .neutral, leadingDot: true, bordered: true)
-                        .fixedSize()
-                }
-                .padding(.horizontal, 10)
-                .padding(.top, 6)
-                .padding(.bottom, 8)
-            } content: {
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Waiting for agent traffic")
-                            .airlockType(.bodyMedium)
-                        Text("Once an agent runs commands through Airlock, trimmed context, scrubbed secrets, and blocked threats appear here.")
-                            .airlockType(.detail)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                    Button("Test Popup") {
-                        appState.simulateThreat(cmd: "rm -rf ./dist && git push --force origin main")
-                    }
-                    .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 26))
-                    .fixedSize()
-                }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 18)
-            }
-        }
-
-        // Activity Recap (Gaussian-Peak Sparkline)
-        let sparkPoints = buildSparkPoints(buckets: snapshot?.buckets ?? [], audit: appState.status?.audit ?? [])
-        TrayCard(innerRadius: 12) {
-            HStack(spacing: 10) {
-                iconTile("waveform.path.ecg")
-                Text("Activity Recap")
-                    .airlockType(.cardTitle)
-                    .fixedSize()
-                SoftBadge(windowBadgeLabel, tone: .neutral, bordered: true)
-                    .fixedSize()
-                Spacer(minLength: 8)
-
-                Group {
-                    if let hovered = hoveredSparkPoint {
-                        HStack(spacing: 6) {
-                            Text(hovered.label)
-                                .font(.system(size: 11.5, weight: .medium))
-                                .monospacedDigit()
-                                .foregroundStyle(AirlockTheme.ink)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                            if let detail = hovered.detail {
-                                Text(detail)
-                                    .airlockType(.monoSmall, color: AirlockTheme.muted)
-                                    .fixedSize()
-                            }
-                        }
-                    } else {
-                        HStack(spacing: 6) {
-                            if totals.threatsBlocked > 0 {
-                                SoftBadge("\(AirlockFormat.compactCount(totals.threatsBlocked)) blocked", tone: .danger, leadingDot: true)
-                                    .fixedSize()
-                                    .help("\(AirlockFormat.plural(totals.threatsBlocked, singular: "threat")) blocked")
-                            }
-                            if totals.secretsRedacted > 0 {
-                                SoftBadge("\(AirlockFormat.compactCount(totals.secretsRedacted)) scrubbed", tone: .warning, leadingDot: true)
-                                    .fixedSize()
-                                    .help("\(AirlockFormat.plural(totals.secretsRedacted, singular: "secret")) scrubbed")
-                            }
-                            SoftBadge("\(AirlockFormat.compactCount(totals.commands)) cmds", tone: .neutral, bordered: true)
-                                .fixedSize()
-                                .help(AirlockFormat.plural(totals.commands, singular: "command"))
-                        }
-                    }
-                }
-                .frame(height: 20)
-            }
-            .padding(.horizontal, 10)
-            .padding(.top, 6)
-            .padding(.bottom, 8)
-        } content: {
-            VStack(alignment: .leading, spacing: 6) {
-                ActivitySparklineView(points: sparkPoints, height: 80) { point in
-                    hoveredSparkPoint = point
-                }
-
-                if let first = sparkPoints.first, let last = sparkPoints.last {
-                    HStack {
-                        Text(formatBucketTime(first.date))
-                            .airlockType(.monoSmall, color: AirlockTheme.placeholder)
-                        Spacer()
-                        Text("Hover to inspect intervals")
-                            .font(.system(size: 11))
-                            .foregroundStyle(AirlockTheme.placeholder)
-                        Spacer()
-                        Text(formatBucketTime(last.date))
-                            .airlockType(.monoSmall, color: AirlockTheme.placeholder)
-                    }
-                    .padding(.horizontal, 8)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-        }
-
-        // Away Summary / Triage Rows: 2-column wide -> stacked vertically on narrow aspect ratios
-        let prioritizedAudit = prioritizeAuditEvents(appState.status?.audit ?? [])
-        let projects = snapshot?.byProject ?? []
-
-        Group {
-            if isCompact {
-                VStack(spacing: 14) {
-                    recentFirewallCard(prioritizedAudit)
-                    connectedWorkspacesCard(projects)
-                }
-            } else {
-                HStack(alignment: .top, spacing: 14) {
-                    recentFirewallCard(prioritizedAudit)
-                        .frame(maxWidth: .infinity)
-                    connectedWorkspacesCard(projects)
-                        .frame(maxWidth: .infinity)
-                }
-            }
+        if appState.status != nil {
+            dashboard
+        } else if !appState.statusUnavailable {
+            ProgressView("Loading activity…")
+                .frame(maxWidth: .infinity, minHeight: 260)
         }
     }
 
-    private var overviewTitleBlock: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text("Overview")
-                .airlockType(.pageTitle)
-            Text("Real-time firewall protection, secret redaction, and context savings.")
-                .airlockType(.detail)
-                .fixedSize(horizontal: false, vertical: true)
+    @ViewBuilder
+    private var dashboard: some View {
+        let totals = appState.totals
+
+        SavingsOverview(
+            totals: totals,
+            amount: formattedUsd(totals.estUsdSaved),
+            points: appState.status?.activityPoints ?? [],
+            window: appState.windowLabel
+        )
+
+        let layout = contentWidth < 590
+            ? AnyLayout(VStackLayout(spacing: 12))
+            : AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+        layout {
+            connectedWorkspacesCard(appState.projects)
+            ContextSplit(slices: buildTickSlices(totals)) {
+                appState.requestedTab = .vault
+            }
         }
+        .fixedSize(horizontal: false, vertical: true)
+        recentFirewallCard(prioritizeAuditEvents(appState.status?.audit ?? []))
+    }
+
+    private var offlineCard: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(SoftTone.warning.ink)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Engine unavailable").airlockType(.cardTitle)
+                Text(appState.status == nil ? "Couldn’t reach the local engine." : "Showing the last available activity.")
+                    .airlockType(.detail)
+            }
+            Spacer()
+            Button(appState.isRefreshing ? "Refreshing…" : "Retry") {
+                Task { await appState.refresh(force: true) }
+            }
+            .disabled(appState.isRefreshing)
+            .buttonStyle(QuietSecondaryButtonStyle())
+        }
+        .padding(12)
+        .dashboardCard()
+    }
+
+    private var overviewTitleBlock: some View {
+        Text("Overview")
+            .airlockType(.pageTitle)
+            .fixedSize()
     }
 
     private var overviewHeaderControls: some View {
@@ -992,7 +389,7 @@ struct OverviewTabView: View {
             PricingModelPicker(
                 selectedPreset: appState.policy.pricingPreset,
                 liveTools: appState.livePricingTools,
-                controlHeight: 29,
+                controlHeight: 25,
                 compactTrigger: true
             ) { preset in
                 appState.setPricingPreset(preset)
@@ -1001,8 +398,8 @@ struct OverviewTabView: View {
             TraySegmentedControl(
                 options: windowOptions,
                 selection: appState.selectedWindow,
-                controlHeight: 24,
-                horizontalPadding: 9
+                controlHeight: 20,
+                horizontalPadding: 8
             ) { newWindow in
                 appState.setWindow(newWindow)
             }
@@ -1011,7 +408,7 @@ struct OverviewTabView: View {
 
     private var firstRunBannerCopy: some View {
         HStack(spacing: 14) {
-            ApertureEmblem(size: 34, accent: AirlockTheme.accent)
+            ApertureEmblem(size: 26, accent: AirlockTheme.accent)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(
@@ -1045,7 +442,7 @@ struct OverviewTabView: View {
     }
 
     private func recentFirewallCard(_ prioritizedAudit: [AuditEvent]) -> some View {
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
                 Text("Recent Firewall Activity")
                     .airlockType(.cardTitle)
@@ -1094,7 +491,7 @@ struct OverviewTabView: View {
 
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(ev.commandPreview)
-                                    .font(.system(size: 12, design: .monospaced))
+                                    .font(.system(size: 11.5, design: .monospaced))
                                     .foregroundStyle(AirlockTheme.ink)
                                     .lineLimit(1)
                                     .truncationMode(.tail)
@@ -1116,7 +513,7 @@ struct OverviewTabView: View {
                         }
                         .tactileRow(horizontal: 12, vertical: 9, interactive: true)
                     }
-                    .buttonStyle(TactilePressButtonStyle(scale: 0.99))
+                    .buttonStyle(TactilePressButtonStyle())
                     .help(ev.commandPreview)
                 }
             }
@@ -1124,75 +521,43 @@ struct OverviewTabView: View {
     }
 
     private func connectedWorkspacesCard(_ projects: [ProjectRow]) -> some View {
-        TrayCard(innerRadius: 12) {
-            HStack(spacing: 8) {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
                 Text("Connected Workspaces")
                     .airlockType(.cardTitle)
                     .lineLimit(1)
-                SoftBadge(tone: .neutral, count: projects.count, bordered: true)
-                    .fixedSize()
-                Spacer(minLength: 4)
-                Button {
-                    appState.requestedTab = .firewall
-                } label: {
-                    HStack(spacing: 3) {
-                        Text("Fence")
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 10, weight: .medium))
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 2)
+                Button { openWorkspace(.all) } label: {
+                    HStack(spacing: 4) {
+                        Text("View all")
+                        Image(systemName: "arrow.up.right")
                     }
                 }
-                .buttonStyle(QuietSecondaryButtonStyle(ghost: true, controlHeight: 24, cornerRadius: 6))
+                .font(.system(size: 11.5, weight: .medium))
+                .buttonStyle(.link)
                 .fixedSize()
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 6)
-            .padding(.bottom, 8)
-        } content: {
+            .frame(height: 22)
+            .padding(.bottom, 5)
             if projects.isEmpty {
-                Text("Repositories appear automatically as agents run commands.")
+                Text(appState.workspaceMessage)
                     .airlockType(.detail)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(14)
+                    .frame(maxWidth: .infinity, minHeight: 141, alignment: .center)
             } else {
-                ForEach(Array(projects.prefix(4).enumerated()), id: \.element.id) { idx, row in
-                    if idx > 0 { GroupDivider(leadingInset: 14) }
-                    Button {
-                        appState.requestedTab = .firewall
-                    } label: {
-                        HStack(spacing: 9) {
-                            Image(systemName: "folder")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundStyle(AirlockTheme.muted)
-
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(row.project)
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .tracking(-0.08)
-                                    .foregroundStyle(AirlockTheme.ink)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Text("\(AirlockFormat.compactCount(row.commands)) cmds · \(row.avgMs) ms avg")
-                                    .font(.system(size: 11))
-                                    .monospacedDigit()
-                                    .foregroundStyle(AirlockTheme.muted)
-                                    .lineLimit(1)
-                            }
-                            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-
-                            SoftBadge(Formatters.compactBytes(row.bytesSaved), tone: .info)
-                                .fixedSize()
-
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(AirlockTheme.placeholder)
-                        }
-                        .tactileRow(horizontal: 12, vertical: 9, interactive: true)
+                VStack(spacing: 0) {
+                    ForEach(projects.prefix(3)) { row in
+                        Divider()
+                        WorkspaceRowButton(row: row) { openWorkspace(.project(row)) }
                     }
-                    .buttonStyle(TactilePressButtonStyle(scale: 0.99))
-                    .help(row.project)
                 }
             }
         }
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .dashboardCard()
     }
 
     private func iconTile(_ symbol: String) -> some View {
@@ -1204,35 +569,10 @@ struct OverviewTabView: View {
                         .strokeBorder(AirlockTheme.border, lineWidth: 0.5)
                 )
             Image(systemName: symbol)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(AirlockTheme.muted)
         }
-        .frame(width: 28, height: 28)
-    }
-
-    private func overviewMetric(
-        label: String,
-        value: String,
-        detail: String,
-        valueColor: Color = AirlockTheme.ink
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(label)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(AirlockTheme.muted)
-                .lineLimit(1)
-            Text(value)
-                .airlockType(.heroMetric, color: valueColor)
-                .lineLimit(1)
-                .minimumScaleFactor(0.78)
-            Text(detail)
-                .font(.system(size: 11))
-                .monospacedDigit()
-                .foregroundStyle(AirlockTheme.placeholder)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 16)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(width: 24, height: 24)
     }
 
     private func formattedUsd(_ amount: Double) -> String {
@@ -1240,24 +580,6 @@ struct OverviewTabView: View {
             return "$\(AirlockFormat.groupedInt(UInt64(amount.rounded(.toNearestOrEven))))"
         }
         return Formatters.usd(amount)
-    }
-
-    private var verticalDivider: some View {
-        Rectangle()
-            .fill(AirlockTheme.borderSubtle)
-            .frame(width: 0.5, height: 44)
-    }
-
-    private func splitTotalLabel(_ totals: MeasuredTotals) -> String {
-        if totals.estTokensSaved > 0 {
-            return "\(Formatters.compactTokens(totals.estTokensSaved)) tokens saved"
-        }
-        let totalPayload = totals.bytesSaved + totals.sentB
-        if totalPayload > 0 {
-            return "\(Formatters.compactBytes(totalPayload)) processed"
-        }
-        let fwCount = totals.secretsRedacted + totals.threatsBlocked
-        return AirlockFormat.plural(fwCount, singular: "firewall event")
     }
 
     private func buildTickSlices(_ totals: MeasuredTotals) -> [TickSlice] {
@@ -1296,66 +618,6 @@ struct OverviewTabView: View {
                 color: AirlockTheme.chartDanger
             )
         ]
-    }
-
-    private func buildSparkPoints(buckets: [TimeBucket], audit: [AuditEvent]) -> [SparkPoint] {
-        guard buckets.contains(where: { $0.events > 0 || $0.commands > 0 || $0.bytesSaved > 0 || $0.sentB > 0 }) else {
-            return []
-        }
-        let values = buckets.map { b -> Double in
-            let kb = Double(b.bytesSaved + b.sentB) / 1024.0
-            return kb > 0 ? kb : Double(max(b.commands, b.events))
-        }
-        let maxVal = values.max() ?? 0
-        let peakIdx = maxVal > 0 ? values.firstIndex(of: maxVal) : nil
-
-        return buckets.enumerated().map { idx, bucket in
-            let matching = audit.filter { $0.ts >= bucket.startMs && $0.ts <= bucket.endMs }
-            let tone: SoftTone? = {
-                if matching.contains(where: { isBlockedAction($0.action) }) {
-                    return .danger
-                }
-                if matching.contains(where: { $0.action.lowercased() == "redacted" }) {
-                    return .warning
-                }
-                if bucket.failures > 0 {
-                    return .warning
-                }
-                if matching.contains(where: { $0.action.lowercased() == "approved" }) {
-                    return .success
-                }
-                if idx == peakIdx {
-                    return .info
-                }
-                return nil
-            }()
-
-            let label = "\(AirlockFormat.compactCount(bucket.commands)) cmds · \(Formatters.compactBytes(bucket.bytesSaved)) trimmed"
-            return SparkPoint(
-                id: "\(bucket.id)",
-                date: bucket.date,
-                value: values[idx],
-                label: label,
-                detail: formatBucketTime(bucket.date),
-                tone: tone
-            )
-        }
-    }
-
-    private func formatBucketTime(_ date: Date) -> String {
-        if appState.selectedWindow == "24h" {
-            return Self.bucketHourFormatter.string(from: date)
-        }
-        return Self.bucketDayFormatter.string(from: date)
-    }
-
-    private func isBlockedAction(_ action: String) -> Bool {
-        switch action.lowercased() {
-        case "blocked", "denied", "read_only_blocked":
-            return true
-        default:
-            return false
-        }
     }
 
     private func prioritizeAuditEvents(_ events: [AuditEvent]) -> [AuditEvent] {
@@ -1406,7 +668,7 @@ struct AgentsTabView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("AI Agents")
                         .airlockType(.pageTitle)
-                    Text("Enable Airlock for any installed AI coding client. Existing configs are backed up before every change.")
+                    Text("Enable tokenmaxx for any installed AI coding client. Existing configs are backed up before every change.")
                         .airlockType(.detail)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1420,7 +682,7 @@ struct AgentsTabView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("AI Agents")
                         .airlockType(.pageTitle)
-                    Text("Enable Airlock for any installed AI coding client. Existing configs are backed up before every change.")
+                    Text("Enable tokenmaxx for any installed AI coding client. Existing configs are backed up before every change.")
                         .airlockType(.detail)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1430,7 +692,7 @@ struct AgentsTabView: View {
         }
 
         // Detected on this Mac
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
                 Text("Detected on this Mac")
                     .airlockType(.cardTitle)
@@ -1470,7 +732,7 @@ struct AgentsTabView: View {
         }
 
         // When Enabling an Agent
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
                 Text("When Enabling an Agent")
                     .airlockType(.cardTitle)
@@ -1482,7 +744,7 @@ struct AgentsTabView: View {
         } content: {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Install concise Airlock usage rules")
+                    Text("Install concise tokenmaxx usage rules")
                         .airlockType(.bodyMedium)
                     Text("Guides agents to batch parallel commands and use zero-spawn search tools.")
                         .airlockType(.detail)
@@ -1525,7 +787,7 @@ struct AgentsTabView: View {
         let mcpServers = appState.mcpServers
         let proxiedMcpCount = mcpServers.filter(\.proxied).count
 
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
                 Text("Third-Party MCP Servers")
                     .airlockType(.cardTitle)
@@ -1546,7 +808,7 @@ struct AgentsTabView: View {
             .padding(.bottom, 8)
         } content: {
             if mcpServers.isEmpty {
-                Text("No third-party MCP servers discovered in your AI agent configs yet. Configure servers like GitHub, Postgres, or Playwright to proxy them through Airlock.")
+                Text("No third-party MCP servers discovered in your AI agent configs yet. Configure servers like GitHub, Postgres, or Playwright to proxy them through tokenmaxx.")
                     .airlockType(.detail)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(14)
@@ -1557,7 +819,7 @@ struct AgentsTabView: View {
                 }
             }
         } footer: {
-            Text("Wrapped MCP servers route tool calls through Airlock for policy enforcement, secret scrubbing, and output compression.")
+            Text("Wrapped MCP servers route tool calls through tokenmaxx for policy enforcement, secret scrubbing, and output compression.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(AirlockTheme.muted)
                 .padding(.horizontal, 10)
@@ -1580,7 +842,7 @@ struct AgentsTabView: View {
                             .rotationEffect(.degrees(showUndetected ? 90 : 0))
                             .frame(width: 12)
                         Text("Other supported agents")
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 11.5, weight: .medium))
                             .tracking(-0.08)
                             .foregroundStyle(AirlockTheme.muted)
                         SoftBadge(tone: .neutral, count: otherAgents.count)
@@ -1597,11 +859,11 @@ struct AgentsTabView: View {
                     .animation(reduceMotion ? nil : AirlockMotion.hover, value: isDisclosureHovered)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(TactilePressButtonStyle(scale: 0.98))
+                .buttonStyle(TactilePressButtonStyle())
                 .onHover { isDisclosureHovered = $0 }
 
                 if showUndetected {
-                    TrayCard(innerRadius: 12) {
+                    TrayCard(innerRadius: 10) {
                         ForEach(Array(otherAgents.enumerated()), id: \.element.id) { idx, agent in
                             if idx > 0 { GroupDivider(leadingInset: 54) }
                             agentRow(agent)
@@ -1614,7 +876,7 @@ struct AgentsTabView: View {
 
     private func agentRow(_ agent: AgentDetail) -> some View {
         HStack(spacing: 12) {
-            AgentLogoBadge(agentId: agent.id, active: agent.configured, size: 30)
+            AgentLogoBadge(agentId: agent.id, active: agent.configured, size: 26)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -1673,7 +935,7 @@ struct AgentsTabView: View {
             : commandLine
 
         return HStack(spacing: 12) {
-            AgentLogoBadge(agentId: server.agentId, active: server.proxied, size: 30)
+            AgentLogoBadge(agentId: server.agentId, active: server.proxied, size: 26)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -1767,7 +1029,7 @@ struct FirewallTabView: View {
         )
 
         // Hardware & Kernel Guards + airlock.toml Team Policy
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
                 Text("Hardware & Kernel Guards")
                     .airlockType(.cardTitle)
@@ -1783,7 +1045,7 @@ struct FirewallTabView: View {
         } content: {
             HStack(spacing: 12) {
                 Image(systemName: "lock.shield")
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(
                         appState.sandboxAvailable && appState.policy.kernelSandbox
                             ? SoftTone.success.ink
@@ -1822,7 +1084,7 @@ struct FirewallTabView: View {
 
             HStack(spacing: 12) {
                 Image(systemName: "touchid")
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(appState.policy.requireTouchIdCritical ? SoftTone.info.ink : AirlockTheme.muted)
                     .frame(width: 18)
 
@@ -1851,7 +1113,7 @@ struct FirewallTabView: View {
 
             HStack(spacing: 12) {
                 Image(systemName: "clock.arrow.circlepath")
-                    .font(.system(size: 13.5, weight: .medium))
+                    .font(.system(size: 12.5, weight: .medium))
                     .foregroundStyle(AirlockTheme.muted)
                     .frame(width: 18)
 
@@ -1878,7 +1140,7 @@ struct FirewallTabView: View {
         } footer: {
             HStack(spacing: 10) {
                 Image(systemName: "doc.text")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(AirlockTheme.muted)
                     .frame(width: 16)
 
@@ -1898,7 +1160,7 @@ struct FirewallTabView: View {
                             .truncationMode(.middle)
                             .help(repo.path)
                     } else {
-                        Text("Commit repo-level guardrails that tighten Airlock monotonically for every teammate.")
+                        Text("Commit repo-level guardrails that tighten tokenmaxx monotonically for every teammate.")
                             .font(.system(size: 11.5))
                             .foregroundStyle(AirlockTheme.muted)
                             .lineLimit(2)
@@ -1921,7 +1183,7 @@ struct FirewallTabView: View {
         // Test Approval HUD & Secret Scrubber
         let trimmedSim = simCommand.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
                 Text("Test Approval HUD")
                     .airlockType(.cardTitle)
@@ -1937,11 +1199,11 @@ struct FirewallTabView: View {
                 HStack(spacing: 8) {
                     HStack(spacing: 7) {
                         Text("$")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                            .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                             .foregroundStyle(AirlockTheme.placeholder)
                         TextField("Enter a command to test...", text: $simCommand)
                             .textFieldStyle(.plain)
-                            .font(.system(size: 12, design: .monospaced))
+                            .font(.system(size: 11.5, design: .monospaced))
                             .foregroundStyle(AirlockTheme.ink)
                             .onSubmit {
                                 guard !trimmedSim.isEmpty else { return }
@@ -2021,7 +1283,7 @@ struct FirewallTabView: View {
 
         // 2-Column Workspace Fence & Allowlist Rules
         HStack(alignment: .top, spacing: 14) {
-            TrayCard(innerRadius: 12) {
+            TrayCard(innerRadius: 10) {
                 HStack(spacing: 8) {
                     Text("Workspace Fence")
                         .airlockType(.cardTitle)
@@ -2049,7 +1311,7 @@ struct FirewallTabView: View {
                         if idx > 0 { GroupDivider(leadingInset: 14) }
                         HStack(spacing: 9) {
                             Image(systemName: "folder")
-                                .font(.system(size: 12, weight: .medium))
+                                .font(.system(size: 11.5, weight: .medium))
                                 .foregroundStyle(AirlockTheme.muted)
                             Text(AirlockTheme.shortHomePath(root))
                                 .airlockType(.monoSmall, color: AirlockTheme.ink)
@@ -2061,19 +1323,19 @@ struct FirewallTabView: View {
                                 appState.removeAllowedRoot(root)
                             } label: {
                                 Image(systemName: "minus.circle")
-                                    .font(.system(size: 12))
+                                    .font(.system(size: 11.5))
                             }
                             .buttonStyle(QuietSecondaryButtonStyle(destructive: true, ghost: true, controlHeight: 24, cornerRadius: 6, iconOnly: true))
                             .fixedSize()
                             .help("Remove workspace folder")
                         }
-                        .tactileRow(horizontal: 14, vertical: 9)
+                        .tactileRow(horizontal: 12, vertical: 8)
                     }
                 }
             }
             .frame(maxWidth: .infinity)
 
-            TrayCard(innerRadius: 12) {
+            TrayCard(innerRadius: 10) {
                 HStack(spacing: 8) {
                     Text("Allowlist Rules")
                         .airlockType(.cardTitle)
@@ -2097,7 +1359,7 @@ struct FirewallTabView: View {
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(rule.pattern)
-                                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                    .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                                     .foregroundStyle(AirlockTheme.ink)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
@@ -2118,12 +1380,13 @@ struct FirewallTabView: View {
                             .fixedSize()
                             .help("Remove allowlist rule")
                         }
-                        .tactileRow(horizontal: 14, vertical: 9)
+                        .tactileRow(horizontal: 12, vertical: 8)
                     }
                 }
             }
             .frame(maxWidth: .infinity)
         }
+        .id("workspace-fence")
     }
 
     private func pickFolderForRoot() {
@@ -2234,7 +1497,7 @@ struct RewindMcpTabView: View {
         TraySegmentedControl(
             options: subTabOptions,
             selection: subTab,
-            controlHeight: 28,
+            controlHeight: 25,
             horizontalPadding: 14
         ) { selected in
             subTab = selected
@@ -2252,7 +1515,7 @@ struct RewindMcpTabView: View {
     private var apfsRewindView: some View {
         let checkpoints = appState.checkpoints
 
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
                 Text("APFS Workspace Checkpoints")
                     .airlockType(.cardTitle)
@@ -2277,7 +1540,7 @@ struct RewindMcpTabView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("No workspace checkpoints yet")
                             .airlockType(.bodyMedium)
-                        Text("Airlock takes zero-copy APFS snapshots automatically before mutating commands, or click Snapshot Folder to capture one manually.")
+                        Text("tokenmaxx takes zero-copy APFS snapshots automatically before mutating commands, or click Snapshot Folder to capture one manually.")
                             .airlockType(.detail)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -2289,7 +1552,7 @@ struct RewindMcpTabView: View {
                     .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 26))
                     .fixedSize()
                 }
-                .padding(16)
+                .padding(12)
             } else {
                 ForEach(Array(checkpoints.enumerated()), id: \.element.id) { idx, cp in
                     if idx > 0 { GroupDivider(leadingInset: 54) }
@@ -2313,7 +1576,7 @@ struct RewindMcpTabView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center, spacing: 12) {
-                AgentLogoBadge(agentId: cp.client, active: !cp.restored, size: 28)
+                AgentLogoBadge(agentId: cp.client, active: !cp.restored, size: 25)
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(cp.cmd)
@@ -2418,7 +1681,7 @@ struct RewindMcpTabView: View {
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
             }
         }
-        .tactileRow(horizontal: 14, vertical: 11, interactive: false)
+        .tactileRow(horizontal: 12, vertical: 8, interactive: false)
     }
 
     @ViewBuilder
@@ -2479,7 +1742,7 @@ struct RewindMcpTabView: View {
             }
         }
         .padding(.horizontal, 11)
-        .padding(.vertical, 9)
+        .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(shape.fill(AirlockTheme.recessedBg))
         .overlay(shape.strokeBorder(AirlockTheme.border, lineWidth: 0.5))
@@ -2490,7 +1753,7 @@ struct RewindMcpTabView: View {
         let events = appState.mcpEvents
         let proxiedCount = appState.mcpServers.filter(\.proxied).count
 
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
                 Text("MCP Tool Traffic")
                     .airlockType(.cardTitle)
@@ -2519,7 +1782,7 @@ struct RewindMcpTabView: View {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("No proxied MCP traffic recorded yet")
                             .airlockType(.bodyMedium)
-                        Text("Toggle Airlock Proxy on any third-party MCP server in the Agents tab to inspect tool calls, block risky operations, and scrub leaked secrets.")
+                        Text("Toggle tokenmaxx Proxy on any third-party MCP server in the Agents tab to inspect tool calls, block risky operations, and scrub leaked secrets.")
                             .airlockType(.detail)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -2531,7 +1794,7 @@ struct RewindMcpTabView: View {
                     .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 26))
                     .fixedSize()
                 }
-                .padding(16)
+                .padding(12)
             } else {
                 ForEach(Array(events.enumerated()), id: \.element.id) { idx, ev in
                     if idx > 0 { GroupDivider(leadingInset: 14) }
@@ -2539,7 +1802,7 @@ struct RewindMcpTabView: View {
                 }
             }
         } footer: {
-            Text("Inspects JSON-RPC tools/call payloads across every Airlock-wrapped MCP server without changing client workflows.")
+            Text("Inspects JSON-RPC tools/call payloads across every tokenmaxx-wrapped MCP server without changing client workflows.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(AirlockTheme.muted)
                 .padding(.horizontal, 10)
@@ -2559,7 +1822,7 @@ struct RewindMcpTabView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 6) {
                     Text(ev.server)
-                        .font(.system(size: 12.5, weight: .semibold))
+                        .font(.system(size: 11.5, weight: .semibold))
                         .tracking(-0.08)
                         .foregroundStyle(AirlockTheme.ink)
                         .lineLimit(1)
@@ -2567,11 +1830,11 @@ struct RewindMcpTabView: View {
                         .help(ev.server)
 
                     Text("·")
-                        .font(.system(size: 12))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(AirlockTheme.placeholder)
 
                     Text(ev.tool)
-                        .font(.system(size: 12, weight: .medium, design: .monospaced))
+                        .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                         .foregroundStyle(AirlockTheme.ink)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -2642,7 +1905,7 @@ struct RewindMcpTabView: View {
                 .airlockType(.monoSmall, color: AirlockTheme.placeholder)
                 .fixedSize()
         }
-        .tactileRow(horizontal: 14, vertical: 10, interactive: false)
+        .tactileRow(horizontal: 12, vertical: 8, interactive: false)
     }
 
     private func isDiffExpanded(for id: String) -> Bool {
@@ -2737,7 +2000,9 @@ struct VaultSystemTabView: View {
 
     private var filteredEvents: [AuditEvent] {
         let all = appState.status?.audit ?? []
+        let scope = appState.history.current.auditProject
         return all.filter { ev in
+            if let scope, ev.project != scope { return false }
             let matchesAction: Bool = switch filterAction {
             case "blocked":
                 ev.action == "blocked" || ev.action == "denied" || ev.action == "read_only_blocked"
@@ -2771,7 +2036,7 @@ struct VaultSystemTabView: View {
         TraySegmentedControl(
             options: subTabOptions,
             selection: subTab,
-            controlHeight: 28,
+            controlHeight: 25,
             horizontalPadding: 14
         ) { selected in
             subTab = selected
@@ -2791,6 +2056,16 @@ struct VaultSystemTabView: View {
 
     @ViewBuilder
     private var auditView: some View {
+        if let name = appState.history.current.auditProject {
+            HStack(spacing: 6) {
+                Image(systemName: "folder")
+                Text(name).lineLimit(1).truncationMode(.middle).help(name)
+                Spacer()
+                Button("All projects") { appState.requestedTab = .vault }
+                    .buttonStyle(.link)
+            }
+            .font(AirlockType.bodyMedium.font)
+        }
         HStack(spacing: 8) {
             TraySegmentedControl(
                 options: filterOptions,
@@ -2811,7 +2086,7 @@ struct VaultSystemTabView: View {
                     .foregroundStyle(AirlockTheme.placeholder)
                 TextField("Search events...", text: $searchText)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(AirlockTheme.ink)
                 if !searchText.isEmpty {
                     Button {
@@ -2821,7 +2096,7 @@ struct VaultSystemTabView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(AirlockTheme.placeholder)
                     }
-                    .buttonStyle(TactilePressButtonStyle(scale: 0.90))
+                    .buttonStyle(TactilePressButtonStyle())
                     .help("Clear search")
                 }
             }
@@ -2843,7 +2118,7 @@ struct VaultSystemTabView: View {
                 .fixedSize()
         }
 
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
                 Text("Security Audit Ledger")
                     .airlockType(.cardTitle)
@@ -2856,7 +2131,7 @@ struct VaultSystemTabView: View {
             .padding(.bottom, 8)
         } content: {
             if filteredEvents.isEmpty {
-                let hasActiveFilter = filterAction != "all"
+                let hasActiveFilter = appState.history.current.auditProject != nil || filterAction != "all"
                     || !searchText.trimmingCharacters(in: .whitespaces).isEmpty
                 HStack(spacing: 10) {
                     Text(hasActiveFilter ? "No audit events match this filter." : "No audit events recorded yet.")
@@ -2864,6 +2139,7 @@ struct VaultSystemTabView: View {
                     Spacer(minLength: 8)
                     if hasActiveFilter {
                         Button("Clear filters") {
+                            if appState.history.current.auditProject != nil { appState.requestedTab = .vault }
                             filterAction = "all"
                             searchText = ""
                         }
@@ -2871,7 +2147,7 @@ struct VaultSystemTabView: View {
                         .fixedSize()
                     }
                 }
-                .padding(16)
+                .padding(12)
             } else {
                 ForEach(Array(filteredEvents.prefix(40).enumerated()), id: \.element.id) { idx, ev in
                     if idx > 0 { GroupDivider(leadingInset: 14) }
@@ -2942,7 +2218,7 @@ struct VaultSystemTabView: View {
                             .airlockType(.monoSmall, color: AirlockTheme.placeholder)
                             .fixedSize()
                     }
-                    .tactileRow(horizontal: 14, vertical: 10, interactive: false)
+                    .tactileRow(horizontal: 12, vertical: 8, interactive: false)
                 }
             }
         } footer: {
@@ -2960,7 +2236,7 @@ struct VaultSystemTabView: View {
 
     @ViewBuilder
     private var scrubberView: some View {
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
                 Text("Interactive Secret Scrubber")
                     .airlockType(.cardTitle)
@@ -3055,7 +2331,7 @@ struct VaultSystemTabView: View {
             }
             .padding(14)
         } footer: {
-            Text("Runs directly through Airlock's compiled Rust redaction engine. Raw secrets are never stored.")
+            Text("Runs directly through tokenmaxx's compiled Rust redaction engine. Raw secrets are never stored.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(AirlockTheme.muted)
                 .padding(.horizontal, 10)
@@ -3071,7 +2347,7 @@ struct VaultSystemTabView: View {
         let trimmedEnv = vaultEnvVar.trimmingCharacters(in: .whitespacesAndNewlines)
         let canSave = !trimmedName.isEmpty && !trimmedEnv.isEmpty && !vaultValue.isEmpty
 
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
                 Text("Keychain Ghost Secrets")
                     .airlockType(.cardTitle)
@@ -3087,7 +2363,7 @@ struct VaultSystemTabView: View {
             .padding(.bottom, 8)
         } content: {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Secrets live in macOS Keychain. Agents receive opaque airlock_ghost_... handles that Airlock injects only at execution and scrubs from every output.")
+                Text("Secrets live in macOS Keychain. Agents receive opaque airlock_ghost_... handles that tokenmaxx injects only at execution and scrubs from every output.")
                     .airlockType(.detail)
                     .fixedSize(horizontal: false, vertical: true)
 
@@ -3161,7 +2437,7 @@ struct VaultSystemTabView: View {
                     Button("Save to Keychain") {
                         submitVaultSecret()
                     }
-                    .buttonStyle(BeveledPrimaryButtonStyle(controlHeight: 28))
+                    .buttonStyle(BeveledPrimaryButtonStyle(controlHeight: 25))
                     .disabled(!canSave)
                     .fixedSize()
                 }
@@ -3182,7 +2458,7 @@ struct VaultSystemTabView: View {
                 }
             }
         } footer: {
-            Text("Raw secrets are piped over stdin into macOS Keychain and never stored in Airlock config files or exposed in process arguments.")
+            Text("Raw secrets are piped over stdin into macOS Keychain and never stored in tokenmaxx config files or exposed in process arguments.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(AirlockTheme.muted)
                 .padding(.horizontal, 10)
@@ -3200,7 +2476,7 @@ struct VaultSystemTabView: View {
 
         return HStack(spacing: 10) {
             Image(systemName: "key")
-                .font(.system(size: 12, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(AirlockTheme.muted)
                 .frame(width: 18)
 
@@ -3290,7 +2566,7 @@ struct VaultSystemTabView: View {
                             .strokeBorder(isCopied ? Color.clear : AirlockTheme.border, lineWidth: 0.5)
                     )
                 }
-                .buttonStyle(TactilePressButtonStyle(scale: 0.96))
+                .buttonStyle(TactilePressButtonStyle())
                 .help("Click to copy ghost handle \(entry.handle)")
             }
 
@@ -3305,7 +2581,7 @@ struct VaultSystemTabView: View {
             .accessibilityLabel("Delete \(entry.name)")
             .help("Remove \(entry.name) from Keychain")
         }
-        .tactileRow(horizontal: 14, vertical: 10, interactive: false)
+        .tactileRow(horizontal: 12, vertical: 8, interactive: false)
     }
 
     private func submitVaultSecret() {
@@ -3320,7 +2596,7 @@ struct VaultSystemTabView: View {
 
     @ViewBuilder
     private var diagnosticsView: some View {
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
                 Text("Engine Latency & Health")
                     .airlockType(.cardTitle)
@@ -3405,7 +2681,7 @@ struct VaultSystemTabView: View {
             .padding(14)
         }
 
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
                 Text("Terminal CLI & Licensing")
                     .airlockType(.cardTitle)
@@ -3417,7 +2693,7 @@ struct VaultSystemTabView: View {
         } content: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Install \(Text("airlock").font(.system(size: 12.5, weight: .medium, design: .monospaced))) CLI")
+                    Text("Install \(Text("airlock").font(.system(size: 11.5, weight: .medium, design: .monospaced))) CLI")
                         .airlockType(.bodyMedium)
                     Text("Links ~/.local/bin/airlock to the bundled native binary.")
                         .airlockType(.detail)
@@ -3438,14 +2714,14 @@ struct VaultSystemTabView: View {
 
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Airlock Pro License")
+                    Text("tokenmaxx Pro License")
                         .airlockType(.bodyMedium)
                     Text(appState.policy.licenseKey != nil ? "License active on this Mac" : "Enter a license key to unlock Pro features")
                         .airlockType(.detail)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                TextField("AIRLOCK-PRO-XXXX", text: $licenseInput)
+                TextField("Enter license key", text: $licenseInput)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(AirlockTheme.ink)
@@ -3519,7 +2795,7 @@ struct VaultSystemTabView: View {
     private func benchMetric(title: String, value: String, highlight: Bool) -> some View {
         VStack(spacing: 2) {
             Text(value)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 14, weight: .semibold))
                 .tracking(-0.2)
                 .monospacedDigit()
                 .foregroundStyle(highlight ? SoftTone.success.ink : AirlockTheme.ink)

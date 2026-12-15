@@ -11,15 +11,97 @@ struct ActiveApproval: Identifiable {
     var id: String { request.id }
 }
 
+struct CommandHistory {
+    struct Location: Hashable {
+        let tab: CommandTab
+        var auditProject: String? = nil
+    }
+
+    private var entries = [Location(tab: .overview)]
+    private var index = 0
+    var current: Location { entries[index] }
+    var canGoBack: Bool { index > 0 }
+    var canGoForward: Bool { index + 1 < entries.count }
+
+    mutating func visit(_ tab: CommandTab, auditProject: String? = nil) {
+        let destination = Location(tab: tab, auditProject: auditProject)
+        guard current != destination else { return }
+        entries.removeSubrange((index + 1)..<entries.count)
+        entries.append(destination)
+        if entries.count > 64 { entries.removeFirst() }
+        index = entries.count - 1
+    }
+
+    mutating func back() { if canGoBack { index -= 1 } }
+    mutating func forward() { if canGoForward { index += 1 } }
+}
+
 @MainActor
 final class AppState: ObservableObject {
     @Published var status: AirlockStatusPayload?
     @Published var doctorReport: DoctorReport?
     @Published var selectedWindow: String = "24h"
-    @Published var requestedTab: CommandTab = .overview
+    @Published var history = CommandHistory()
+    var requestedTab: CommandTab {
+        get { history.current.tab }
+        set { history.visit(newValue) }
+    }
     @Published var activeApproval: ActiveApproval?
     @Published var approvalQueue: [ActiveApproval] = []
     @Published var isRefreshing = false
+    @Published var statusUnavailable = false
+    @Published var sidebar = SidebarVisibility() {
+        didSet {
+            if servicesEnabled && sidebar.collapsed != oldValue.collapsed {
+                UserDefaults.standard.set(sidebar.collapsed, forKey: Self.sidebarKey)
+            }
+        }
+    }
+
+    func dismissSidebarOverlay() {
+        if sidebar.overlayPresented { sidebar.dismissOverlay() }
+    }
+
+    private static let sidebarKey = "airlock.pref.sidebarCollapsed"
+    private static let widthKey = "airlock.pref.sidebarWidth"
+    private static let pinsKey = "airlock.pref.pinnedProjectNames"
+
+    @Published var sidebarWidth = SidebarMetrics.defaultWidth {
+        didSet {
+            if servicesEnabled { UserDefaults.standard.set(Double(sidebarWidth), forKey: Self.widthKey) }
+        }
+    }
+    @Published private(set) var pinnedProjects: [String] = []
+
+    func togglePin(_ name: String) {
+        if let index = pinnedProjects.firstIndex(of: name) {
+            pinnedProjects.remove(at: index)
+        } else {
+            pinnedProjects.append(name)
+        }
+        if servicesEnabled { UserDefaults.standard.set(pinnedProjects, forKey: Self.pinsKey) }
+    }
+
+    @Published var connectedWorkspaces: ConnectedWorkspaces?
+    var workspaceHistory: [ProjectRow] { status?.snapshot.byProject ?? [] }
+
+    var projects: [ProjectRow] {
+        connectedWorkspaces?.rows(history: workspaceHistory) ?? []
+    }
+
+    var workspaceMessage: String {
+        if status == nil && !statusUnavailable { return "Loading sessions…" }
+        if servicesEnabled && connectedWorkspaces == nil { return "Sessions unavailable" }
+        return "No connected projects"
+    }
+
+    var windowLabel: String {
+        switch selectedWindow {
+        case "24h": return "Last 24h"
+        case "7d": return "Last 7d"
+        default: return "All time"
+        }
+    }
     @Published var isRunningDoctor = false
     @Published var toastText: String?
     @Published var toastAccent: Color = AirlockTheme.emerald
@@ -134,6 +216,13 @@ final class AppState: ObservableObject {
         self.showOnboarding = startServices ? !loadedPrefs.hasCompletedOnboarding : false
         self.cliInstalledOnPath = startServices ? EngineBridge.shared.isCliInstalledOnPath : true
         guard startServices else { return }
+        let defaults = UserDefaults.standard
+        sidebar.collapsed = defaults.bool(forKey: Self.sidebarKey)
+        let savedWidth = CGFloat(defaults.double(forKey: Self.widthKey))
+        if savedWidth >= SidebarMetrics.minimumWidth {
+            sidebarWidth = min(savedWidth, SidebarMetrics.maximumWidth)
+        }
+        pinnedProjects = defaults.stringArray(forKey: Self.pinsKey) ?? []
         startPolling()
         startPricingEventMonitor()
         initialLoadTask = Task { [weak self] in
@@ -205,16 +294,23 @@ final class AppState: ObservableObject {
         }
 
         cliInstalledOnPath = EngineBridge.shared.isCliInstalledOnPath
+        async let connections = ConnectedWorkspaces.load()
         do {
             let payload = try await EngineBridge.shared.fetchStatus(window: targetWindow)
+            let workspaces = await connections
             guard !Task.isCancelled, selectedWindow == targetWindow, refreshGeneration == generation else {
                 return
             }
+            connectedWorkspaces = workspaces
             self.status = payload
+            if statusUnavailable { statusUnavailable = false }
         } catch {
+            let workspaces = await connections
             guard !Task.isCancelled, selectedWindow == targetWindow, refreshGeneration == generation else {
                 return
             }
+            connectedWorkspaces = workspaces
+            statusUnavailable = true
             if !silent {
                 showToast("Engine error: \(error.localizedDescription)", accent: AirlockTheme.crimson)
             }
@@ -307,7 +403,7 @@ final class AppState: ObservableObject {
                 await refresh(silent: true, force: true)
                 let cleaned = key.trimmingCharacters(in: .whitespacesAndNewlines)
                 showToast(
-                    cleaned.isEmpty ? "License key cleared" : "Airlock Pro license saved",
+                    cleaned.isEmpty ? "License key cleared" : "tokenmaxx Pro license saved",
                     accent: cleaned.isEmpty ? AirlockTheme.slate : AirlockTheme.emerald
                 )
             } catch {
@@ -327,7 +423,7 @@ final class AppState: ObservableObject {
                         noHooks: !installHooks,
                         root: firstRoot
                     )
-                    showToast("Connected \(agent.name) to Airlock (backup saved)", accent: AirlockTheme.emerald)
+                    showToast("Connected \(agent.name) to tokenmaxx (backup saved)", accent: AirlockTheme.emerald)
                 } else {
                     _ = try await EngineBridge.shared.disableAgent(id: agent.id)
                     showToast("Disconnected \(agent.name)", accent: AirlockTheme.slate)
@@ -650,8 +746,8 @@ final class AppState: ObservableObject {
     func setLaunchAtLogin(_ enabled: Bool) {
         guard servicesEnabled else { return }
         guard Bundle.main.bundleURL.pathExtension == "app" else {
-            launchAtLoginStatus = .unavailable("Run from Airlock.app to register a macOS login item.")
-            showToast("Launch Airlock.app to enable launch at login", accent: AirlockTheme.amber)
+            launchAtLoginStatus = .unavailable("Run from tokenmaxx.app to register a macOS login item.")
+            showToast("Launch tokenmaxx.app to enable launch at login", accent: AirlockTheme.amber)
             return
         }
         do {
@@ -665,7 +761,7 @@ final class AppState: ObservableObject {
             case .enabled:
                 showToast("Launch at login enabled", accent: AirlockTheme.emerald)
             case .requiresApproval:
-                showToast("Approve Airlock in System Settings > Login Items", accent: AirlockTheme.amber)
+                showToast("Approve tokenmaxx in System Settings > Login Items", accent: AirlockTheme.amber)
             case .disabled:
                 showToast("Launch at login disabled", accent: AirlockTheme.slate)
             case .unavailable(let reason):
@@ -682,6 +778,9 @@ final class AppState: ObservableObject {
     }
 
     func resetPreferences() {
+        sidebar.collapsed = false
+        dismissSidebarOverlay()
+        sidebarWidth = SidebarMetrics.defaultWidth
         preferences = .defaults
         installWithRules = preferences.installWithRules
         installHooks = preferences.installHooks
@@ -910,11 +1009,11 @@ final class AppState: ObservableObject {
 
         if connectedCount > 0 {
             showToast(
-                "Airlock armed: protecting \(AirlockFormat.plural(connectedCount, singular: "agent"))",
+                "tokenmaxx armed: protecting \(AirlockFormat.plural(connectedCount, singular: "agent"))",
                 accent: AirlockTheme.emerald
             )
         } else {
-            showToast("Airlock armed in \(mode.displayName) mode", accent: AirlockTheme.color(for: mode))
+            showToast("tokenmaxx armed in \(mode.displayName) mode", accent: AirlockTheme.color(for: mode))
         }
     }
 
@@ -973,7 +1072,7 @@ final class AppState: ObservableObject {
         let shutdownResponse = ApprovalResponse(
             decision: .deny,
             pattern: nil,
-            reason: "Airlock app is quitting"
+            reason: "tokenmaxx app is quitting"
         )
         if let current = activeApproval, !respondedApprovalIDs.contains(current.id) {
             respondedApprovalIDs.insert(current.id)

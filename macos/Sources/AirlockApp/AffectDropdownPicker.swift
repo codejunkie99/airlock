@@ -44,7 +44,7 @@ enum DropdownHorizontalAlignment {
 struct AffectDropdownPicker<Value: Hashable, TriggerLabel: View>: View {
     let options: [AffectDropdownOption<Value>]
     let selection: Value
-    var controlHeight: CGFloat = 29
+    var controlHeight: CGFloat = 25
     var cornerRadius: CGFloat = 7
     var menuMinWidth: CGFloat = 218
     var alignment: DropdownHorizontalAlignment = .trailing
@@ -123,7 +123,7 @@ struct AffectDropdownPicker<Value: Hashable, TriggerLabel: View>: View {
 struct PricingModelPicker: View {
     let selectedPreset: String
     var liveTools: [ToolPricingEntry] = []
-    var controlHeight: CGFloat = 29
+    var controlHeight: CGFloat = 25
     var compactTrigger: Bool = true
     let onSelect: (String) -> Void
 
@@ -156,7 +156,7 @@ struct PricingModelPicker: View {
                 ZStack(alignment: .leading) {
                     // Reserve width for the widest tool label so switching presets never shifts the header
                     Text(compactTrigger ? "Claude Code · $3.00/M" : "Claude Desktop · $3.00/M")
-                        .font(.system(size: 12, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                         .tracking(-0.08)
                         .monospacedDigit()
                         .lineLimit(1)
@@ -165,7 +165,7 @@ struct PricingModelPicker: View {
 
                     HStack(spacing: 4) {
                         Text(compactTrigger ? active.shortName : active.name)
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 11.5, weight: .medium))
                             .tracking(-0.08)
                             .foregroundStyle(AirlockTheme.ink)
                             .lineLimit(1)
@@ -285,7 +285,7 @@ struct AffectDropdownMenuCard<Value: Hashable>: View {
                         leadingIconView(option.icon, selected: isSelected)
 
                         Text(option.title)
-                            .font(.system(size: 12.5, weight: isSelected ? .medium : .regular))
+                            .font(.system(size: 11.5, weight: isSelected ? .medium : .regular))
                             .tracking(-0.08)
                             .foregroundStyle(AirlockTheme.ink)
                             .lineLimit(1)
@@ -308,7 +308,7 @@ struct AffectDropdownMenuCard<Value: Hashable>: View {
                             .opacity(isSelected ? 1 : 0)
                     }
                     .padding(.horizontal, 9)
-                    .frame(height: 30)
+                    .frame(height: 27)
                     .frame(minWidth: menuMinWidth, alignment: .leading)
                     .background(
                         RoundedRectangle(cornerRadius: 6.5, style: .continuous)
@@ -320,7 +320,7 @@ struct AffectDropdownMenuCard<Value: Hashable>: View {
                     )
                     .contentShape(RoundedRectangle(cornerRadius: 6.5, style: .continuous))
                 }
-                .buttonStyle(TactilePressButtonStyle(scale: 0.985))
+                .buttonStyle(TactilePressButtonStyle())
                 .onHover { hovering in
                     if hovering {
                         keyboardState.highlightedIndex = index

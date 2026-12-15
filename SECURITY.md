@@ -1,17 +1,17 @@
 # Security Policy & Threat Model
 
-Airlock is a local AI-agent firewall, secret vault, APFS rewind engine, universal MCP proxy, and 3-tool MCP runner built for Apple Silicon macOS 14+ (`aarch64-apple-darwin`). Security fixes apply to the latest release on `main`.
+tokenmaxx is a local AI-agent firewall, secret vault, APFS rewind engine, universal MCP proxy, and 3-tool MCP runner built for Apple Silicon macOS 14+ (`aarch64-apple-darwin`). Security fixes apply to the latest release on `main`.
 
 ---
 
-## What Airlock Protects
+## What tokenmaxx Protects
 
 | Control | Scope | Source |
 | --- | --- | --- |
 | **Firewall & Autonomy Modes** | Classifies commands (`safe`, `mutating`, `high`, `critical`) across `active`, `strict`, `read_only`, and `paused` modes. Guards destructive deletes, force pushes, pipe-to-shell, sensitive paths, and repo-protected branches. | `src/policy.rs` |
 | **Touch ID Approval HUD** | Sends interactive approval prompts (`Allow Once`, `Allow Repo`, `Deny`, `Lock Read-Only`) over a local Unix domain socket (`~/Library/Application Support/Airlock/approval.sock`). Critical actions can require Touch ID or Apple Watch confirmation via `LocalAuthentication`. | `src/approval_ipc.rs`, `macos/Sources/AirlockApp/` |
 | **macOS Kernel Seatbelt Sandbox** | Wraps external subprocesses with `/usr/bin/sandbox-exec`, blocking access to `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.config/gh`, `~/.docker`, `~/.npmrc`, `~/.netrc`, `~/.pypirc`, `~/Library/Keychains`, Chrome/Arc/Brave browser profiles, and writes outside configured workspace roots. | `src/sandbox.rs`, `src/runner_unix.rs` |
-| **Monotonic `airlock.toml` Policy** | Repository policies committed to git can raise the minimum mode, enforce Seatbelt or Touch ID, protect branches, block command patterns, and gate MCP tools. They can never weaken or pause global Airlock settings. | `src/policy.rs` |
+| **Monotonic `airlock.toml` Policy** | Repository policies committed to git can raise the minimum mode, enforce Seatbelt or Touch ID, protect branches, block command patterns, and gate MCP tools. They can never weaken or pause global tokenmaxx settings. | `src/policy.rs` |
 | **Keychain Ghost Secrets** | Stores raw credentials in macOS Keychain (`com.airlock.mac.vault`) by piping values over stdin (`airlock vault set --value-stdin`). Agents receive opaque `airlock_ghost_...` handles injected only into execution environments and scrubbed (raw, base64, percent-encoded) from all outputs. | `src/vault.rs`, `src/redact.rs` |
 | **Real-Time Secret Scrubber** | Strips PEM private keys, JWTs, Bearer tokens, URL credentials, prefixed API keys, and `.env` assignments from stdout, stderr, errors, and proxied MCP responses before byte capping or writing temp spill files. | `src/redact.rs`, `src/main.rs`, `src/mcp_proxy.rs` |
 | **Universal MCP Proxy** | Intercepts JSON-RPC `tools/call` traffic for wrapped third-party stdio MCP servers, enforcing tool rules and Touch ID approvals, scrubbing secrets, capping text payloads at `16,384 B`, and logging metadata to `mcp_events.jsonl`. | `src/mcp_proxy.rs` |
@@ -26,16 +26,16 @@ Airlock is a local AI-agent firewall, secret vault, APFS rewind engine, universa
 
 ## Explicit Boundaries
 
-1. **Kernel sandbox and `--root` scope:** macOS Seatbelt restricts filesystem access for external commands launched through Airlock, and `--root` fences built-ins. However, processes still run under your local macOS user account, and commands executed outside Airlock hooks or MCP are not intercepted. Use a VM or dedicated sandboxed account for untrusted repositories or adversarial code.
-2. **SSRF exceptions and DNS rebinding:** Direct `fetch` allows `localhost` and private IPs so agents can inspect local dev servers (`websearch --fetch` always blocks them), and `SEARXNG_URL` permits user-configured local endpoints. Airlock does not pin TCP destination IPs between DNS resolution and socket connect.
-3. **Local data files on disk:** Airlock stores policy, audit metadata, metrics, proxied MCP metadata, checkpoint snapshots, and 1-hour web cache locally (never raw Keychain secret values). Delete them at any time on macOS:
+1. **Kernel sandbox and `--root` scope:** macOS Seatbelt restricts filesystem access for external commands launched through tokenmaxx, and `--root` fences built-ins. However, processes still run under your local macOS user account, and commands executed outside tokenmaxx hooks or MCP are not intercepted. Use a VM or dedicated sandboxed account for untrusted repositories or adversarial code.
+2. **SSRF exceptions and DNS rebinding:** Direct `fetch` allows `localhost` and private IPs so agents can inspect local dev servers (`websearch --fetch` always blocks them), and `SEARXNG_URL` permits user-configured local endpoints. tokenmaxx does not pin TCP destination IPs between DNS resolution and socket connect.
+3. **Local data files on disk:** tokenmaxx stores policy, audit metadata, metrics, proxied MCP metadata, checkpoint snapshots, and 1-hour web cache locally (never raw Keychain secret values). Delete them at any time on macOS:
    ```bash
    rm -rf "$HOME/Library/Application Support/Airlock" "$HOME/Library/Caches/Airlock"
    rm -f "${TMPDIR:-/tmp}"/airlock-out-*.txt
    ```
    To remove Keychain entries, delete secrets with `airlock vault delete <name>` (or remove `com.airlock.mac.vault` entries in Keychain Access).
 4. **Search provider keys:** `BRAVE_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, and `SEARXNG_URL` are sent only to the matching configured search endpoint and are never echoed back.
-5. **Local builds vs. notarized releases:** `./scripts/build-mac-app.sh` ad-hoc signs `Airlock.app` for local use on your Mac. Public distribution builds require an Apple Developer ID certificate and notarization via `notarytool`.
+5. **Local builds vs. notarized releases:** `./scripts/build-mac-app.sh` ad-hoc signs `tokenmaxx.app` for local use on your Mac. Public distribution builds require an Apple Developer ID certificate and notarization via `notarytool`.
 
 ---
 

@@ -188,7 +188,7 @@ enum AirlockTheme {
     // MARK: Typography Ink
     static let ink = Color.dynamicHex(light: 0x171717, dark: 0xEDEDED)
     static let muted = Color.dynamicHex(light: 0x737373, dark: 0x8F8F92)
-    static let placeholder = Color.dynamicHex(light: 0xB5B5B5, dark: 0x5C5C63)
+    static let placeholder = Color.dynamicHex(light: 0x737378, dark: 0x89898F)
 
     // MARK: Monochrome Inverted Primary Action & Keycaps
     static let primary = Color.dynamicHex(light: 0x171717, dark: 0xEDEDED)
@@ -335,33 +335,24 @@ enum AirlockTheme {
 // MARK: - AffectUI Motion Curves
 
 enum AirlockMotion {
-    /// AffectUI standard strong ease-out (`cubic-bezier(0.23, 1, 0.32, 1)`).
-    static func standard(duration: Double = 0.22) -> Animation {
-        .timingCurve(0.23, 1.0, 0.32, 1.0, duration: duration)
+    static func standard(duration: Double = 0.18) -> Animation {
+        .easeOut(duration: duration)
     }
 
-    /// AffectUI glide/layout ease (`cubic-bezier(0.32, 0.72, 0.24, 1)`).
-    static func glide(duration: Double = 0.32) -> Animation {
-        .timingCurve(0.32, 0.72, 0.24, 1.0, duration: duration)
+    static func glide(duration: Double = 0.24) -> Animation {
+        .smooth(duration: duration)
     }
 
-    /// Subtle spring pop strictly for checkmarks and tiny selections, never layout moves.
-    static func pop(duration: Double = 0.24) -> Animation {
-        .spring(duration: duration, bounce: 0.18)
+    static func pop(duration: Double = 0.20) -> Animation {
+        .snappy(duration: duration, extraBounce: 0)
     }
 
-    /// Crisp hover highlight response (100ms ease-out).
-    static let hover: Animation = .easeOut(duration: 0.10)
-    /// Instant tactile press feedback (120ms ease-out).
-    static let press: Animation = standard(duration: 0.12)
-    /// Quick fades and tooltips (160ms).
-    static let quick: Animation = standard(duration: 0.16)
-    /// Critically damped interruptible spring for segmented pill glides and row moves (260ms).
-    static let calm: Animation = .spring(duration: 0.26, bounce: 0.0)
-    /// Critically damped Approval HUD resolved height morph (340ms).
-    static let morph: Animation = .spring(duration: 0.34, bounce: 0.0)
-    /// Critically damped interruptible UI spring (Apple WWDC / Emil Kowalski).
-    static let snappySpring: Animation = .spring(duration: 0.28, bounce: 0.0)
+    static let hover: Animation = .easeOut(duration: 0.09)
+    static let press: Animation = .easeOut(duration: 0.08)
+    static let quick: Animation = .easeOut(duration: 0.15)
+    static let calm: Animation = .smooth(duration: 0.22)
+    static let morph: Animation = .smooth(duration: 0.26)
+    static let snappySpring: Animation = .snappy(duration: 0.22, extraBounce: 0)
     /// Reduced-motion non-vestibular opacity fade.
     static let reducedFade: Animation = .easeOut(duration: 0.14)
 
@@ -490,60 +481,31 @@ enum AirlockFormat {
 /// Optical macOS typography scale matching AffectUI's negative headline tracking
 /// and tabular numerals across every metric, badge, and timestamp.
 enum AirlockType: Sendable {
-    /// 24pt semibold, -0.5pt tracking.
-    case pageTitle
-    /// 20pt semibold, -0.2pt tracking, tabular numerals.
-    case heroMetric
-    /// 15pt semibold, -0.15pt tracking.
-    case panelTitle
-    /// 14pt medium, -0.15pt tracking.
-    case cardTitle
-    /// 13pt regular, -0.08pt tracking.
-    case body
-    /// 13pt medium, -0.08pt tracking.
-    case bodyMedium
-    /// 12pt regular, muted ink.
-    case detail
-    /// 11pt medium, tabular numerals.
-    case badge
-    /// 11pt medium, tabular numerals.
-    case keycap
-    /// 12pt SF Mono regular.
-    case mono
-    /// 11pt SF Mono regular.
-    case monoSmall
+    case pageTitle, heroMetric, panelTitle, cardTitle
+    case body, bodyMedium, detail, badge, keycap
+    case mono, monoSmall
 
     var font: Font {
         switch self {
-        case .pageTitle:
-            return .system(size: 24, weight: .semibold, design: .default)
-        case .heroMetric:
-            return .system(size: 20, weight: .semibold, design: .default)
-        case .panelTitle:
-            return .system(size: 15, weight: .semibold, design: .default)
-        case .cardTitle:
-            return .system(size: 14, weight: .medium, design: .default)
-        case .body:
-            return .system(size: 13, weight: .regular, design: .default)
-        case .bodyMedium:
-            return .system(size: 13, weight: .medium, design: .default)
-        case .detail:
-            return .system(size: 12, weight: .regular, design: .default)
-        case .badge, .keycap:
-            return .system(size: 11, weight: .medium, design: .default)
-        case .mono:
-            return .system(size: 12, weight: .regular, design: .monospaced)
-        case .monoSmall:
-            return .system(size: 11, weight: .regular, design: .monospaced)
+        case .pageTitle: return .system(size: 19, weight: .semibold)
+        case .heroMetric: return .system(size: 17, weight: .semibold)
+        case .panelTitle: return .system(size: 13, weight: .semibold)
+        case .cardTitle: return .system(size: 12.5, weight: .semibold)
+        case .body: return .system(size: 12)
+        case .bodyMedium: return .system(size: 12, weight: .medium)
+        case .detail: return .system(size: 11)
+        case .badge, .keycap: return .system(size: 10.5, weight: .medium)
+        case .mono: return .system(size: 11.5, design: .monospaced)
+        case .monoSmall: return .system(size: 11, design: .monospaced)
         }
     }
 
     var tracking: CGFloat {
         switch self {
-        case .pageTitle: return -0.5
+        case .pageTitle: return -0.35
         case .heroMetric: return -0.2
         case .panelTitle, .cardTitle: return -0.15
-        case .body, .bodyMedium: return -0.08
+        case .body, .bodyMedium: return 0
         case .detail, .badge, .keycap, .mono, .monoSmall: return 0
         }
     }
@@ -727,10 +689,10 @@ struct SoftBadge: View {
         case sm
         case md
 
-        var height: CGFloat { self == .sm ? 20 : 22 }
-        var fontSize: CGFloat { self == .sm ? 11 : 12 }
+        var height: CGFloat { self == .sm ? 18 : 20 }
+        var fontSize: CGFloat { self == .sm ? 10.5 : 11 }
         var leadingWithDot: CGFloat { self == .sm ? 6 : 7 }
-        var standardHorizontal: CGFloat { self == .sm ? 8 : 9 }
+        var standardHorizontal: CGFloat { self == .sm ? 7 : 8 }
     }
 
     let text: String
@@ -894,39 +856,17 @@ struct Keycap: View {
 
 // MARK: - Core Primitive 4: Monochrome Beveled Primary & Quiet Secondary Buttons
 
-/// Tactile press-scale button style for custom clickable rows, pills, and icon buttons.
+/// Use a pressed tint without shifting the label or shrinking its hit area.
 struct TactilePressButtonStyle: ButtonStyle {
-    let scale: CGFloat
-
-    init(scale: CGFloat = 0.97) {
-        self.scale = scale
-    }
-
     func makeBody(configuration: Configuration) -> some View {
-        TactilePressButtonBody(configuration: configuration, scale: scale)
-    }
-}
-
-private struct TactilePressButtonBody: View {
-    let configuration: ButtonStyle.Configuration
-    let scale: CGFloat
-
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
         configuration.label
-            .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1.0)
-            .opacity(configuration.isPressed && reduceMotion ? 0.78 : 1.0)
-            .animation(
-                AirlockMotion.resolve(AirlockMotion.press, reduceMotion: reduceMotion),
-                value: configuration.isPressed
-            )
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .animation(AirlockMotion.press, value: configuration.isPressed)
     }
 }
 
-/// AffectUI monochrome inverted primary button with subtle bevel highlight and 0.97 press response.
 struct BeveledPrimaryButtonStyle: ButtonStyle {
-    var controlHeight: CGFloat = 28
+    var controlHeight: CGFloat = 25
     var cornerRadius: CGFloat = 7
     var fullWidth: Bool = false
     var leadingPadding: CGFloat? = nil
@@ -960,7 +900,7 @@ private struct BeveledPrimaryButtonBody: View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
 
         configuration.label
-            .font(.system(size: 13, weight: .medium))
+            .font(.system(size: 12, weight: .medium))
             .tracking(-0.08)
             .foregroundStyle(AirlockTheme.onPrimary)
             .padding(.leading, leadingPadding ?? 12)
@@ -1000,7 +940,6 @@ private struct BeveledPrimaryButtonBody: View {
             )
             .shadow(color: AirlockTheme.cardShadow, radius: 2, x: 0, y: 1)
             .opacity(isEnabled ? 1.0 : 0.45)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1.0)
             .animation(
                 AirlockMotion.resolve(AirlockMotion.press, reduceMotion: reduceMotion),
                 value: configuration.isPressed
@@ -1015,7 +954,7 @@ private struct BeveledPrimaryButtonBody: View {
 struct QuietSecondaryButtonStyle: ButtonStyle {
     var destructive: Bool = false
     var ghost: Bool = false
-    var controlHeight: CGFloat = 28
+    var controlHeight: CGFloat = 25
     var cornerRadius: CGFloat = 7
     var fullWidth: Bool = false
     var leadingPadding: CGFloat? = nil
@@ -1078,7 +1017,7 @@ private struct QuietSecondaryButtonBody: View {
         let defaultHorizontal: CGFloat = ghost ? 9 : 11
 
         configuration.label
-            .font(.system(size: 13, weight: .medium))
+            .font(.system(size: 12, weight: .medium))
             .tracking(-0.08)
             .foregroundStyle(destructive ? SoftTone.danger.ink : AirlockTheme.ink)
             .padding(.leading, iconOnly ? 0 : (leadingPadding ?? defaultHorizontal))
@@ -1093,7 +1032,6 @@ private struct QuietSecondaryButtonBody: View {
             .overlay(shape.strokeBorder(strokeColor, lineWidth: 0.5))
             .shadow(color: ghost || destructive ? .clear : AirlockTheme.cardShadow, radius: 1.5, x: 0, y: 0.75)
             .opacity(isEnabled ? 1.0 : 0.45)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1.0)
             .animation(
                 AirlockMotion.resolve(AirlockMotion.press, reduceMotion: reduceMotion),
                 value: configuration.isPressed
@@ -1442,7 +1380,7 @@ struct SixtyTickSplitCard: View {
                                 .strokeBorder(AirlockTheme.border, lineWidth: 0.5)
                         )
                     Image(systemName: iconName)
-                        .font(.system(size: 12.5, weight: .medium))
+                        .font(.system(size: 11.5, weight: .medium))
                         .foregroundStyle(AirlockTheme.muted)
                 }
                 .frame(width: 28, height: 28)
@@ -1565,7 +1503,7 @@ struct SixtyTickSplitCard: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: 5) {
                     Text(slice.formattedValue)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 12, weight: .medium))
                         .monospacedDigit()
                         .foregroundStyle(AirlockTheme.ink)
                         .lineLimit(1)
@@ -1839,14 +1777,14 @@ struct AutonomyDialCard: View {
                                     .frame(width: 6, height: 6)
                                 ZStack {
                                     Text(candidate.displayName)
-                                        .font(.system(size: 12.5, weight: .semibold))
+                                        .font(.system(size: 11.5, weight: .semibold))
                                         .tracking(-0.08)
                                         .lineLimit(1)
                                         .hidden()
                                         .accessibilityHidden(true)
 
                                     Text(candidate.displayName)
-                                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .medium))
+                                        .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                                         .tracking(-0.08)
                                         .foregroundStyle(
                                             isSelected
@@ -1879,7 +1817,7 @@ struct AutonomyDialCard: View {
                             }
                             .contentShape(Rectangle())
                         }
-                        .buttonStyle(TactilePressButtonStyle(scale: 0.98))
+                        .buttonStyle(TactilePressButtonStyle())
                         .animation(hoverAnim, value: hoveredMode)
                         .onHover { hovering in
                             if hovering {
@@ -1937,7 +1875,7 @@ struct AutonomyDialCard: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(title)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(AirlockTheme.muted)
 
                 RollingCountPill(count: count, tone: countTone)
@@ -1948,7 +1886,7 @@ struct AutonomyDialCard: View {
 
             if items.isEmpty {
                 Text(emptyText)
-                    .font(.system(size: 12))
+                    .font(.system(size: 11.5))
                     .foregroundStyle(AirlockTheme.placeholder)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 12)
@@ -2025,13 +1963,13 @@ private struct AutonomyActionRow: View {
 
         HStack(spacing: 10) {
             Image(systemName: item.icon)
-                .font(.system(size: 12.5, weight: .medium))
+                .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(AirlockTheme.muted)
                 .frame(width: 18)
 
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(.system(size: 12, weight: .medium))
                     .tracking(-0.08)
                     .foregroundStyle(AirlockTheme.ink)
                     .lineLimit(1)
@@ -2075,7 +2013,7 @@ private struct AutonomyActionRow: View {
                         )
                         .contentShape(pinShape)
                 }
-                .buttonStyle(TactilePressButtonStyle(scale: 0.92))
+                .buttonStyle(TactilePressButtonStyle())
                 .disabled(!pinInteractive)
                 .opacity(isPinned || hovered ? 1.0 : 0.0)
                 .animation(hoverAnim, value: hovered)
@@ -2135,12 +2073,11 @@ struct SparkPoint: Identifiable, Hashable, Sendable {
     }
 }
 
-/// AffectUI's `96pt` Gaussian-peak smooth activity sparkline:
-/// 1.5pt muted neutral stroke, 6% area wash, 6pt event dots with 2pt cutout rings,
-/// pointer hover scrub crosshair, and inverted monochrome tooltip.
+/// Activity trend with event markers and a pointer-driven interval readout.
 struct ActivitySparklineView: View {
     let points: [SparkPoint]
     let height: CGFloat
+    let showsTooltip: Bool
     let onHoverPoint: ((SparkPoint?) -> Void)?
 
     @State private var hoveredIndex: Int?
@@ -2148,10 +2085,12 @@ struct ActivitySparklineView: View {
     init(
         points: [SparkPoint],
         height: CGFloat = 96,
+        showsTooltip: Bool = true,
         onHoverPoint: ((SparkPoint?) -> Void)? = nil
     ) {
         self.points = points
         self.height = height
+        self.showsTooltip = showsTooltip
         self.onHoverPoint = onHoverPoint
     }
 
@@ -2215,11 +2154,14 @@ struct ActivitySparklineView: View {
 
             ZStack(alignment: .topLeading) {
                 Canvas { context, _ in
-                    // Baseline rule
-                    var baseLine = Path()
-                    baseLine.move(to: CGPoint(x: padX, y: baselineY))
-                    baseLine.addLine(to: CGPoint(x: padX + plotW, y: baselineY))
-                    context.stroke(baseLine, with: .color(AirlockTheme.borderSubtle), lineWidth: 0.5)
+                    for line in 0...3 {
+                        let y = padTop + CGFloat(line) * plotH / 3
+                        var rule = Path()
+                        rule.move(to: CGPoint(x: padX, y: y))
+                        rule.addLine(to: CGPoint(x: padX + plotW, y: y))
+                        context.stroke(rule, with: .color(AirlockTheme.border),
+                                       style: StrokeStyle(lineWidth: 0.75, dash: [3, 4]))
+                    }
 
                     guard !computed.samples.isEmpty else { return }
 
@@ -2248,8 +2190,8 @@ struct ActivitySparklineView: View {
                         fillPath,
                         with: .linearGradient(
                             Gradient(colors: [
-                                AirlockTheme.ink.opacity(0.065),
-                                AirlockTheme.ink.opacity(0.005)
+                                AirlockTheme.chartBlue.opacity(0.24),
+                                AirlockTheme.chartBlue.opacity(0.005)
                             ]),
                             startPoint: CGPoint(x: 0, y: padTop),
                             endPoint: CGPoint(x: 0, y: baselineY)
@@ -2258,8 +2200,8 @@ struct ActivitySparklineView: View {
 
                     context.stroke(
                         strokePath,
-                        with: .color(AirlockTheme.muted.opacity(0.68)),
-                        style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round)
+                        with: .color(AirlockTheme.chartBlue),
+                        style: StrokeStyle(lineWidth: 2.3, lineCap: .round, lineJoin: .round)
                     )
 
                     // Pointer scrub crosshair
@@ -2311,13 +2253,13 @@ struct ActivitySparklineView: View {
 
                 if points.isEmpty {
                     Text("No activity recorded in this window")
-                        .font(.system(size: 12))
-                        .foregroundStyle(AirlockTheme.placeholder)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(AirlockTheme.muted)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 }
 
                 // Inverted monochrome tooltip on scrub (clamped beside crosshair with left/right flip)
-                if let idx = hoveredIndex, idx < points.count, idx < xCoords.count {
+                if showsTooltip, let idx = hoveredIndex, idx < points.count, idx < xCoords.count {
                     let point = points[idx]
                     let anchorX = padX + CGFloat(xCoords[idx]) * plotW
                     let edgeMargin: CGFloat = 10
@@ -2383,6 +2325,10 @@ struct ActivitySparklineView: View {
             }
         }
         .frame(height: height)
+        .onChange(of: points) { _, _ in
+            hoveredIndex = nil
+            onHoverPoint?(nil)
+        }
     }
 }
 
@@ -2410,13 +2356,13 @@ struct AffectCheckbox<Label: View>: View {
         } label: {
             if applyDefaultStringTruncation {
                 label
-                    .font(.system(size: 12.5, weight: .regular))
+                    .font(.system(size: 11.5, weight: .regular))
                     .foregroundStyle(AirlockTheme.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
             } else {
                 label
-                    .font(.system(size: 12.5, weight: .regular))
+                    .font(.system(size: 11.5, weight: .regular))
                     .foregroundStyle(AirlockTheme.ink)
             }
         }
@@ -2602,8 +2548,8 @@ private struct CrossPathShape: Shape {
 
 /// Tactile hover highlight for macOS grouped rows (instant feel, zero layout shift).
 struct TactileRowModifier: ViewModifier {
-    var horizontalPadding: CGFloat = 14
-    var verticalPadding: CGFloat = 11
+    var horizontalPadding: CGFloat = 12
+    var verticalPadding: CGFloat = 8
     var interactive: Bool = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovered = false
@@ -2625,8 +2571,8 @@ struct TactileRowModifier: ViewModifier {
 
 extension View {
     func tactileRow(
-        horizontal: CGFloat = 14,
-        vertical: CGFloat = 11,
+        horizontal: CGFloat = 12,
+        vertical: CGFloat = 8,
         interactive: Bool = true
     ) -> some View {
         modifier(TactileRowModifier(
@@ -2654,7 +2600,7 @@ struct NativeVibrancyView: NSViewRepresentable {
         let v = NSVisualEffectView()
         v.material = material
         v.blendingMode = blendingMode
-        v.state = .active
+        v.state = .followsWindowActiveState
         return v
     }
 
@@ -2781,7 +2727,7 @@ struct SettingsGroup<Content: View>: View {
         VStack(alignment: .leading, spacing: 8) {
             if let title {
                 Text(title)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11.5, weight: .medium))
                     .foregroundStyle(AirlockTheme.muted)
                     .padding(.leading, 4)
             }
@@ -2878,7 +2824,7 @@ struct TraySegmentedControl<Value: Hashable>: View {
     init(
         options: [TraySegmentedOption<Value>],
         selection: Value,
-        controlHeight: CGFloat = 24,
+        controlHeight: CGFloat = 21,
         horizontalPadding: CGFloat = 10,
         equalWidth: Bool = false,
         onSelect: @escaping (Value) -> Void
@@ -2907,7 +2853,7 @@ struct TraySegmentedControl<Value: Hashable>: View {
                 } label: {
                     ZStack {
                         Text(option.label)
-                            .font(.system(size: 12, weight: .semibold))
+                            .font(.system(size: 11.5, weight: .semibold))
                             .tracking(-0.08)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
@@ -2915,7 +2861,7 @@ struct TraySegmentedControl<Value: Hashable>: View {
                             .accessibilityHidden(true)
 
                         Text(option.label)
-                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                            .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
                             .tracking(-0.08)
                             .foregroundStyle(
                                 isSelected
@@ -2949,7 +2895,7 @@ struct TraySegmentedControl<Value: Hashable>: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(TactilePressButtonStyle(scale: 0.98))
+                .buttonStyle(TactilePressButtonStyle())
                 .animation(hoverAnim, value: hoveredValue)
                 .onHover { hovering in
                     if hovering {
@@ -2993,7 +2939,7 @@ struct ModeSegmentedControl: View {
     var body: some View {
         let anim = AirlockMotion.resolve(AirlockMotion.calm, reduceMotion: reduceMotion)
         let hoverAnim: Animation? = reduceMotion ? nil : AirlockMotion.hover
-        let fontSize: CGFloat = compact ? 11.5 : 12.5
+        let fontSize: CGFloat = compact ? 11 : 11.5
 
         HStack(spacing: 3) {
             ForEach(Self.orderedModes) { mode in
@@ -3055,7 +3001,7 @@ struct ModeSegmentedControl: View {
                     }
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(TactilePressButtonStyle(scale: 0.98))
+                .buttonStyle(TactilePressButtonStyle())
                 .animation(hoverAnim, value: hoveredMode)
                 .onHover { hovering in
                     if hovering {
@@ -3106,18 +3052,17 @@ private struct TintedPrimaryButtonBody: View {
 
     var body: some View {
         configuration.label
-            .font(.system(size: 13, weight: .medium))
+            .font(.system(size: 12, weight: .medium))
             .tracking(-0.08)
             .foregroundStyle(AirlockTheme.onPrimary)
             .padding(.horizontal, 12)
-            .frame(minHeight: 28)
+            .frame(minHeight: 25)
             .frame(maxWidth: fullWidth ? .infinity : nil)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(tint.opacity(configuration.isPressed ? 0.82 : 0.96))
             )
             .opacity(isEnabled ? 1.0 : 0.45)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1.0)
             .animation(
                 AirlockMotion.resolve(AirlockMotion.press, reduceMotion: reduceMotion),
                 value: configuration.isPressed
@@ -3156,13 +3101,13 @@ struct CommandCodeBlock: View {
         let copyShape = RoundedRectangle(cornerRadius: 5, style: .continuous)
         HStack(alignment: .top, spacing: 8) {
             Text("$")
-                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                 .foregroundStyle(AirlockTheme.placeholder)
                 .padding(.top, 1)
 
             ScrollView([.vertical, .horizontal], showsIndicators: false) {
                 Text(command)
-                    .font(.system(size: 12, weight: .regular, design: .monospaced))
+                    .font(.system(size: 11.5, weight: .regular, design: .monospaced))
                     .foregroundStyle(AirlockTheme.ink)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -3190,7 +3135,7 @@ struct CommandCodeBlock: View {
                     )
                     .contentShape(copyShape)
             }
-            .buttonStyle(TactilePressButtonStyle(scale: 0.90))
+            .buttonStyle(TactilePressButtonStyle())
             .animation(reduceMotion ? nil : AirlockMotion.hover, value: copyHovered)
             .onHover { copyHovered = $0 }
             .help("Copy command")

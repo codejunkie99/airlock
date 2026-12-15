@@ -178,6 +178,13 @@ struct AgentDetail: Codable, Identifiable, Hashable, Sendable {
 }
 
 struct AuditEvent: Codable, Identifiable, Hashable, Sendable {
+    var isBlocked: Bool {
+        switch action.lowercased() {
+        case "blocked", "denied", "read_only_blocked": return true
+        default: return false
+        }
+    }
+
     let id: String
     let ts: UInt64
     let action: String
@@ -340,6 +347,21 @@ struct ProjectRow: Codable, Identifiable, Sendable {
         case sentB = "sent_b"
         case failPct = "fail_pct"
         case avgMs = "avg_ms"
+    }
+}
+
+// Folder identifiers stay intact for pins, audit filters, and workspace navigation.
+extension ProjectRow {
+    var displayTitle: String {
+        let words = project.split(omittingEmptySubsequences: false) { $0 == "-" || $0 == "_" }
+        guard words.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isLetter) }) else { return project }
+        return words.map { word in
+            word.allSatisfy(\.isLowercase) ? word.prefix(1).uppercased() + word.dropFirst() : String(word)
+        }.joined(separator: " ")
+    }
+
+    func matches(_ term: String) -> Bool {
+        term.isEmpty || project.localizedCaseInsensitiveContains(term) || displayTitle.localizedCaseInsensitiveContains(term)
     }
 }
 

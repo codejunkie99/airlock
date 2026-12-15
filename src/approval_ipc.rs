@@ -78,7 +78,7 @@ pub fn request_approval(req: &ApprovalRequest) -> Result<ApprovalResponse, Strin
 
         let sock_path = approval_socket_path();
         let mut stream = UnixStream::connect(&sock_path)
-            .map_err(|e| format!("Airlock HUD socket unavailable ({}): {e}", sock_path.display()))?;
+            .map_err(|e| format!("tokenmaxx HUD socket unavailable ({}): {e}", sock_path.display()))?;
         let timeout = Duration::from_millis(req.timeout_ms.clamp(1_000, 120_000));
         let _ = stream.set_read_timeout(Some(timeout));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
@@ -96,7 +96,7 @@ pub fn request_approval(req: &ApprovalRequest) -> Result<ApprovalResponse, Strin
             .read_line(&mut line)
             .map_err(|e| format!("approval request timed out or failed: {e}"))?;
         if n == 0 {
-            return Err("Airlock HUD closed connection without a decision".to_string());
+            return Err("tokenmaxx HUD closed connection without a decision".to_string());
         }
         serde_json::from_str::<ApprovalResponse>(line.trim())
             .map_err(|e| format!("invalid approval response JSON: {e}"))

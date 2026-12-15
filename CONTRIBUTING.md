@@ -1,6 +1,6 @@
-# Contributing to Airlock
+# Contributing to tokenmaxx
 
-Airlock targets Apple Silicon macOS 14+ (`aarch64-apple-darwin`) for the native SwiftUI menu bar app (`Airlock.app`), macOS Kernel Seatbelt sandbox, APFS `clonefile` rewind, Keychain Ghost Secrets, and Touch ID HUD, while keeping the Rust engine cross-platform clean.
+tokenmaxx targets Apple Silicon macOS 14+ (`aarch64-apple-darwin`) for the native SwiftUI menu bar app (`tokenmaxx.app`), macOS Kernel Seatbelt sandbox, APFS `clonefile` rewind, Keychain Ghost Secrets, and Touch ID HUD, while keeping the Rust engine cross-platform clean.
 
 ## Prerequisites
 
@@ -18,7 +18,7 @@ cargo build --release --locked
 ./target/release/airlock doctor
 ```
 
-To package the full signed local bundle (`dist/Airlock.app` and `dist/Airlock-<version>-arm64.dmg`):
+To package the full signed local bundle (`dist/tokenmaxx.app` and `dist/tokenmaxx-<version>-arm64.dmg`):
 
 ```bash
 ./scripts/build-mac-app.sh

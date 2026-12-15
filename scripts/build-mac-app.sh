@@ -3,15 +3,15 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="1.0.0"
-APP_NAME="Airlock"
+APP_NAME="tokenmaxx"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
 INSTALLED_APP="/Applications/${APP_NAME}.app"
-SUPPORT_BIN="$HOME/Library/Application Support/${APP_NAME}/bin/airlock"
+SUPPORT_BIN="$HOME/Library/Application Support/Airlock/bin/airlock"
 DMG_STAGING="$DIST_DIR/dmg-staging"
 DMG_NAME="${APP_NAME}-${VERSION}-arm64.dmg"
 DMG_PATH="$DIST_DIR/$DMG_NAME"
-DOWNLOADS_DMG="$HOME/Downloads/$DMG_NAME"
+DOWNLOADS_DMG="${TOKENMAXX_OUTPUT_DIR:-$HOME/Downloads}/$DMG_NAME"
 
 FAST_UI=0
 RELAUNCH=0
@@ -24,8 +24,8 @@ for arg in "$@"; do
     -h|--help)
       echo "Usage: $0 [--fast|--ui-only] [--install] [--relaunch]"
       echo "  --fast, --ui-only  Skip Rust/icon/DMG steps when artifacts already exist"
-      echo "  --install          Copy built Airlock.app into /Applications (also automatic if already installed there)"
-      echo "  --relaunch         Quit any running Airlock.app and open the updated bundle"
+      echo "  --install          Copy built tokenmaxx.app into /Applications (also automatic if already installed there)"
+      echo "  --relaunch         Quit any running tokenmaxx.app and open the updated bundle"
       exit 0
       ;;
     *)
@@ -39,11 +39,11 @@ if [[ "$FAST_UI" -eq 1 && -x "$ROOT_DIR/target/release/airlock" ]]; then
   echo "==> [1/6] Reusing existing Rust engine binary (--fast)"
 else
   echo "==> [1/6] Building Rust engine (release arm64)..."
-  (cd "$ROOT_DIR" && cargo build --release)
+  (cd "$ROOT_DIR" && cargo build --release --locked)
 fi
 
 echo "==> [2/6] Building native SwiftUI macOS app (release)..."
-(cd "$ROOT_DIR/macos" && swift build -c release)
+(cd "$ROOT_DIR/macos" && swift build -c release -Xswiftc -warnings-as-errors)
 
 mkdir -p "$DIST_DIR"
 if [[ "$FAST_UI" -eq 1 && -f "$DIST_DIR/AppIcon.icns" ]]; then
@@ -59,8 +59,8 @@ mkdir -p \
   "$APP_BUNDLE/Contents/MacOS" \
   "$APP_BUNDLE/Contents/Resources/bin"
 
-cp "$ROOT_DIR/macos/.build/release/Airlock" "$APP_BUNDLE/Contents/MacOS/Airlock"
-chmod 755 "$APP_BUNDLE/Contents/MacOS/Airlock"
+cp "$ROOT_DIR/macos/.build/release/$APP_NAME" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+chmod 755 "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 
 cp "$ROOT_DIR/target/release/airlock" "$APP_BUNDLE/Contents/Resources/bin/airlock"
 chmod 755 "$APP_BUNDLE/Contents/Resources/bin/airlock"
@@ -76,9 +76,9 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Airlock</string>
+    <string>${APP_NAME}</string>
     <key>CFBundleExecutable</key>
-    <string>Airlock</string>
+    <string>${APP_NAME}</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
@@ -86,7 +86,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>Airlock</string>
+    <string>${APP_NAME}</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -100,7 +100,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2026 Airlock. See THIRD_PARTY_LICENSES.txt for open-source notices.</string>
+    <string>Copyright © 2026 ${APP_NAME}. See THIRD_PARTY_LICENSES.txt for open-source notices.</string>
 </dict>
 </plist>
 EOF
@@ -119,11 +119,11 @@ else
   cp -R "$APP_BUNDLE" "$DMG_STAGING/"
   ln -s /Applications "$DMG_STAGING/Applications"
   cat > "$DMG_STAGING/README.txt" <<EOF
-Airlock v${VERSION} for Apple Silicon macOS
+tokenmaxx v${VERSION} for Apple Silicon macOS
 ===========================================
 
-1. Drag Airlock.app into the Applications folder.
-2. Open Airlock from Applications. It lives in your macOS menu bar.
+1. Drag tokenmaxx.app into the Applications folder.
+2. Open tokenmaxx from Applications. It lives in your macOS menu bar.
 3. Use the AI Agents tab to connect Claude Code, Cursor, Antigravity, Codex,
    Claude Desktop, or Windsurf with one click (automatic backups saved).
 4. Optional: Click "Install CLI to ~/.local/bin/airlock" in Settings > CLI & Data
@@ -135,7 +135,7 @@ own Mac, sign with an Apple Developer ID certificate and notarize via notarytool
 EOF
 
   hdiutil create \
-    -volname "Airlock" \
+    -volname "$APP_NAME" \
     -srcfolder "$DMG_STAGING" \
     -ov \
     -format UDZO \

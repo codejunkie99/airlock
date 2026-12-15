@@ -76,7 +76,7 @@ struct SettingsTabView: View {
         TraySegmentedControl(
             options: sectionOptions,
             selection: section,
-            controlHeight: 28,
+            controlHeight: 25,
             horizontalPadding: isCompact ? 9 : 14
         ) { selected in
             section = selected
@@ -126,7 +126,7 @@ struct SettingsTabView: View {
             settingsRow(
                 icon: "circle.lefthalf.filled",
                 title: "Theme",
-                subtitle: "Follow macOS appearance or lock Airlock to light or dark mode."
+                subtitle: "Follow macOS appearance or lock tokenmaxx to light or dark mode."
             ) {
                 TraySegmentedControl(
                     options: appearanceOptions,
@@ -189,7 +189,7 @@ struct SettingsTabView: View {
         } content: {
             settingsRow(
                 icon: "power.circle",
-                title: "Launch Airlock at Login",
+                title: "Launch tokenmaxx at Login",
                 subtitle: launchAtLoginSubtitle
             ) {
                 HStack(spacing: 8) {
@@ -259,11 +259,11 @@ struct SettingsTabView: View {
     private var launchAtLoginSubtitle: String {
         switch appState.launchAtLoginStatus {
         case .enabled:
-            return "Starts Airlock automatically when you sign in to macOS."
+            return "Starts tokenmaxx automatically when you sign in to macOS."
         case .disabled:
-            return "Register Airlock as a macOS login item so agents stay protected after reboot."
+            return "Register tokenmaxx as a macOS login item so agents stay protected after reboot."
         case .requiresApproval:
-            return "Approve Airlock under System Settings > General > Login Items."
+            return "Approve tokenmaxx under System Settings > General > Login Items."
         case .unavailable(let reason):
             return reason
         }
@@ -334,7 +334,7 @@ struct SettingsTabView: View {
                         AffectDropdownPicker(
                             options: soundDropdownOptions,
                             selection: appState.preferences.approvalSound,
-                            controlHeight: 28,
+                            controlHeight: 25,
                             cornerRadius: 7,
                             menuMinWidth: 168,
                             alignment: .trailing
@@ -363,7 +363,7 @@ struct SettingsTabView: View {
                             Image(systemName: "play.fill")
                                 .font(.system(size: 10.5, weight: .semibold))
                         }
-                        .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 28, cornerRadius: 7, iconOnly: true))
+                        .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 25, cornerRadius: 7, iconOnly: true))
                         .accessibilityLabel("Play alert sound")
                         .help("Play selected alert sound")
                     }
@@ -542,7 +542,7 @@ struct SettingsTabView: View {
                 PricingModelPicker(
                     selectedPreset: appState.policy.pricingPreset,
                     liveTools: appState.livePricingTools,
-                    controlHeight: 28,
+                    controlHeight: 25,
                     compactTrigger: false
                 ) { preset in
                     appState.setPricingPreset(preset)
@@ -589,7 +589,7 @@ struct SettingsTabView: View {
                         Text(appState.isSyncingPricing ? "Checking..." : "Check Now")
                     }
                 }
-                .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 27, cornerRadius: 7))
+                .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 25, cornerRadius: 7))
                 .disabled(appState.isSyncingPricing)
                 .fixedSize()
             }
@@ -672,12 +672,12 @@ struct SettingsTabView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         HStack(spacing: 10) {
                             Image(systemName: "key.horizontal")
-                                .font(.system(size: 13, weight: .medium))
+                                .font(AirlockType.bodyMedium.font)
                                 .foregroundStyle(AirlockTheme.muted)
                                 .frame(width: 18)
 
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("Airlock Pro License")
+                                Text("tokenmaxx Pro License")
                                     .airlockType(.bodyMedium)
                                 Text(appState.policy.licenseKey != nil ? "Lifetime license active on this Mac." : "Enter your license key to activate Pro on this Mac.")
                                     .airlockType(.detail)
@@ -698,12 +698,12 @@ struct SettingsTabView: View {
                 } else {
                     HStack(spacing: 10) {
                         Image(systemName: "key.horizontal")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(AirlockType.bodyMedium.font)
                             .foregroundStyle(AirlockTheme.muted)
                             .frame(width: 18)
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Airlock Pro License")
+                            Text("tokenmaxx Pro License")
                                 .airlockType(.bodyMedium)
                             Text(appState.policy.licenseKey != nil ? "Lifetime license active on this Mac." : "Enter your license key to activate Pro on this Mac.")
                                 .airlockType(.detail)
@@ -836,7 +836,7 @@ struct SettingsTabView: View {
                     .background(AirlockTheme.recessedBg)
                 }
             }
-            .padding(20)
+            .padding(16)
             .frame(width: 640, height: 480)
             .background(AirlockTheme.windowBg)
         }
@@ -845,7 +845,7 @@ struct SettingsTabView: View {
     // MARK: - Helpers
 
     private var licenseTextField: some View {
-        TextField("AIRLOCK-PRO-XXXX", text: $licenseInput)
+        TextField("Enter license key", text: $licenseInput)
             .textFieldStyle(.plain)
             .font(.system(size: 11.5, design: .monospaced))
             .foregroundStyle(AirlockTheme.ink)
@@ -853,7 +853,7 @@ struct SettingsTabView: View {
                 appState.saveLicenseKey(licenseInput)
             }
             .padding(.horizontal, 9)
-            .frame(height: 28)
+            .frame(height: 25)
             .background(
                 RoundedRectangle(cornerRadius: 7, style: .continuous)
                     .fill(AirlockTheme.recessedBg)
@@ -877,7 +877,7 @@ struct SettingsTabView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
                         Image(systemName: icon)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(AirlockType.bodyMedium.font)
                             .foregroundStyle(AirlockTheme.muted)
                             .frame(width: 18)
 
@@ -896,7 +896,7 @@ struct SettingsTabView: View {
             } else {
                 HStack(spacing: 10) {
                     Image(systemName: icon)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(AirlockType.bodyMedium.font)
                         .foregroundStyle(AirlockTheme.muted)
                         .frame(width: 18)
 
@@ -929,7 +929,7 @@ struct SettingsTabView: View {
 
         return HStack(spacing: 10) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
+                .font(AirlockType.bodyMedium.font)
                 .foregroundStyle(AirlockTheme.muted)
                 .frame(width: 18)
 

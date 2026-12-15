@@ -1119,7 +1119,7 @@ pub fn aggregate(
             .then_with(|| b.bytes_saved.cmp(&a.bytes_saved))
             .then_with(|| a.project.cmp(&b.project))
     });
-    by_project.truncate(12);
+    // Consumers join live workspaces to these rows, including low-activity folders.
 
     let alerts = detect_alerts(
         events,
@@ -1506,6 +1506,29 @@ mod tests {
         assert_eq!(snap.totals.bytes_saved, 146_000 - 2_420);
         assert_eq!(snap.totals.web_trimmed_b, 146_000 - 2_420);
         assert_eq!(snap.totals.shell_trimmed_b, 0);
+    }
+
+    #[test]
+    fn workspace_history_keeps_rows_outside_the_top_twelve() {
+        let output = mk_run_out("ok", false, 0, 0, 0);
+        let fmt = FormattedOutput {
+            text: "ok".into(),
+            raw_bytes: 2,
+            sent_bytes: 2,
+            spilled: false,
+        };
+        let events: Vec<_> = (0..15)
+            .map(|i| {
+                let label = format!("project-{i:02}");
+                build_run_event("cli", "run", "ls", Some(&label), &output, &fmt)
+            })
+            .collect();
+        let snapshot = aggregate(
+            &events,
+            TimeWindow::H24, None, None, Vec::new(), now_unix_ms(),
+        );
+        assert_eq!(snapshot.by_project.len(), 15);
+        assert_eq!(snapshot.by_project[14].project, "project-14");
     }
 
     #[test]

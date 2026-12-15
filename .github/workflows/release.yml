@@ -92,7 +92,7 @@ jobs:
                   proc.kill()
           PY
 
-      - name: Package Airlock.app DMG, CLI binary, THIRD_PARTY_LICENSES & SHA256SUMS
+      - name: Package tokenmaxx.app DMG, CLI binary, THIRD_PARTY_LICENSES & SHA256SUMS
         shell: bash
         run: |
           set -euo pipefail
@@ -102,7 +102,7 @@ jobs:
           cp THIRD_PARTY_LICENSES.txt dist/THIRD_PARTY_LICENSES.txt
           (
             cd dist
-            shasum -a 256 Airlock-*-arm64.dmg airlock-macos-arm64 > SHA256SUMS.txt
+            shasum -a 256 tokenmaxx-*-arm64.dmg airlock-macos-arm64 > SHA256SUMS.txt
           )
           cat dist/SHA256SUMS.txt
 
@@ -111,7 +111,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            dist/Airlock-*-arm64.dmg
+            dist/tokenmaxx-*-arm64.dmg
             dist/airlock-macos-arm64
             dist/SHA256SUMS.txt
             dist/THIRD_PARTY_LICENSES.txt
@@ -125,7 +125,7 @@ jobs:
             # 1. Verify SHA-256 checksums
             shasum -a 256 -c SHA256SUMS.txt
 
-            # 2. Option A: Open Airlock-*.dmg, drag Airlock.app to Applications, and enable agents in one click
+            # 2. Option A: Open tokenmaxx-*.dmg, drag tokenmaxx.app to Applications, and enable agents in one click
             # 3. Option B: Configure via CLI binary
             chmod +x ./airlock-macos-arm64
             ./airlock-macos-arm64 install --dry-run

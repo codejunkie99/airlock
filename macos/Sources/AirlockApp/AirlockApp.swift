@@ -1,9 +1,16 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
-final class CommandCenterWindowController: NSObject, NSWindowDelegate {
+final class CommandCenterWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate {
     private var window: NSWindow?
+    private static let sidebarID = NSToolbarItem.Identifier("tokenmaxx.toggleSidebar")
+    private let sidebarItem = NSToolbarItem(itemIdentifier: sidebarID)
+    private let backItem = NSToolbarItem(itemIdentifier: .init("tokenmaxx.history.back"))
+    private let forwardItem = NSToolbarItem(itemIdentifier: .init("tokenmaxx.history.forward"))
+    private var historyObservation: AnyCancellable?
+    private var toolbarObservation: AnyCancellable?
     private var policyResetTask: Task<Void, Never>?
     private unowned let appState: AppState
 
@@ -17,6 +24,7 @@ final class CommandCenterWindowController: NSObject, NSWindowDelegate {
         policyResetTask = nil
         NSApp.setActivationPolicy(.regular)
         if let win = window {
+            if win.isMiniaturized { win.deminiaturize(nil) }
             win.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
             return
@@ -26,15 +34,29 @@ final class CommandCenterWindowController: NSObject, NSWindowDelegate {
         let hosting = NSHostingView(rootView: view)
 
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1040, height: 700),
+            contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        win.title = "Airlock"
+        win.title = "tokenmaxx"
         win.titlebarAppearsTransparent = true
+        win.titlebarSeparatorStyle = .none
         win.titleVisibility = .hidden
-        win.isMovableByWindowBackground = true
+        win.toolbarStyle = .unifiedCompact
+        let toolbar = NSToolbar(identifier: "tokenmaxx.window")
+        toolbar.displayMode = .iconOnly
+        sidebarItem.isNavigational = true
+        configureToolbarItem(sidebarItem, title: "Toggle Sidebar", symbol: "sidebar.left",
+                             action: #selector(toggleSidebar), weight: .regular)
+        configureToolbarItem(backItem, title: "Back", symbol: "chevron.left", action: #selector(goBack))
+        configureToolbarItem(forwardItem, title: "Forward", symbol: "chevron.right", action: #selector(goForward))
+        historyObservation = appState.$history.sink { [weak self] history in
+            self?.backItem.isEnabled = history.canGoBack
+            self?.forwardItem.isEnabled = history.canGoForward
+        }
+        toolbar.delegate = self
+        win.toolbar = toolbar
         win.appearance = nil
         win.backgroundColor = NSColor(AirlockTheme.windowBg)
         win.contentView = hosting
@@ -44,8 +66,57 @@ final class CommandCenterWindowController: NSObject, NSWindowDelegate {
         win.isReleasedWhenClosed = false
 
         self.window = win
+        toolbarObservation = appState.$sidebar.combineLatest(appState.$showOnboarding)
+            .sink { [weak self] sidebar, onboarding in
+                guard let self else { return }
+                let action = sidebar.isVisible ? "Collapse Sidebar" : "Expand Sidebar"
+                self.sidebarItem.label = action
+                self.sidebarItem.toolTip = action + " (⌃⌘S)"
+                self.sidebarItem.view?.setAccessibilityLabel(action)
+                self.window?.toolbar?.isVisible = !onboarding
+            }
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        [Self.sidebarID, .flexibleSpace, backItem.itemIdentifier, forwardItem.itemIdentifier]
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        toolbarDefaultItemIdentifiers(toolbar)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if identifier == backItem.itemIdentifier { return backItem }
+        if identifier == forwardItem.itemIdentifier { return forwardItem }
+        return identifier == Self.sidebarID ? sidebarItem : nil
+    }
+
+    private func configureToolbarItem(_ item: NSToolbarItem, title: String, symbol: String, action: Selector,
+                                      weight: NSFont.Weight = .medium) {
+        let button = NSButton(title: "", target: self, action: action)
+        button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
+        button.imagePosition = .imageOnly
+        button.symbolConfiguration = .init(pointSize: 12, weight: weight)
+        button.bezelStyle = .toolbar
+        button.showsBorderOnlyWhileMouseInside = true
+        button.widthAnchor.constraint(equalToConstant: 28).isActive = true
+        button.setAccessibilityLabel(title)
+        item.view = button
+        item.label = title
+        item.toolTip = title
+        item.autovalidates = false
+        item.target = self
+        item.action = action
+    }
+
+    @objc private func goBack() { appState.history.back() }
+    @objc private func goForward() { appState.history.forward() }
+
+    @objc private func toggleSidebar() {
+        appState.sidebar.toggle()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -110,6 +181,36 @@ enum PreviewRenderer {
                 restoreState: restoreDemoState,
                 to: dir.appendingPathComponent("\(variant.prefix)_overview.png")
             )
+
+            demoState.sidebar.collapsed = true
+            render(
+                CommandCenterView(appState: demoState),
+                size: windowSize,
+                variant: variant,
+                restoreState: restoreDemoState,
+                to: dir.appendingPathComponent("\(variant.prefix)_collapsed.png")
+            )
+            demoState.sidebar.collapsed = false
+
+            let offline = AppState(startServices: false)
+            offline.statusUnavailable = true
+            render(
+                CommandCenterView(appState: offline),
+                size: windowSize,
+                variant: variant,
+                restoreState: {},
+                to: dir.appendingPathComponent("\(variant.prefix)_offline.png")
+            )
+
+            if let project = demoState.projects.first {
+                renderFitted(
+                    WorkspaceBrowser(appState: demoState, route: .project(project), openFence: {}),
+                    minSize: CGSize(width: 456, height: 0),
+                    variant: variant,
+                    restoreState: restoreDemoState,
+                    to: dir.appendingPathComponent("\(variant.prefix)_workspace.png")
+                )
+            }
 
             demoState.requestedTab = .agents
             render(
@@ -211,16 +312,16 @@ enum PreviewRenderer {
             )
 
             if variant.prefix == "dark" {
-                let railSize = CGSize(width: 760, height: 680)
+                let narrowSize = CGSize(width: 760, height: 680)
                 let compactSize = CGSize(width: 600, height: 680)
 
                 demoState.requestedTab = .overview
                 render(
                     CommandCenterView(appState: demoState),
-                    size: railSize,
+                    size: narrowSize,
                     variant: variant,
                     restoreState: restoreDemoState,
-                    to: dir.appendingPathComponent("dark_rail_overview.png")
+                    to: dir.appendingPathComponent("dark_narrow_overview.png")
                 )
 
                 demoState.requestedTab = .overview
@@ -1194,7 +1295,7 @@ enum PreviewRenderer {
             categories: ["ANTHROPIC_KEY", "AWS_KEY", "GITHUB_TOKEN", "DATABASE_URL"]
         )
         let doctorReport = DoctorReport(
-            binary: "/Applications/Airlock.app/Contents/MacOS/airlock-engine",
+            binary: "/Applications/tokenmaxx.app/Contents/Resources/bin/airlock",
             os: "macOS 15 (arm64)",
             cpus: 12,
             storageRoot: "\(home)/Library/Application Support/Airlock",
@@ -1221,6 +1322,7 @@ enum PreviewRenderer {
         )
 
         st.status = statusPayload
+        st.connectedWorkspaces = ConnectedWorkspaces(names: Set(statusPayload.snapshot.byProject.map(\.project)))
         st.cliInstalledOnPath = true
         st.redactInput = redactInput
         st.redactReport = redactReport
@@ -1726,7 +1828,7 @@ enum PreviewRenderer {
                     )
                 ],
                 pricingPreset: "gemini-pro",
-                licenseKey: "AIRLOCK-PRO-ENT-2026",
+                licenseKey: "DEMO-PRO-ENT-2026",
                 kernelSandbox: true,
                 requireTouchIdCritical: true,
                 autoCheckpoint: true
@@ -1749,7 +1851,7 @@ enum PreviewRenderer {
             categories: ["DATABASE_URL"]
         )
         let doctorReport = DoctorReport(
-            binary: "/Applications/Airlock.app/Contents/MacOS/airlock-engine",
+            binary: "/Applications/tokenmaxx.app/Contents/Resources/bin/airlock",
             os: "macOS 15 (arm64)",
             cpus: 12,
             storageRoot: "\(home)/Library/Application Support/Airlock",
@@ -1776,6 +1878,7 @@ enum PreviewRenderer {
         )
 
         st.status = statusPayload
+        st.connectedWorkspaces = ConnectedWorkspaces(names: Set(statusPayload.snapshot.byProject.map(\.project)))
         st.cliInstalledOnPath = true
         st.redactInput = redactInput
         st.redactReport = redactReport
@@ -1827,7 +1930,7 @@ enum PreviewRenderer {
 
         let emptyRedactReport = RedactionReport(text: "", count: 0, categories: [])
         let emptyDoctorReport = DoctorReport(
-            binary: "/Applications/Airlock.app/Contents/MacOS/airlock-engine",
+            binary: "/Applications/tokenmaxx.app/Contents/Resources/bin/airlock",
             os: "macOS 15 (arm64)",
             cpus: 12,
             storageRoot: nil,
@@ -1850,6 +1953,7 @@ enum PreviewRenderer {
         )
 
         st.status = statusPayload
+        st.connectedWorkspaces = ConnectedWorkspaces(names: Set(statusPayload.snapshot.byProject.map(\.project)))
         st.cliInstalledOnPath = true
         st.checkpointDiffs = [:]
 
@@ -2095,6 +2199,6 @@ struct AirlockMacApp: App {
                     .monospacedDigit()
             }
         }
-        .accessibilityLabel("Airlock")
+        .accessibilityLabel("tokenmaxx")
     }
 }

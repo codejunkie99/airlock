@@ -57,7 +57,7 @@ final class EngineBridge: @unchecked Sendable {
         let bin = self.binaryURL
         return try await Task.detached(priority: .userInitiated) {
             guard FileManager.default.isExecutableFile(atPath: bin.path) else {
-                throw EngineError(message: "Airlock engine binary not found at \(bin.path)")
+                throw EngineError(message: "tokenmaxx engine binary not found at \(bin.path)")
             }
             let proc = Process()
             proc.executableURL = bin

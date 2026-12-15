@@ -1,4 +1,4 @@
-# Airlock
+# tokenmaxx
 
 > Apple Silicon macOS AI-agent firewall, native SwiftUI menu bar app, APFS `clonefile` rewind engine, macOS Kernel Seatbelt sandbox, Keychain Ghost Secrets vault, Touch ID approval HUD, universal stdio MCP proxy, monotonic `airlock.toml` policy engine, and fast 3-tool MCP command runner.
 
@@ -20,16 +20,16 @@
 - `airlock vault <list [--json] | set --name <name> --env <VAR> --value-stdin [--json] | delete <name> [--json]>`: Manage macOS Keychain Ghost Secrets (`com.airlock.mac.vault`)
 - `airlock policy <get | set [--mode active|strict|read_only|paused] [--secret-redaction bool] [--prompt-destructive bool] [--guard-force-push bool] [--guard-pipe-to-shell bool] [--guard-sensitive-paths bool] [--kernel-sandbox bool] [--touch-id-critical bool] [--auto-checkpoint bool] [--pricing <preset>] [--add-root <dir>] [--remove-root <dir>] [--remove-rule <id>] [--license-key <key>] | init-repo --cwd <dir>>`: Read/update global policy or create `airlock.toml`
 - `airlock agent <list [--json] | enable <id> [--with-rules] [--no-hooks] [--root <dir>] | disable <id>>`: Inspect or toggle individual AI coding agent integrations
-- `airlock status [--window 24h|7d|all] [--json]`: Combined status JSON snapshot for `Airlock.app` and scripts
+- `airlock status [--window 24h|7d|all] [--json]`: Combined status JSON snapshot for `tokenmaxx.app` and scripts
 - `airlock run <cmd> [--cwd <dir>] [--timeout-ms <ms>]`: Execute a single POSIX/bash command
 - `airlock batch [cmds...] [--cwd <dir>] [--max-concurrency <n>] [--timeout-ms <ms>] [--stdin]`: Run parallel commands
 - `airlock doctor [--json]`: 1-second local latency, cache, and filesystem profiler
 - `airlock install [--dry-run] [--root <dir>] [--with-rules] [--no-hooks]`: Install binary, patch detected agent configs (`.airlock.bak`), and optionally add usage rules + hooks
-- `airlock uninstall [--dry-run]`: Remove Airlock MCP entries, rules, and hooks
+- `airlock uninstall [--dry-run]`: Remove tokenmaxx MCP entries, rules, and hooks
 - `airlock stats [--window 24h|7d|all] [--json]`: Print measured efficiency summary from `metrics.jsonl`
 - `airlock ui [--port <n>] [--no-open] [--browser]`: Launch local `127.0.0.1` web dashboard
 - `airlock audit [--limit <n>] [--json]`: Read security and secret-redaction audit events
-- `airlock redact [text] [--stdin] [--json]`: Scrub secrets using Airlock's compiled redaction engine
+- `airlock redact [text] [--stdin] [--json]`: Scrub secrets using tokenmaxx's compiled redaction engine
 - `airlock test-approval <cmd> [--client <name>] [--cwd <dir>]`: Trigger a test Touch ID / approval HUD request over `approval.sock`
 - `airlock licenses`: Print bundled open-source license notices
 
@@ -55,4 +55,4 @@
 - `src/web.rs`, `src/digest.rs`, `src/output.rs`: HTTPS `fetch`, `websearch`, `smart_digest`, SSRF guard, output budgets
 - `src/install.rs`, `src/metrics.rs`, `src/ui.rs`, `src/ui.html`: Agent installer/hooks/MCP discovery, metrics ledger, loopback UI
 - `macos/Sources/AirlockApp/`: Native SwiftUI menu bar app, Command Center, and Touch ID HUD
-- `scripts/build-mac-app.sh`: Builds signed `Airlock.app` and `Airlock-<version>-arm64.dmg`
+- `scripts/build-mac-app.sh`: Builds signed `tokenmaxx.app` and `tokenmaxx-<version>-arm64.dmg`

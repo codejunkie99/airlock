@@ -979,7 +979,7 @@ p code {
 
 .footer-monument {
   display: grid;
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+  grid-template-columns: repeat(9, minmax(0, 1fr));
   gap: 4px;
   align-items: end;
   height: clamp(140px, 28svh, 280px);
@@ -1007,6 +1007,8 @@ p code {
 .monument-block--5 { height: 100%; }
 .monument-block--6 { height: 82%; }
 .monument-block--7 { height: 90%; }
+.monument-block--8 { height: 76%; }
+.monument-block--9 { height: 100%; }
 
 .footer-links {
   row-gap: 28px;
@@ -1300,7 +1302,7 @@ p code {
   }
 
   .monument-block {
-    font-size: 2.25rem;
+    font-size: min(2.25rem, 7.5vw);
     clip-path: polygon(8px 0, 100% 0, 100% 100%, 0 100%, 0 8px);
   }
 }
