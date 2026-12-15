@@ -329,7 +329,6 @@ struct ApprovalHUDView: View {
             if let item = appState.activeApproval ?? lastDisplayedItem {
                 let visible = skipEntranceAnimation || appeared
                 hudTrayShell(for: item)
-                    .scaleEffect(visible || reduceMotion ? 1.0 : 0.965, anchor: .topTrailing)
                     .offset(x: authShakeOffset, y: visible || reduceMotion ? 0 : -6)
                     .opacity(visible ? 1.0 : 0.0)
                     .onAppear {
@@ -380,21 +379,10 @@ struct ApprovalHUDView: View {
         VStack(alignment: .leading, spacing: 0) {
             if let outcome = resolvedOutcome {
                 resolvedRowCard(outcome: outcome, request: item.request)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .opacity.combined(with: .scale(scale: 0.985, anchor: .center))
-                    )
+                    .transition(.opacity)
             } else {
                 pendingContent(for: item)
-                    .transition(
-                        reduceMotion
-                            ? .opacity
-                            : .asymmetric(
-                                insertion: .opacity,
-                                removal: .opacity.combined(with: .scale(scale: 0.985, anchor: .top))
-                            )
-                    )
+                    .transition(.opacity)
             }
         }
         .padding(4)
@@ -540,7 +528,7 @@ struct ApprovalHUDView: View {
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .move(edge: .top)))
                 }
             }
-            .padding(16)
+            .padding(13)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 innerShape
@@ -603,7 +591,7 @@ struct ApprovalHUDView: View {
                         )
                         .animation(reduceMotion ? nil : AirlockMotion.hover, value: copyHovered)
                 }
-                .buttonStyle(TactilePressButtonStyle(scale: 0.90))
+                .buttonStyle(TactilePressButtonStyle())
                 .fixedSize()
                 .onHover { copyHovered = $0 }
                 .help("Copy command")
@@ -738,9 +726,9 @@ struct ApprovalHUDView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(AirlockTheme.muted)
             }
-            .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 30, cornerRadius: 8, iconOnly: true))
+            .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 27, cornerRadius: 8, iconOnly: true))
             .disabled(isResolving)
-            .help("Deny and switch Airlock to Read-Only mode")
+            .help("Deny and switch tokenmaxx to Read-Only mode")
             .accessibilityLabel("Lock Read-Only")
 
             Button {
@@ -754,7 +742,7 @@ struct ApprovalHUDView: View {
             }
             .buttonStyle(
                 QuietSecondaryButtonStyle(
-                    controlHeight: 30,
+                    controlHeight: 27,
                     cornerRadius: 8,
                     leadingPadding: 11,
                     trailingPadding: 6
@@ -778,7 +766,7 @@ struct ApprovalHUDView: View {
             }
             .buttonStyle(
                 BeveledPrimaryButtonStyle(
-                    controlHeight: 30,
+                    controlHeight: 27,
                     cornerRadius: 8,
                     leadingPadding: needsTouchId ? 9 : 11,
                     trailingPadding: 6
@@ -857,7 +845,7 @@ struct ApprovalHUDView: View {
             )
             .contentShape(innerShape)
         }
-        .buttonStyle(TactilePressButtonStyle(scale: 0.99))
+        .buttonStyle(TactilePressButtonStyle())
         .keyboardShortcut(.escape, modifiers: [])
         .help("Click or press Esc to continue immediately")
     }

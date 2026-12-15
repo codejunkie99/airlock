@@ -1,6 +1,6 @@
-# Airlock Benchmarks
+# tokenmaxx Benchmarks
 
-Performance methodology, local Apple Silicon profiling, and `smart_digest` web distillation metrics for Airlock.
+Performance methodology, local Apple Silicon profiling, and `smart_digest` web distillation metrics for tokenmaxx.
 
 - **Defaults:** `run` output cap `16,384 B`, `run_batch` cap `8,800 B`, proxied MCP text cap `16,384 B`.
 - **Measure on your Mac:** Run `airlock doctor` (or `airlock doctor --json`) for a 1-second local report covering built-in median latency, 12x parallel burst throughput, 64 MB RAM cache behavior, native shell spawn overhead, and active filesystem (`APFS`).
@@ -9,7 +9,7 @@ Performance methodology, local Apple Silicon profiling, and `smart_digest` web d
 
 ## 1. Local Profiler & Engine Characteristics (`airlock doctor`)
 
-Airlock executes 50+ common developer commands (`rg`, `fd`, `awk`, `jq`, `sed`, `diff`, `outline`, `slice`, `fetch`, `compact`, and core POSIX tools) directly inside the long-lived Rust MCP process instead of spawning a shell for every tool call.
+tokenmaxx executes 50+ common developer commands (`rg`, `fd`, `awk`, `jq`, `sed`, `diff`, `outline`, `slice`, `fetch`, `compact`, and core POSIX tools) directly inside the long-lived Rust MCP process instead of spawning a shell for every tool call.
 
 | Subsystem | Mechanism | Measured / Configured Target |
 | --- | --- | --- |
@@ -53,11 +53,11 @@ Consolidating sequential shell and web calls into one `run_batch` call cuts both
 | Agent | Mode | Wall Time | Tool Exec | Turns / Calls | Accuracy | Notes |
 | --- | --- | ---: | ---: | ---: | ---: | --- |
 | **Antigravity IDE** | Stock shell + web | 61.53 s | 38.0 s | 3 / 12 | 22/22 | Serial shell + web calls |
-| **Antigravity IDE** | **Airlock 3-tool MCP** | **20.90 s (`2.94x`)** | **1.0 s (`38.0x`)**\* | **2 / 1** | **22/22** | `4,120 B` inline (zero spill) |
+| **Antigravity IDE** | **tokenmaxx 3-tool MCP** | **20.90 s (`2.94x`)** | **1.0 s (`38.0x`)**\* | **2 / 1** | **22/22** | `4,120 B` inline (zero spill) |
 | **Claude Code CLI** | Stock Bash + WebFetch | 39.06 s | 25.21 s | 4 / 11 | 22/22 | `$0.4292` API spend |
-| **Claude Code CLI** | **Airlock 3-tool MCP** | **21.32 s (`1.83x`)** | **0.75 s (`33.8x`)** | **3 / 2** | **22/22** | **`$0.2217` (`-48.3%`)** API spend |
+| **Claude Code CLI** | **tokenmaxx 3-tool MCP** | **21.32 s (`1.83x`)** | **0.75 s (`33.8x`)** | **3 / 2** | **22/22** | **`$0.2217` (`-48.3%`)** API spend |
 | **Claude Desktop** | Stock shell | 31.64 s | 12.63 s | 5 / 6 | 22/22 | Multi-turn shell calls |
-| **Claude Desktop** | **Airlock 3-tool MCP** | **18.93 s (`1.67x`)** | **0.72 s (`17.5x`)** | **3 / 2** | **22/22** | `1` batch of `17` cmds |
+| **Claude Desktop** | **tokenmaxx 3-tool MCP** | **18.93 s (`1.67x`)** | **0.72 s (`17.5x`)** | **3 / 2** | **22/22** | `1` batch of `17` cmds |
 
 *\*Antigravity logs tool durations at 1-second resolution.*
 
@@ -68,5 +68,5 @@ Once tool execution drops below 1 second, over 95% of remaining wall time is LLM
 ## Caveats & Reproduction Notes
 
 1. **Warm vs. cold cache:** Long-lived `airlock mcp` keeps a 64 MB RAM workspace cache (invalidated by FSEvents on macOS) plus the 1-hour disk web cache. One-shot `airlock run` commands start with a cold RAM cache.
-2. **`xargs wc -l` batch `total` lines:** Like GNU and BSD `xargs`, Airlock chunks long argument lists (`16 KB` or `4,096` args). Always filter chunk summary lines with `grep -v ' total$'` before sorting.
-3. **macOS hardware profiling:** Reference end-to-end numbers above come from an `x86_64` workstation where stock shell spawning is slower than on macOS. Run `airlock doctor` in Terminal or **Vault & System > Diagnostics** in `Airlock.app` for live Apple Silicon numbers.
+2. **`xargs wc -l` batch `total` lines:** Like GNU and BSD `xargs`, tokenmaxx chunks long argument lists (`16 KB` or `4,096` args). Always filter chunk summary lines with `grep -v ' total$'` before sorting.
+3. **macOS hardware profiling:** Reference end-to-end numbers above come from an `x86_64` workstation where stock shell spawning is slower than on macOS. Run `airlock doctor` in Terminal or **Vault & System > Diagnostics** in `tokenmaxx.app` for live Apple Silicon numbers.

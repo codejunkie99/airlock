@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Airlock for macOS, Taste Skill v2 Interactivity & Choreographed Reveals
+   tokenmaxx for macOS, Taste Skill v2 Interactivity & Choreographed Reveals
    ========================================================================== */
 (function () {
   'use strict';
@@ -52,7 +52,7 @@
   }
 
   // -------------------------------------------------------------------------
-  // 3. Hero Working Airlock Approval HUD Fragment (data-ui)
+  // 3. Hero Working tokenmaxx Approval HUD Fragment (data-ui)
   // -------------------------------------------------------------------------
   var SCENARIOS = {
     forcepush: {
@@ -64,7 +64,7 @@
       rule: 'guard_force_push',
       signoff: 'Touch ID',
       allowLabel: 'Approve with Touch ID',
-      blockedMsg: 'Blocked by Airlock. Workspace untouched.',
+      blockedMsg: 'Blocked by tokenmaxx. Workspace untouched.',
       allowedMsg: 'Approved via Touch ID. APFS snapshot saved first.'
     },
     ssh: {
@@ -273,7 +273,7 @@
     if (paybackFormula) {
       var tier = calc.rate === 0.25 ? 'cached tokens' : 'tokens';
       paybackFormula.textContent =
-        'Airlock batches multi-step searches into one call, distills web pages under 8.8 KB, and caps MCP payloads at 16 KB. At ' +
+        'tokenmaxx batches multi-step searches into one call, distills web pages under 8.8 KB, and caps MCP payloads at 16 KB. At ' +
         rateStr + ' per million ' + tier + ', ' + volStr + ' saved tokens pays back your entire $100 license.';
     }
   }

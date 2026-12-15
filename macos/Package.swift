@@ -2,12 +2,12 @@
 import PackageDescription
 
 let package = Package(
-    name: "Airlock",
+    name: "tokenmaxx",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "Airlock", targets: ["AirlockApp"])
+        .executable(name: "tokenmaxx", targets: ["AirlockApp"])
     ],
     targets: [
         .executableTarget(
@@ -20,6 +20,7 @@ let package = Package(
                 .linkedFramework("LocalAuthentication"),
                 .linkedFramework("ServiceManagement")
             ]
-        )
+        ),
+        .testTarget(name: "AirlockAppTests", dependencies: ["AirlockApp"])
     ]
 )

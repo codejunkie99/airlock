@@ -129,12 +129,12 @@ struct OnboardingFlowView: View {
             let isCompact = width < 720
             let isNarrow = width < 580
             let isShort = height < 580
-            let horizontalPad: CGFloat = isNarrow ? 16 : (isCompact ? 22 : 34)
-            let verticalPad: CGFloat = isShort ? 16 : 24
+            let horizontalPad: CGFloat = isNarrow ? 14 : (isCompact ? 18 : 24)
+            let verticalPad: CGFloat = isShort ? 12 : 16
 
             ZStack {
                 AirlockTheme.windowBg.ignoresSafeArea()
-                AffectGridBackground()
+                OnboardingGrid()
 
                 VStack(spacing: 0) {
                     topBar(isCompact: isCompact, isNarrow: isNarrow)
@@ -144,7 +144,7 @@ struct OnboardingFlowView: View {
                         .frame(height: 0.5)
 
                     ScrollView {
-                        VStack(alignment: .leading, spacing: isCompact ? 14 : 18) {
+                        VStack(alignment: .leading, spacing: isCompact ? 11 : 14) {
                             stepContent(isCompact: isCompact, isNarrow: isNarrow)
                                 .id(step)
                                 .transition(stepTransition)
@@ -181,11 +181,10 @@ struct OnboardingFlowView: View {
         if reduceMotion || AirlockTheme.isStaticPreview {
             return .opacity
         }
-        let insertionOffset: CGFloat = transitionForward ? 16 : -16
-        let removalOffset: CGFloat = transitionForward ? -12 : 12
+        let insertionOffset: CGFloat = transitionForward ? 8 : -8
+        let removalOffset: CGFloat = transitionForward ? -6 : 6
         return .asymmetric(
             insertion: .opacity
-                .combined(with: .scale(scale: 0.975))
                 .combined(with: .offset(x: insertionOffset)),
             removal: .opacity
                 .combined(with: .offset(x: removalOffset))
@@ -196,13 +195,10 @@ struct OnboardingFlowView: View {
 
     private func topBar(isCompact: Bool, isNarrow: Bool) -> some View {
         HStack(spacing: isCompact ? 8 : 14) {
-            // Clearance for macOS traffic lights on the left edge
-            Spacer().frame(width: isNarrow ? 58 : 66)
-
             HStack(spacing: 7) {
-                ApertureEmblem(size: 22, accent: AirlockTheme.accent, pulsing: appState.isScanningUsage)
+                ApertureEmblem(size: 19, accent: AirlockTheme.accent, pulsing: appState.isScanningUsage)
                 if !isNarrow {
-                    Text("Airlock")
+                    Text("tokenmaxx")
                         .airlockType(.panelTitle)
                 }
                 if !isCompact {
@@ -221,11 +217,11 @@ struct OnboardingFlowView: View {
             Button("Skip") {
                 appState.dismissOnboarding()
             }
-            .buttonStyle(QuietSecondaryButtonStyle(ghost: true, controlHeight: 27, cornerRadius: 7))
+            .buttonStyle(QuietSecondaryButtonStyle(ghost: true, controlHeight: 24, cornerRadius: 7))
             .fixedSize()
         }
-        .padding(.horizontal, isCompact ? 14 : 18)
-        .frame(height: 50)
+        .padding(.horizontal, isCompact ? 11 : 14)
+        .frame(height: 41)
         .background(AirlockTheme.sidebarBg.opacity(0.88))
     }
 
@@ -260,7 +256,7 @@ struct OnboardingFlowView: View {
         TraySegmentedControl(
             options: windowOptions,
             selection: activeWindow,
-            controlHeight: 26,
+            controlHeight: 22,
             horizontalPadding: 9
         ) { next in
             appState.setOnboardingWindow(next.rawValue)
@@ -275,7 +271,7 @@ struct OnboardingFlowView: View {
                     ApertureEmblem(size: 24, accent: AirlockTheme.info, pulsing: true)
                     AffectShimmerText(
                         text: "Scanning local Claude Code, Antigravity, Codex, and OpenCode logs...",
-                        fontSize: 13.5,
+                        fontSize: 12,
                         weight: .medium
                     )
                 }
@@ -297,7 +293,7 @@ struct OnboardingFlowView: View {
                 }
             }
 
-            TrayCard(innerRadius: 12) {
+            TrayCard(innerRadius: 10) {
                 VStack(alignment: .leading, spacing: 12) {
                     AffectSkeletonBlock(height: 20, cornerRadius: 6)
                     ForEach(0..<3, id: \.self) { _ in
@@ -309,33 +305,26 @@ struct OnboardingFlowView: View {
                         }
                     }
                 }
-                .padding(16)
+                .padding(12)
             }
         }
     }
 
     private var skeletonHeroCard: some View {
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             VStack(alignment: .leading, spacing: 10) {
                 AffectSkeletonBlock(width: 125, height: 10)
                 AffectSkeletonBlock(width: 155, height: 30, cornerRadius: 8)
                 AffectSkeletonBlock(width: 185, height: 11)
             }
-            .padding(16)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
     private func loadedSpendAudit(_ scan: UsageScanReport, isCompact: Bool, isNarrow: Bool) -> some View {
         let isUpdatingWindow = appState.isScanningUsage && !AirlockTheme.isStaticPreview
-        let blurRadius: CGFloat = (isUpdatingWindow && !reduceMotion) ? 2.0 : 0.0
-        let contentOpacity: Double = isUpdatingWindow ? 0.74 : 1.0
-        let crossfadeAnim = AirlockMotion.resolve(
-            .timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.18),
-            reduceMotion: reduceMotion
-        )
-
-        return VStack(alignment: .leading, spacing: isCompact ? 13 : 16) {
+        return VStack(alignment: .leading, spacing: isCompact ? 10 : 12) {
             // Adaptive Header Row: Badges + Time Window Filter
             ViewThatFits(in: .horizontal) {
                 HStack(alignment: .center, spacing: 10) {
@@ -350,13 +339,12 @@ struct OnboardingFlowView: View {
                 }
             }
 
-            // Headline with AffectUI word-by-word TextReveal
             VStack(alignment: .leading, spacing: 5) {
-                AffectTextReveal(
-                    text: "Cut \(formatPct(scan.totalUsageSavedPct))% of your AI coding usage automatically.",
-                    fontSize: isCompact ? 21 : 24,
-                    weight: .semibold
+                Text(
+                    "Cut \(formatPct(scan.totalUsageSavedPct))% of your AI coding usage automatically."
                 )
+                .airlockType(.pageTitle)
+                .fixedSize(horizontal: false, vertical: true)
 
                 let toolNames = scan.sources.map(\.name).joined(separator: ", ")
                 let windowPhrase = activeWindow == .all
@@ -367,9 +355,8 @@ struct OnboardingFlowView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            // Animated data section: Emil Kowalski blur-crossfade masks rapid time-window updates
-            VStack(alignment: .leading, spacing: isCompact ? 12 : 14) {
-                // Dual Hero Odometer Cards (2-col wide -> 1-col stacked on narrow/tall aspect ratios)
+            VStack(alignment: .leading, spacing: isCompact ? 9 : 11) {
+                // Stack the metrics on narrower windows.
                 Group {
                     if isCompact {
                         VStack(spacing: 10) {
@@ -391,9 +378,8 @@ struct OnboardingFlowView: View {
                 // Tool-Wise Usage & Savings Breakdown Card (zero model names)
                 toolBreakdownCard(scan, isCompact: isCompact, isNarrow: isNarrow)
             }
-            .blur(radius: blurRadius)
-            .opacity(contentOpacity)
-            .animation(crossfadeAnim, value: isUpdatingWindow)
+            .opacity(isUpdatingWindow ? 0.85 : 1)
+            .animation(reduceMotion ? nil : AirlockMotion.quick, value: isUpdatingWindow)
         }
     }
 
@@ -417,7 +403,7 @@ struct OnboardingFlowView: View {
     }
 
     private func totalUsageHeroCard(_ scan: UsageScanReport, compact: Bool) -> some View {
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text("TOTAL CODING USAGE")
@@ -432,13 +418,11 @@ struct OnboardingFlowView: View {
                         .lineLimit(1)
                 }
 
-                AffectNumberTicker(
+                UsageMetric(
                     text: Formatters.compactTokens(scan.totalTokens),
-                    fontSize: compact ? 30 : 34,
+                    fontSize: compact ? 23 : 26,
                     weight: .semibold,
-                    color: AirlockTheme.ink,
-                    delay: 0.04,
-                    duration: 0.65
+                    color: AirlockTheme.ink
                 )
 
                 Text("\(formatPct(scan.contextSharePct))% prompt context · \(Formatters.compactTokens(scan.totalCachedReadTokens)) cached")
@@ -454,10 +438,10 @@ struct OnboardingFlowView: View {
     }
 
     private func usageSavedHeroCard(_ scan: UsageScanReport, compact: Bool) -> some View {
-        TrayCard(innerRadius: 12) {
+        TrayCard(innerRadius: 10) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text("USAGE SAVED BY AIRLOCK")
+                    Text("USAGE SAVED BY TOKENMAXX")
                         .font(.system(size: 10.5, weight: .semibold))
                         .tracking(0.55)
                         .foregroundStyle(SoftTone.success.ink)
@@ -471,17 +455,15 @@ struct OnboardingFlowView: View {
                 }
 
                 HStack(alignment: .center, spacing: 10) {
-                    AffectNumberTicker(
+                    UsageMetric(
                         text: "\(formatPct(scan.totalUsageSavedPct))%",
-                        fontSize: compact ? 30 : 34,
+                        fontSize: compact ? 23 : 26,
                         weight: .semibold,
-                        color: SoftTone.success.ink,
-                        delay: 0.12,
-                        duration: 0.65
+                        color: SoftTone.success.ink
                     )
 
                     Text("· \(Formatters.currencyWithCommas(scan.estAirlockSavedUsd))")
-                        .font(.system(size: compact ? 15 : 17, weight: .semibold))
+                        .font(.system(size: compact ? 13 : 14, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(AirlockTheme.ink)
                         .lineLimit(1)
@@ -520,18 +502,18 @@ struct OnboardingFlowView: View {
             }
         }()
 
-        let equationText = "Usage math: \(formatPct(scan.contextSharePct))% context × 30% tool output × \(Int(round(scan.measuredCompressionPct)))% Airlock trim = \(formatPct(scan.totalUsageSavedPct))% saved → +\(runwayGain)% quota"
+        let equationText = "Usage math: \(formatPct(scan.contextSharePct))% context × 30% tool output × \(Int(round(scan.measuredCompressionPct)))% tokenmaxx trim = \(formatPct(scan.totalUsageSavedPct))% saved → +\(runwayGain)% quota"
 
-        return TrayCard(innerRadius: 12) {
+        return TrayCard(innerRadius: 10) {
             VStack(alignment: .leading, spacing: 10) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 10) {
                         Image(systemName: "bolt.shield.fill")
-                            .font(.system(size: 13.5, weight: .semibold))
+                            .font(.system(size: 12.5, weight: .semibold))
                             .foregroundStyle(SoftTone.success.ink)
 
                         Text(headline)
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(.system(size: 11.5, weight: .medium))
                             .tracking(-0.08)
                             .foregroundStyle(AirlockTheme.ink)
                             .fixedSize(horizontal: false, vertical: true)
@@ -552,10 +534,10 @@ struct OnboardingFlowView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 8) {
                             Image(systemName: "bolt.shield.fill")
-                                .font(.system(size: 13.5, weight: .semibold))
+                                .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(SoftTone.success.ink)
                             Text(headline)
-                                .font(.system(size: 12.5, weight: .medium))
+                                .font(.system(size: 11.5, weight: .medium))
                                 .tracking(-0.08)
                                 .foregroundStyle(AirlockTheme.ink)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -612,7 +594,7 @@ struct OnboardingFlowView: View {
                     }
                 }
             }
-            .padding(isCompact ? 12 : 14)
+            .padding(isCompact ? 9 : 11)
         }
     }
 
@@ -623,7 +605,7 @@ struct OnboardingFlowView: View {
         case .tokens: max(1.0, Double(scan.totalTokens))
         }
 
-        return TrayCard(innerRadius: 12) {
+        return TrayCard(innerRadius: 10) {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     Text("Usage & Savings by Coding Tool")
@@ -632,7 +614,7 @@ struct OnboardingFlowView: View {
                     TraySegmentedControl(
                         options: metricOptions,
                         selection: usageMetric,
-                        controlHeight: 24,
+                        controlHeight: 21,
                         horizontalPadding: 9
                     ) { next in
                         usageMetric = next
@@ -646,7 +628,7 @@ struct OnboardingFlowView: View {
                     TraySegmentedControl(
                         options: metricOptions,
                         selection: usageMetric,
-                        controlHeight: 24,
+                        controlHeight: 21,
                         horizontalPadding: 8
                     ) { next in
                         usageMetric = next
@@ -792,7 +774,7 @@ struct OnboardingFlowView: View {
                 switch usageMetric {
                 case .usagePct:
                     Text("\(formatPct(source.usageSharePct))%")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .monospacedDigit()
                         .foregroundStyle(AirlockTheme.ink)
                     Text("-\(Formatters.compactTokens(source.estAirlockSavedTokens)) · \(Formatters.currencyWithCommas(source.estAirlockSavedUsd))")
@@ -821,7 +803,7 @@ struct OnboardingFlowView: View {
             }
             .fixedSize()
         }
-        .tactileRow(horizontal: compact ? 12 : 14, vertical: 10, interactive: false)
+        .tactileRow(horizontal: compact ? 12 : 14, vertical: 7, interactive: false)
     }
 
     private func emptySpendAudit(isCompact: Bool) -> some View {
@@ -848,23 +830,23 @@ struct OnboardingFlowView: View {
                 }
             }
 
-            AffectTextReveal(
-                text: activeWindow == .all
+            Text(
+                activeWindow == .all
                     ? "Cut AI coding usage before bills add up."
-                    : "No coding sessions recorded in \(activeWindow.descriptionPhrase).",
-                fontSize: isCompact ? 21 : 24,
-                weight: .semibold
+                    : "No coding sessions recorded in \(activeWindow.descriptionPhrase)."
             )
+            .airlockType(.pageTitle)
+            .fixedSize(horizontal: false, vertical: true)
 
             Text(
                 activeWindow == .all
-                    ? "No local coding-agent session logs were found on this Mac yet. Airlock will track every token saved in real time once you connect your tools."
+                    ? "No local coding-agent session logs were found on this Mac yet. tokenmaxx will track every token saved in real time once you connect your tools."
                     : "Switch the window above to 7d, 30d, or All to inspect your earlier sessions across Claude Code, Antigravity, Codex, and OpenCode."
             )
             .airlockType(.detail)
             .fixedSize(horizontal: false, vertical: true)
 
-            TrayCard(innerRadius: 12) {
+            TrayCard(innerRadius: 10) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 16) {
                         emptyPaybackCopy
@@ -876,7 +858,7 @@ struct OnboardingFlowView: View {
                         emptyPaybackAction
                     }
                 }
-                .padding(16)
+                .padding(12)
             }
         }
     }
@@ -887,7 +869,7 @@ struct OnboardingFlowView: View {
                 .font(.system(size: 10.5, weight: .semibold))
                 .tracking(0.55)
                 .foregroundStyle(SoftTone.success.ink)
-            AffectNumberTicker(text: "$100", fontSize: 32, weight: .semibold, color: AirlockTheme.ink)
+            UsageMetric(text: "$100", fontSize: 25, weight: .semibold, color: AirlockTheme.ink)
             Text("One-time lifetime license. Zero subscription, 100% local on Apple Silicon.")
                 .airlockType(.detail)
         }
@@ -929,20 +911,20 @@ struct OnboardingFlowView: View {
                     )
                 }
 
-                AffectTextReveal(
-                    text: detectedAgents.isEmpty
+                Text(
+                    detectedAgents.isEmpty
                         ? "Ready to protect your coding agents."
-                        : "We found \(AirlockFormat.plural(detectedAgents.count, singular: "coding agent")) automatically.",
-                    fontSize: isCompact ? 21 : 24,
-                    weight: .semibold
+                        : "We found \(AirlockFormat.plural(detectedAgents.count, singular: "coding agent")) automatically."
                 )
+                .airlockType(.pageTitle)
+                .fixedSize(horizontal: false, vertical: true)
 
-                Text("Select which agents should route through Airlock. Every existing config is backed up to .airlock.bak before editing.")
+                Text("Select which agents should route through tokenmaxx. Every existing config is backed up to .airlock.bak before editing.")
                     .airlockType(.detail)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            TrayCard(innerRadius: 12) {
+            TrayCard(innerRadius: 10) {
                 HStack(spacing: 8) {
                     Text("Detected Coding Agents")
                         .airlockType(.cardTitle)
@@ -955,7 +937,7 @@ struct OnboardingFlowView: View {
                                 selectedAgentIds = Set(detectedAgents.map(\.id))
                             }
                         }
-                        .buttonStyle(QuietSecondaryButtonStyle(ghost: true, controlHeight: 24, cornerRadius: 6))
+                        .buttonStyle(QuietSecondaryButtonStyle(ghost: true, controlHeight: 21, cornerRadius: 6))
                         .fixedSize()
                     }
                 }
@@ -970,7 +952,7 @@ struct OnboardingFlowView: View {
                         Text("Install Claude Code, Cursor, Codex, Antigravity, Windsurf, or Claude Desktop and connect them anytime from the Agents tab.")
                             .airlockType(.detail)
                     }
-                    .padding(16)
+                    .padding(12)
                 } else {
                     ForEach(Array(detectedAgents.enumerated()), id: \.element.id) { idx, agent in
                         if idx > 0 {
@@ -997,7 +979,7 @@ struct OnboardingFlowView: View {
                 }
             }
 
-            TrayCard(innerRadius: 12) {
+            TrayCard(innerRadius: 10) {
                 HStack(spacing: 8) {
                     Text("Integration Depth")
                         .airlockType(.cardTitle)
@@ -1009,7 +991,7 @@ struct OnboardingFlowView: View {
             } content: {
                 permissionToggleRow(
                     icon: "doc.text",
-                    title: "Install concise Airlock usage rules",
+                    title: "Install concise tokenmaxx usage rules",
                     subtitle: "Instructs agents to batch parallel reads and use zero-spawn built-ins for maximum token savings.",
                     badge: nil,
                     badgeTone: .neutral,
@@ -1095,7 +1077,7 @@ struct OnboardingFlowView: View {
                 selectedAgentIds.insert(agent.id)
             }
         }
-        .tactileRow(horizontal: compact ? 12 : 14, vertical: 10, interactive: true)
+        .tactileRow(horizontal: compact ? 12 : 14, vertical: 7, interactive: true)
     }
 
     // MARK: - Step 3: Guardrails & macOS Permissions
@@ -1105,13 +1087,13 @@ struct OnboardingFlowView: View {
             VStack(alignment: .leading, spacing: 5) {
                 SoftBadge("Step 3 · Security & System Permissions", tone: .info, size: .sm, leadingDot: true)
 
-                AffectTextReveal(
-                    text: "Set your autonomy level and permissions.",
-                    fontSize: isCompact ? 21 : 24,
-                    weight: .semibold
+                Text(
+                    "Set your autonomy level and permissions."
                 )
+                .airlockType(.pageTitle)
+                .fixedSize(horizontal: false, vertical: true)
 
-                Text("Pick how strict Airlock should be by default. You can flip modes in one click from the macOS menu bar anytime.")
+                Text("Pick how strict tokenmaxx should be by default. You can flip modes in one click from the macOS menu bar anytime.")
                     .airlockType(.detail)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -1138,7 +1120,7 @@ struct OnboardingFlowView: View {
             )
 
             // Real macOS & Engine Permission Checklist
-            TrayCard(innerRadius: 12) {
+            TrayCard(innerRadius: 10) {
                 HStack(spacing: 8) {
                     Text("macOS System & Protection Permissions")
                         .airlockType(.cardTitle)
@@ -1195,7 +1177,7 @@ struct OnboardingFlowView: View {
 
                 permissionToggleRow(
                     icon: "power.circle",
-                    title: "Launch Airlock at Login",
+                    title: "Launch tokenmaxx at Login",
                     subtitle: "Keep the menu bar firewall and approval HUD live automatically after reboot.",
                     badge: appState.launchAtLoginStatus.badgeLabel,
                     badgeTone: appState.launchAtLoginStatus.badgeTone,
@@ -1220,7 +1202,7 @@ struct OnboardingFlowView: View {
     ) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(AirlockTheme.muted)
                 .frame(width: 18)
 
@@ -1339,8 +1321,8 @@ struct OnboardingFlowView: View {
                             isApplying
                                 ? "Arming..."
                                 : (selectedAgentIds.isEmpty || isNarrow
-                                    ? "Arm Airlock"
-                                    : "Arm Airlock & Protect \(AirlockFormat.plural(selectedAgentIds.count, singular: "Agent"))")
+                                    ? "Arm tokenmaxx"
+                                    : "Arm tokenmaxx & Protect \(AirlockFormat.plural(selectedAgentIds.count, singular: "Agent"))")
                         )
                     }
                 }
@@ -1350,7 +1332,7 @@ struct OnboardingFlowView: View {
             }
         }
         .padding(.horizontal, isCompact ? 16 : 24)
-        .frame(height: 56)
+        .frame(height: 46)
         .background(AirlockTheme.sidebarBg.opacity(0.92))
     }
 
@@ -1366,11 +1348,7 @@ struct OnboardingFlowView: View {
     private func navigate(to next: OnboardingStep) {
         guard next != step else { return }
         transitionForward = next.rawValue >= step.rawValue
-        let anim = AirlockMotion.resolve(
-            .timingCurve(0.23, 1.0, 0.32, 1.0, duration: 0.22),
-            reduceMotion: reduceMotion
-        )
-        withAnimation(anim) {
+        withAnimation(reduceMotion ? nil : AirlockMotion.calm) {
             step = next
         }
     }
@@ -1568,7 +1546,7 @@ private struct AffectOnboardingStepper: View {
 
                 if showTitle {
                     Text(item.title)
-                        .font(.system(size: 12, weight: isCurrent ? .semibold : .medium))
+                        .font(.system(size: 11, weight: isCurrent ? .semibold : .medium))
                         .tracking(-0.08)
                         .foregroundStyle(isCurrent ? AirlockTheme.ink : AirlockTheme.muted)
                         .lineLimit(1)
@@ -1585,7 +1563,7 @@ private struct AffectOnboardingStepper: View {
                     )
             )
         }
-        .buttonStyle(TactilePressButtonStyle(scale: 0.97))
+        .buttonStyle(TactilePressButtonStyle())
         .help(item.title)
     }
 }

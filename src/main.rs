@@ -47,7 +47,7 @@ use shell::BatchJob;
 #[command(
     name = "airlock",
     version,
-    about = "Airlock: AI agent firewall, real-time secret scrubber, token-saving command runner, and MCP server"
+    about = "tokenmaxx: AI agent firewall, real-time secret scrubber, token-saving command runner, and MCP server"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -62,7 +62,7 @@ enum AgentAction {
         #[arg(long)]
         json: bool,
     },
-    /// Enable Airlock MCP (and optional rules/hooks) for a specific agent
+    /// Enable tokenmaxx MCP (and optional rules/hooks) for a specific agent
     Enable {
         /// Agent ID (antigravity, claude-code, claude-desktop, cursor, windsurf, codex)
         id: String,
@@ -76,7 +76,7 @@ enum AgentAction {
         #[arg(long)]
         root: Option<String>,
     },
-    /// Disable Airlock MCP, rules, and hooks for a specific agent
+    /// Disable tokenmaxx MCP, rules, and hooks for a specific agent
     Disable {
         /// Agent ID
         id: String,
@@ -85,9 +85,9 @@ enum AgentAction {
 
 #[derive(Subcommand)]
 enum PolicyAction {
-    /// Print current Airlock policy JSON
+    /// Print current tokenmaxx policy JSON
     Get,
-    /// Update one or more Airlock policy fields
+    /// Update one or more tokenmaxx policy fields
     Set {
         #[arg(long)]
         mode: Option<String>,
@@ -340,7 +340,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Auto-configure Airlock for installed AI coding agents
+    /// Auto-configure tokenmaxx for installed AI coding agents
     Install {
         /// Preview detected agents and target config paths without modifying files
         #[arg(long)]
@@ -348,14 +348,14 @@ enum Commands {
         /// Optional safety fence directory passed as `--root` in generated MCP configs
         #[arg(long)]
         root: Option<String>,
-        /// Also write concise Airlock usage rules and enforcement hooks for detected agents
+        /// Also write concise tokenmaxx usage rules and enforcement hooks for detected agents
         #[arg(long)]
         with_rules: bool,
         /// Skip installing PreToolUse enforcement hooks when using --with-rules
         #[arg(long)]
         no_hooks: bool,
     },
-    /// Remove Airlock from detected AI coding agent configs
+    /// Remove tokenmaxx from detected AI coding agent configs
     Uninstall {
         /// Preview changes without modifying files
         #[arg(long)]
@@ -381,7 +381,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Scan local coding agent logs to measure historical token spend and Airlock savings potential
+    /// Scan local coding agent logs to measure historical token spend and tokenmaxx savings potential
     UsageScan {
         /// Rolling window: 24h, 7d, 30d, or all
         #[arg(long, default_value = "all")]
@@ -402,7 +402,7 @@ enum Commands {
         #[arg(long)]
         browser: bool,
     },
-    /// Combined machine-readable status snapshot for Airlock.app
+    /// Combined machine-readable status snapshot for tokenmaxx.app
     Status {
         /// Rolling window: 24h, 7d, or all
         #[arg(long, default_value = "24h")]
@@ -416,7 +416,7 @@ enum Commands {
         #[command(subcommand)]
         action: AgentAction,
     },
-    /// Read or update Airlock firewall and redaction policy
+    /// Read or update tokenmaxx firewall and redaction policy
     Policy {
         #[command(subcommand)]
         action: PolicyAction,
@@ -436,7 +436,7 @@ enum Commands {
         #[command(subcommand)]
         action: VaultAction,
     },
-    /// Run a transparent stdio MCP proxy enforcing Airlock firewall, redaction, and compression
+    /// Run a transparent stdio MCP proxy enforcing tokenmaxx firewall, redaction, and compression
     Proxy {
         /// Logical MCP server name (e.g. postgres, github)
         #[arg(long)]
@@ -457,7 +457,7 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
-    /// Scrub secrets from text or stdin using Airlock's real-time redaction engine
+    /// Scrub secrets from text or stdin using tokenmaxx's real-time redaction engine
     Redact {
         /// Input text to scrub (omit or pass --stdin to read stdin)
         text: Option<String>,
@@ -745,7 +745,7 @@ fn redact_run_output(
 
 #[tool_router]
 impl AirlockMcp {
-    #[tool(description = "Run a single POSIX/bash command in-process (rg, grep, fd, find, ls, cat, head, tail, wc, sort, uniq, sed, diff, cut, tr, awk, jq, xargs, tee, nl, stat, du, outline, slice, fetch, websearch, mkdir, rm, cp, mv, fold, compact) or isolated external process with Airlock firewall, secret redaction, and zero orphan-pipe hangs.")]
+    #[tool(description = "Run a single POSIX/bash command in-process (rg, grep, fd, find, ls, cat, head, tail, wc, sort, uniq, sed, diff, cut, tr, awk, jq, xargs, tee, nl, stat, du, outline, slice, fetch, websearch, mkdir, rm, cp, mv, fold, compact) or isolated external process with tokenmaxx firewall, secret redaction, and zero orphan-pipe hangs.")]
     async fn run(&self, Parameters(args): Parameters<RunArgs>) -> Result<CallToolResult, McpError> {
         let client = self.client();
         let cwd_path = args.cwd.as_deref().map(PathBuf::from);
@@ -1138,7 +1138,7 @@ impl AirlockMcp {
 impl ServerHandler for AirlockMcp {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
-            "Airlock: fast cached shell MCP with real-time firewall, secret redaction, and output compression. Prefer `run_batch` with top-level `cwd` + `cmds: [...]` (or `jobs` with `id`/`after` DAG). In-process built-ins: `rg --counts`, `fd | xargs wc -l`, `awk`, `jq`, `cut`, `tr`, `outline`, `slice file:a-b`, `diff`, `fetch --find/--section/--lines`, and `session(wait_for=...)`.",
+            "tokenmaxx: fast cached shell MCP with real-time firewall, secret redaction, and output compression. Prefer `run_batch` with top-level `cwd` + `cmds: [...]` (or `jobs` with `id`/`after` DAG). In-process built-ins: `rg --counts`, `fd | xargs wc -l`, `awk`, `jq`, `cut`, `tr`, `outline`, `slice file:a-b`, `diff`, `fetch --find/--section/--lines`, and `session(wait_for=...)`.",
         )
     }
 
@@ -1539,7 +1539,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             } else {
                 println!(
-                    "Airlock v{} | mode={} | hud={} | tokens_saved={} | secrets_redacted={} | threats_blocked={}",
+                    "tokenmaxx v{} | mode={} | hud={} | tokens_saved={} | secrets_redacted={} | threats_blocked={}",
                     env!("CARGO_PKG_VERSION"),
                     pol.mode.label(),
                     if hud_connected { "connected" } else { "offline" },
@@ -1555,7 +1555,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
                 println!(
-                    "Airlock usage scan [{}] ({} sessions, {} ms): {} tokens (~${:.2} API equiv) | Est. Airlock savings: {} tokens ({:.1}% usage, +{:.0}% quota runway, ~${:.2})",
+                    "tokenmaxx usage scan [{}] ({} sessions, {} ms): {} tokens (~${:.2} API equiv) | Est. tokenmaxx savings: {} tokens ({:.1}% usage, +{:.0}% quota runway, ~${:.2})",
                     report.window,
                     report.sessions_scanned,
                     report.scan_ms,
@@ -1696,7 +1696,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
                     println!("{}", serde_json::to_string_pretty(&summary)?);
                 } else {
                     println!(
-                        "Airlock pricing | source={} | tracked_models={} | auto_sync={} | stale={} | last_trigger={}",
+                        "tokenmaxx pricing | source={} | tracked_models={} | auto_sync={} | stale={} | last_trigger={}",
                         summary.source,
                         summary.tracked_models,
                         summary.auto_sync,
@@ -1719,7 +1719,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
                     println!("{}", serde_json::to_string_pretty(&result)?);
                 } else {
                     println!(
-                        "Airlock pricing sync [{}]: {} ({})",
+                        "tokenmaxx pricing sync [{}]: {} ({})",
                         result.status, result.message, result.trigger
                     );
                 }
@@ -1733,7 +1733,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
                 if json {
                     println!("{}", serde_json::to_string_pretty(&summary)?);
                 } else {
-                    println!("Airlock pricing auto_sync={}", summary.auto_sync);
+                    println!("tokenmaxx pricing auto_sync={}", summary.auto_sync);
                 }
             }
         },

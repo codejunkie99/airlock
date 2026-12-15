@@ -65,7 +65,7 @@ pub struct PricingCatalog {
     pub recent_changes: Vec<PricingChangeRecord>,
 }
 
-/// Lightweight status summary sent in `airlock status --json` to Airlock.app (zero model names).
+/// Lightweight status summary sent in `airlock status --json` to tokenmaxx.app (zero model names).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PricingCatalogSummary {
     pub source: String,
@@ -191,10 +191,10 @@ impl PricingCatalog {
         for (k, &rates) in &self.models {
             if k.len() >= 5 && (key.starts_with(k.as_str()) || stripped.starts_with(k.as_str())) {
                 let next_char = key.as_bytes().get(k.len()).copied();
-                if next_char.is_none() || matches!(next_char, Some(b'-' | b'_' | b'@' | b':')) {
-                    if best.is_none_or(|(bk, _)| k.len() > bk.len()) {
-                        best = Some((k.as_str(), rates));
-                    }
+                if (next_char.is_none() || matches!(next_char, Some(b'-' | b'_' | b'@' | b':')))
+                    && best.is_none_or(|(bk, _)| k.len() > bk.len())
+                {
+                    best = Some((k.as_str(), rates));
                 }
             }
         }

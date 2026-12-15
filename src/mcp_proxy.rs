@@ -174,7 +174,7 @@ fn build_blocked_jsonrpc_response(id: &Value, block_msg: &str) -> String {
         }
     });
     let mut line = serde_json::to_string(&payload).unwrap_or_else(|_| {
-        "{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"blocked by Airlock\"}],\"isError\":true}}".to_string()
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"blocked by tokenmaxx\"}],\"isError\":true}}".to_string()
     });
     line.push('\n');
     line
@@ -471,7 +471,7 @@ fn read_line_lossy<R: BufRead>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<
 }
 
 /// Runs a transparent stdio JSON-RPC proxy in front of an upstream MCP server,
-/// enforcing Airlock MCP tool policies, scrubbing secrets from tool outputs,
+/// enforcing tokenmaxx MCP tool policies, scrubbing secrets from tool outputs,
 /// compressing oversized payloads, and logging every tool call to `mcp_events.jsonl`.
 pub fn run_mcp_proxy(
     server_name: &str,
@@ -608,7 +608,7 @@ mod tests {
             &client_name,
             &pending,
             |_client, _srv, _tool, _args| {
-                Err("[blocked by Airlock MCP firewall: DROP TABLE denied]".to_string())
+                Err("[blocked by tokenmaxx MCP firewall: DROP TABLE denied]".to_string())
             },
         );
 

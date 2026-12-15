@@ -112,7 +112,7 @@ enum LaunchAtLoginStatus: Equatable, Sendable {
 
     static func current() -> LaunchAtLoginStatus {
         guard Bundle.main.bundleURL.pathExtension == "app" else {
-            return .unavailable("Run from Airlock.app to register a macOS login item.")
+            return .unavailable("Run from tokenmaxx.app to register a macOS login item.")
         }
         switch SMAppService.mainApp.status {
         case .enabled:
@@ -122,7 +122,7 @@ enum LaunchAtLoginStatus: Equatable, Sendable {
         case .notRegistered:
             return .disabled
         case .notFound:
-            return .unavailable("Move Airlock.app to Applications to enable launch at login.")
+            return .unavailable("Move tokenmaxx.app to Applications to enable launch at login.")
         @unknown default:
             return .disabled
         }

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Airlock</title>
+<title>tokenmaxx</title>
 <style>
   :root {
     --bg: #121316;
@@ -44,7 +44,7 @@
   *, *::before, *::after { box-sizing: border-box; }
 
   html {
-    font-size: clamp(14px, 0.45vw + 10.1px, 21px);
+    font-size: clamp(0.8125rem, 0.2vw + 0.65rem, 0.9375rem);
     min-height: 100%;
     overflow-x: clip;
   }
@@ -399,7 +399,7 @@
 
   .hero-value {
     margin: 0.57rem 0 0.72rem;
-    font-size: clamp(2.1rem, 3.0vw, 3.0rem);
+    font-size: clamp(1.9rem, 2.4vw, 2.35rem);
     font-weight: 600;
     line-height: 1.08;
     letter-spacing: -0.025em;
@@ -944,6 +944,10 @@
   .toast.open { opacity: 1; }
 
   /* Responsive breakpoints */
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; }
+  }
+
   @media (max-width: 660px) {
     .hero-strip {
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -987,7 +991,7 @@
     <div class="hdr-left">
       <div class="brand" id="liveBrand" title="Polling every 1.5s">
         <span class="dot dot-live" id="liveDot"></span>
-        <span>Airlock</span>
+        <span>tokenmaxx</span>
       </div>
       <div class="active-filter-pill" id="activeFilterPill">
         <span id="filterLabel"></span>
@@ -1023,7 +1027,7 @@
 
   <section class="cold-box" id="coldBox">
     <div class="cold-kicker">Telemetry Ledger Empty</div>
-    <h1 class="cold-title">Airlock · standing by</h1>
+    <h1 class="cold-title">tokenmaxx · standing by</h1>
     <p class="cold-sub">No runs recorded yet. Connect an AI host or run a 1-second self-diagnostic to verify native built-ins and telemetry capture.</p>
     <div class="cold-hosts" id="coldHosts"></div>
     <div class="cold-actions">
@@ -2077,7 +2081,7 @@
     ctx.font = `600 22px ${UI_FONT}`;
     ctx.textBaseline = "middle";
     ctx.textAlign = "left";
-    ctx.fillText("Airlock", 76, 66);
+    ctx.fillText("tokenmaxx", 76, 66);
 
     const winLabel = snap.window === "all" ? "All time" : `Last ${snap.window}`;
     const stamp = new Date().toLocaleDateString([], { year: "numeric", month: "short", day: "numeric" });
@@ -2171,7 +2175,7 @@
     ctx.fillText(footerLeft, 56, 574);
 
     ctx.textAlign = "right";
-    ctx.fillText("Airlock · 100% local", W - 56, 574);
+    ctx.fillText("tokenmaxx · 100% local", W - 56, 574);
   }
 
   function renderAll() {
@@ -2352,7 +2356,7 @@
 
     $("menuResetBtn").addEventListener("click", async () => {
       $("moreMenu").classList.remove("open");
-      if (!confirm("Reset local Airlock metrics ledger?")) return;
+      if (!confirm("Reset local tokenmaxx metrics ledger?")) return;
       try {
         await postApi("/api/reset");
         st.expandedTrace.clear();

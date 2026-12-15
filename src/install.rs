@@ -232,7 +232,7 @@ fn detect_targets(homes: &HomePaths) -> Vec<AgentTarget> {
     targets
 }
 
-const AGENT_RULE_CONTENT: &str = r#"# Airlock Usage
+const AGENT_RULE_CONTENT: &str = r#"# tokenmaxx Usage
 - ALWAYS route local shell commands, searches, git commands, builds, tests, and web fetches through `airlock` MCP (`run`, `run_batch`, `session`) instead of built-in Bash, Zsh, or PowerShell for firewall protection, secret scrubbing, and context savings.
 - Batch independent lookups in 1 call with `airlock/run_batch` (`cwd` + `cmds: [...]`), or chain dependent steps via `jobs: [{id, cmd, after: ["prev"]}]` (`$OUT_prev` / `$FILE_prev`).
 - Built-ins (0ms spawn, 64 MB cached): `rg --counts -F -e pat1 -e pat2`, `fd -e py . | xargs wc -l | grep -v ' total$' | sort -rn | head -n 5`, `awk`, `jq`, `cut`, `tr`, `outline`, `slice file:a-b`, `diff`.
@@ -243,10 +243,10 @@ const AGENT_RULE_CONTENT: &str = r#"# Airlock Usage
 
 const AGY_ALWAYS_ON_RULE_CONTENT: &str = r#"---
 trigger: always_on
-description: "Always route local shell commands, searches, git, builds, and web fetches through Airlock MCP."
+description: "Always route local shell commands, searches, git, builds, and web fetches through the airlock MCP server."
 ---
 
-# Airlock Usage
+# tokenmaxx Usage
 - ALWAYS route local shell commands, searches, git commands, builds, tests, and web fetches through `airlock` MCP (`run`, `run_batch`, `session`) instead of built-in Bash, Zsh, or PowerShell for firewall protection, secret scrubbing, and context savings.
 - Batch independent lookups in 1 call with `airlock/run_batch` (`cwd` + `cmds: [...]`), or chain dependent steps via `jobs: [{id, cmd, after: ["prev"]}]` (`$OUT_prev` / `$FILE_prev`).
 - Built-ins (0ms spawn, 64 MB cached): `rg --counts -F -e pat1 -e pat2`, `fd -e py . | xargs wc -l | grep -v ' total$' | sort -rn | head -n 5`, `awk`, `jq`, `cut`, `tr`, `outline`, `slice file:a-b`, `diff`.
@@ -326,16 +326,16 @@ fn allow_outcome(host: HookHost) -> HookOutcome {
 fn mcp_redirect_reason(host: HookHost) -> &'static str {
     match host {
         HookHost::Antigravity => {
-            "Blocked by Airlock hook: use Airlock MCP (run, run_batch, or session) instead of built-in run_command for secret scrubbing and context savings. Include `# allow-shell` only if an interactive TTY or host-only shell env is strictly required."
+            "Blocked by tokenmaxx hook: use the airlock MCP server (run, run_batch, or session) instead of built-in run_command for secret scrubbing and context savings. Include `# allow-shell` only if an interactive TTY or host-only shell env is strictly required."
         }
         HookHost::Cursor => {
-            "Blocked by Airlock hook: use Airlock MCP (run, run_batch, or session) instead of Cursor's built-in terminal for secret scrubbing and context savings. Include `# allow-shell` only if an interactive TTY is strictly required."
+            "Blocked by tokenmaxx hook: use the airlock MCP server (run, run_batch, or session) instead of Cursor's built-in terminal for secret scrubbing and context savings. Include `# allow-shell` only if an interactive TTY is strictly required."
         }
         HookHost::Windsurf => {
-            "Blocked by Airlock hook: use Airlock MCP (run, run_batch, or session) instead of Windsurf's built-in terminal for secret scrubbing and context savings. Include `# allow-shell` only if an interactive TTY is strictly required."
+            "Blocked by tokenmaxx hook: use the airlock MCP server (run, run_batch, or session) instead of Windsurf's built-in terminal for secret scrubbing and context savings. Include `# allow-shell` only if an interactive TTY is strictly required."
         }
         HookHost::ClaudeCode | HookHost::Codex => {
-            "Blocked by Airlock hook: use Airlock MCP (run, run_batch, or session) instead of built-in Bash for secret scrubbing and context savings. Include `# allow-shell` only if an interactive TTY is strictly required."
+            "Blocked by tokenmaxx hook: use the airlock MCP server (run, run_batch, or session) instead of built-in Bash for secret scrubbing and context savings. Include `# allow-shell` only if an interactive TTY is strictly required."
         }
     }
 }
@@ -347,7 +347,7 @@ fn deny_outcome(host: HookHost, reason: &str) -> HookOutcome {
                 "decision": "deny",
                 "reason": reason
             }))
-            .unwrap_or_else(|_| r#"{"decision":"deny","reason":"Blocked by Airlock hook."}"#.to_string()),
+            .unwrap_or_else(|_| r#"{"decision":"deny","reason":"Blocked by tokenmaxx hook."}"#.to_string()),
             stderr: None,
             exit_code: 0,
         },
@@ -369,7 +369,7 @@ fn deny_outcome(host: HookHost, reason: &str) -> HookOutcome {
                 "user_message": reason,
                 "agent_message": reason
             }))
-            .unwrap_or_else(|_| r#"{"permission":"deny","user_message":"Blocked by Airlock hook.","agent_message":"Blocked by Airlock hook."}"#.to_string()),
+            .unwrap_or_else(|_| r#"{"permission":"deny","user_message":"Blocked by tokenmaxx hook.","agent_message":"Blocked by tokenmaxx hook."}"#.to_string()),
             stderr: None,
             exit_code: 0,
         },
@@ -623,7 +623,7 @@ where
     }
 
     // Step 2: Safe commands either pass through on explicit escape hatches / firewall-only mode,
-    // or steer the agent to Airlock MCP for secret scrubbing and output compression.
+    // or steer the agent to tokenmaxx MCP for secret scrubbing and output compression.
     if should_allow_native_shell(inv.cmd, inv.is_daemon) || is_firewall_only_hook() {
         return allow_outcome(host);
     }
@@ -1123,7 +1123,7 @@ fn wrap_mcp_server_in(
     }
     if clean_server.eq_ignore_ascii_case("airlock") {
         return Err(format!(
-            "cannot wrap Airlock's own '{clean_server}' MCP server"
+            "cannot wrap tokenmaxx's own '{clean_server}' MCP server"
         ));
     }
     let targets = detect_targets(homes);
@@ -1168,14 +1168,14 @@ fn wrap_mcp_server_in(
         };
         if parse_proxied_command(&raw_cmd, &raw_args).is_some() {
             already_wrapped.push(format!(
-                "{clean_server} in {} is already wrapped by Airlock proxy",
+                "{clean_server} in {} is already wrapped by tokenmaxx proxy",
                 t.config_path.display()
             ));
             continue;
         }
         if is_airlock_command(&raw_cmd) {
             return Err(format!(
-                "cannot wrap Airlock's own MCP server '{clean_server}'"
+                "cannot wrap tokenmaxx's own MCP server '{clean_server}'"
             ));
         }
 
@@ -1606,21 +1606,18 @@ pub fn run_install_with_opts(
         {
             out.push_str("\nEnforcement Hooks:\n");
             for h in &hook_targets {
-                match h {
-                    HookTarget::Json { path, kind, detected: true } => {
-                        if dry_run {
-                            out.push_str(&format!("  ✔ would update {}\n", path.display()));
-                        } else {
-                            match upsert_json_hook(path, *kind, &target_exe) {
-                                Ok(bak) => {
-                                    let note = if bak { " (backup saved)" } else { "" };
-                                    out.push_str(&format!("  ✔ updated {}{}\n", path.display(), note));
-                                }
-                                Err(e) => out.push_str(&format!("  ✗ failed {}: {e}\n", path.display())),
+                if let HookTarget::Json { path, kind, detected: true } = h {
+                    if dry_run {
+                        out.push_str(&format!("  ✔ would update {}\n", path.display()));
+                    } else {
+                        match upsert_json_hook(path, *kind, &target_exe) {
+                            Ok(bak) => {
+                                let note = if bak { " (backup saved)" } else { "" };
+                                out.push_str(&format!("  ✔ updated {}{}\n", path.display(), note));
                             }
+                            Err(e) => out.push_str(&format!("  ✗ failed {}: {e}\n", path.display())),
                         }
                     }
-                    _ => {}
                 }
             }
         }
@@ -2000,7 +1997,7 @@ fn create_start_menu_shortcut(shortcut_path: &Path, target_exe: &Path) -> Result
     let empty_w = to_wide_z("");
     set_str_slot(11, "IShellLinkW::SetArguments", &empty_w)?;
 
-    let desc_w = to_wide_z("Airlock - Local AI agent firewall & savings dashboard");
+    let desc_w = to_wide_z("tokenmaxx - Local AI agent firewall & savings dashboard");
     set_str_slot(7, "IShellLinkW::SetDescription", &desc_w)?;
 
     let set_icon: unsafe extern "system" fn(*mut c_void, *const u16, i32) -> i32 =
@@ -2388,7 +2385,7 @@ fn upsert_json_hook(path: &Path, kind: JsonHookKind, target_exe: &Path) -> Resul
                 "type": "command",
                 "command": direct_hook_command(target_exe, "codex"),
                 "timeout": 60,
-                "statusMessage": "Airlock firewall check..."
+                "statusMessage": "tokenmaxx firewall check..."
             }),
         ),
         JsonHookKind::Antigravity | JsonHookKind::Cursor | JsonHookKind::Windsurf => unreachable!(),
@@ -3507,7 +3504,7 @@ mod tests {
         let cv: Value = serde_json::from_str(&fs::read_to_string(&cursor_hooks).unwrap()).unwrap();
         assert_eq!(cv["version"], 1);
         let c_arr = cv["hooks"]["beforeShellExecution"].as_array().unwrap();
-        assert_eq!(c_arr.len(), 2, "sibling + single Airlock hook expected");
+        assert_eq!(c_arr.len(), 2, "sibling + single tokenmaxx hook expected");
         assert_eq!(c_arr[0]["command"], "./my-cursor-audit.sh");
         assert!(c_arr[1]["command"].as_str().unwrap().contains("hook cursor"));
         assert_eq!(c_arr[1]["timeout"], 60);
@@ -3517,7 +3514,7 @@ mod tests {
         assert!(json_hook_has_airlock(&codex_hooks, JsonHookKind::Codex));
         let xv: Value = serde_json::from_str(&fs::read_to_string(&codex_hooks).unwrap()).unwrap();
         let x_arr = xv["hooks"]["PreToolUse"].as_array().unwrap();
-        assert_eq!(x_arr.len(), 2, "sibling + single Airlock PreToolUse expected");
+        assert_eq!(x_arr.len(), 2, "sibling + single tokenmaxx PreToolUse expected");
         assert_eq!(x_arr[0]["matcher"], "Edit");
         assert_eq!(x_arr[1]["matcher"], "^Bash$");
         assert!(x_arr[1]["hooks"][0]["command"].as_str().unwrap().contains("hook codex"));
@@ -3534,7 +3531,7 @@ mod tests {
         assert_eq!(w_arr[0]["command"], "./windsurf-log.sh");
         assert!(w_arr[1]["command"].as_str().unwrap().contains("hook windsurf"));
 
-        // Uninstall strips ONLY Airlock hooks and rules while preserving siblings
+        // Uninstall strips ONLY tokenmaxx hooks and rules while preserving siblings
         let un = run_uninstall_with_paths(&homes, false).unwrap();
         assert!(un.contains("Enforcement Hooks:"));
 
@@ -3579,7 +3576,7 @@ mod tests {
         assert_eq!(cur_steer.exit_code, 0);
         let cv: Value = serde_json::from_str(&cur_steer.stdout).unwrap();
         assert_eq!(cv["permission"], "deny");
-        assert!(cv["agent_message"].as_str().unwrap().contains("Airlock"));
+        assert!(cv["agent_message"].as_str().unwrap().contains("tokenmaxx"));
 
         // 2. `# allow-shell` CANNOT bypass Airlock firewall blocks (Read-Only / destructive / Workspace Fence)
         let cur_bypass_attempt = evaluate_hook_with_policy(
@@ -3589,7 +3586,7 @@ mod tests {
                 assert_eq!(client, "cursor");
                 assert!(cmd.contains("rm -rf"));
                 assert_eq!(cwd.unwrap(), Path::new("/tmp/repo"));
-                Err("[blocked by Airlock Read-Only mode: mutating commands are disabled]".to_string())
+                Err("[blocked by tokenmaxx Read-Only mode: mutating commands are disabled]".to_string())
             },
         );
         let cbv: Value = serde_json::from_str(&cur_bypass_attempt.stdout).unwrap();
@@ -3621,7 +3618,7 @@ mod tests {
         let codex_blocked = evaluate_hook_with_policy(
             HookHost::Codex,
             r#"{"tool_name":"Bash","tool_input":{"command":"git push --force origin main"},"cwd":"/tmp/repo"}"#,
-            |_, _, _| Err("[blocked by Airlock: Denied by user in Airlock HUD]".to_string()),
+            |_, _, _| Err("[blocked by tokenmaxx: Denied by user in tokenmaxx HUD]".to_string()),
         );
         let xbv: Value = serde_json::from_str(&codex_blocked.stdout).unwrap();
         assert_eq!(xbv["hookSpecificOutput"]["hookEventName"], "PreToolUse");
@@ -3646,7 +3643,7 @@ mod tests {
                 assert_eq!(client, "windsurf");
                 assert!(cmd.contains("curl"));
                 assert_eq!(cwd.unwrap(), Path::new("/tmp/app"));
-                Err("[blocked by Airlock firewall: pipe to shell]".to_string())
+                Err("[blocked by tokenmaxx firewall: pipe to shell]".to_string())
             },
         );
         assert_eq!(ws_blocked.exit_code, 2);

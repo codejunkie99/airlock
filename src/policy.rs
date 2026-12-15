@@ -650,8 +650,8 @@ pub fn load_effective_policy(cwd: Option<&Path>) -> (PolicyConfig, Option<RepoPo
     (effective, repo)
 }
 
-const DEFAULT_REPO_POLICY_TEMPLATE: &str = r#"# Airlock repository security policy (commit this file to git).
-# Monotonic tightening only: settings here can strengthen global Airlock
+const DEFAULT_REPO_POLICY_TEMPLATE: &str = r#"# tokenmaxx repository security policy (commit this file to git).
+# Monotonic tightening only: settings here can strengthen global tokenmaxx
 # protections, but can never weaken or pause them.
 
 [firewall]
@@ -1099,14 +1099,14 @@ pub fn classify_command_with_repo(
     let is_mutating = looks_like_mutating_command(cmd);
     if policy.mode == ProtectionMode::ReadOnly && (is_mutating || risk >= RiskLevel::High) {
         if reasons.is_empty() {
-            reasons.push("Mutating command blocked while Airlock is in Read-Only mode".to_string());
+            reasons.push("Mutating command blocked while tokenmaxx is in Read-Only mode".to_string());
         }
         return CommandAssessment {
             risk_level: risk.max(RiskLevel::Mutating),
             reasons,
             requires_approval: false,
             hard_block_reason: Some(
-                "[blocked by Airlock Read-Only mode: mutating commands are disabled]".to_string(),
+                "[blocked by tokenmaxx Read-Only mode: mutating commands are disabled]".to_string(),
             ),
             matched_rule_id: None,
             suggested_pattern: suggested,
@@ -1249,7 +1249,7 @@ pub fn classify_mcp_tool_call(
             )],
             requires_approval: false,
             hard_block_reason: Some(format!(
-                "[blocked by Airlock MCP policy: '{server}:{tool}' is denied by rule '{}']",
+                "[blocked by tokenmaxx MCP policy: '{server}:{tool}' is denied by rule '{}']",
                 deny_rule.id
             )),
             matched_rule_id: Some(deny_rule.id.clone()),
@@ -1392,7 +1392,7 @@ pub fn classify_mcp_tool_call(
             reasons,
             requires_approval: false,
             hard_block_reason: Some(format!(
-                "[blocked by Airlock Read-Only mode: mutating MCP tool '{server}:{tool}' is disabled]"
+                "[blocked by tokenmaxx Read-Only mode: mutating MCP tool '{server}:{tool}' is disabled]"
             )),
             matched_rule_id: None,
             suggested_pattern: suggested,
@@ -1712,16 +1712,16 @@ pub fn enforce_command_policy_detailed(
                     project,
                     risk_level: assessment.risk_level.label().to_string(),
                     command_preview: scrubbed_preview(cmd),
-                    reasons: vec!["Denied and locked Airlock to Read-Only mode".to_string()],
+                    reasons: vec!["Denied and locked tokenmaxx to Read-Only mode".to_string()],
                     categories: Vec::new(),
                     secret_count: 0,
                 });
-                Err("[blocked by Airlock: denied by user and switched to Read-Only mode]".to_string())
+                Err("[blocked by tokenmaxx: denied by user and switched to Read-Only mode]".to_string())
             }
             ApprovalDecision::Deny => {
                 let reason = resp
                     .reason
-                    .unwrap_or_else(|| "Denied by user in Airlock HUD".to_string());
+                    .unwrap_or_else(|| "Denied by user in tokenmaxx HUD".to_string());
                 append_audit_event(&AuditEvent {
                     id: make_audit_id(),
                     ts: metrics::now_unix_ms(),
@@ -1734,7 +1734,7 @@ pub fn enforce_command_policy_detailed(
                     categories: Vec::new(),
                     secret_count: 0,
                 });
-                Err(format!("[blocked by Airlock: {reason}]"))
+                Err(format!("[blocked by tokenmaxx: {reason}]"))
             }
         },
         Err(_) => {
@@ -1754,7 +1754,7 @@ pub fn enforce_command_policy_detailed(
                     secret_count: 0,
                 });
                 Err(format!(
-                    "[blocked by Airlock firewall ({reason_text}): open Airlock.app to approve or add an allowlist rule]"
+                    "[blocked by tokenmaxx firewall ({reason_text}): open tokenmaxx.app to approve or add an allowlist rule]"
                 ))
             } else {
                 Ok(PolicyEnforcement::AllowedSafe)
@@ -1894,16 +1894,16 @@ pub fn enforce_mcp_tool_policy(
                     project,
                     risk_level: assessment.risk_level.label().to_string(),
                     command_preview: preview,
-                    reasons: vec!["Denied and locked Airlock to Read-Only mode".to_string()],
+                    reasons: vec!["Denied and locked tokenmaxx to Read-Only mode".to_string()],
                     categories: Vec::new(),
                     secret_count: 0,
                 });
-                Err("[blocked by Airlock: denied by user and switched to Read-Only mode]".to_string())
+                Err("[blocked by tokenmaxx: denied by user and switched to Read-Only mode]".to_string())
             }
             ApprovalDecision::Deny => {
                 let reason = resp
                     .reason
-                    .unwrap_or_else(|| "Denied by user in Airlock HUD".to_string());
+                    .unwrap_or_else(|| "Denied by user in tokenmaxx HUD".to_string());
                 append_audit_event(&AuditEvent {
                     id: make_audit_id(),
                     ts: metrics::now_unix_ms(),
@@ -1916,7 +1916,7 @@ pub fn enforce_mcp_tool_policy(
                     categories: Vec::new(),
                     secret_count: 0,
                 });
-                Err(format!("[blocked by Airlock: {reason}]"))
+                Err(format!("[blocked by tokenmaxx: {reason}]"))
             }
         },
         Err(_) => {
@@ -1936,7 +1936,7 @@ pub fn enforce_mcp_tool_policy(
                     secret_count: 0,
                 });
                 Err(format!(
-                    "[blocked by Airlock MCP firewall ({reason_text}): open Airlock.app to approve or add an MCP rule]"
+                    "[blocked by tokenmaxx MCP firewall ({reason_text}): open tokenmaxx.app to approve or add an MCP rule]"
                 ))
             } else {
                 Ok(PolicyEnforcement::AllowedSafe)

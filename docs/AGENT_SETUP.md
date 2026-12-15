@@ -1,12 +1,12 @@
 # AI Agent Setup Guide
 
-Connect your AI coding agents to Airlock with one click in `Airlock.app` or from Terminal using `airlock install` and `airlock agent`. Airlock automatically saves `.airlock.bak` backups before editing any client configuration file.
+Connect your AI coding agents to tokenmaxx with one click in `tokenmaxx.app` or from Terminal using `airlock install` and `airlock agent`. tokenmaxx automatically saves `.airlock.bak` backups before editing any client configuration file.
 
 ---
 
 ## 1. One-Click App Setup & CLI Auto-Install
 
-In `Airlock.app`, open the **Agents** tab to toggle any detected client on or off, choose whether to install usage rules and native shell hooks, and wrap third-party MCP servers with Airlock Proxy.
+In `tokenmaxx.app`, open the **Agents** tab to toggle any detected client on or off, choose whether to install usage rules and native shell hooks, and wrap third-party MCP servers with tokenmaxx Proxy.
 
 From Terminal:
 
@@ -51,7 +51,7 @@ rm -rf "$HOME/Library/Application Support/Airlock" "$HOME/Library/Caches/Airlock
 
 ## 2. Wrapping Third-Party MCP Servers (`airlock proxy`)
 
-Airlock can proxy any stdio MCP server (GitHub, Postgres, Playwright, filesystem servers, etc.) to enforce policy rules, trigger Touch ID approval prompts, scrub leaked secrets, cap payloads at `16,384 B`, and log tool calls to `mcp_events.jsonl`.
+tokenmaxx can proxy any stdio MCP server (GitHub, Postgres, Playwright, filesystem servers, etc.) to enforce policy rules, trigger Touch ID approval prompts, scrub leaked secrets, cap payloads at `16,384 B`, and log tool calls to `mcp_events.jsonl`.
 
 ```bash
 # Discover third-party stdio MCP servers across your installed agents
@@ -79,9 +79,9 @@ Or wrap any upstream MCP command manually:
 
 ## 3. Native Shell Enforcement Hooks (`airlock hook`)
 
-When enabled with `--with-rules` (without `--no-hooks`), Airlock installs lightweight `PreToolUse` hooks calling `airlock hook <host>` for supported hosts (`antigravity`, `claude-code`, `cursor`, `codex`, and `windsurf`).
+When enabled with `--with-rules` (without `--no-hooks`), tokenmaxx installs lightweight `PreToolUse` hooks calling `airlock hook <host>` for supported hosts (`antigravity`, `claude-code`, `cursor`, `codex`, and `windsurf`).
 
-- Intercepts risky native terminal commands with live firewall and Touch ID HUD protection, and nudges routine commands toward Airlock's fast 3-tool MCP runner.
+- Intercepts risky native terminal commands with live firewall and Touch ID HUD protection, and nudges routine commands toward tokenmaxx's fast 3-tool MCP runner.
 - Fails open cleanly if the binary is missing, if `AIRLOCK_DISABLE_HOOK=1` is set, or if a command contains `# allow-shell`.
 
 ---
@@ -91,9 +91,9 @@ When enabled with `--with-rules` (without `--no-hooks`), Airlock installs lightw
 Paste into rules or instructions for any AI coding client so the model uses `run_batch` and zero-spawn built-ins immediately:
 
 ```markdown
-# Use Airlock MCP for Local Commands, Parallel Batches & Web Docs
+# Use tokenmaxx MCP for Local Commands, Parallel Batches & Web Docs
 
-- Default to Airlock MCP (`run`, `run_batch`, `session`) for searches, file counts, log/JSON inspection, multi-step checks, and web docs.
+- Default to tokenmaxx MCP (`run`, `run_batch`, `session`) for searches, file counts, log/JSON inspection, multi-step checks, and web docs.
 - Batch independent commands in `run_batch` with top-level `cwd` + `cmds: [...]` (or `jobs: [{id, cmd, after: ["prev"]}]` via `$OUT_prev` / `$FILE_prev`). Keep the default `8,800 B` cap unless you need more.
 - Use zero-spawn built-ins instead of `python -c`: `rg` (`--counts`, `-N -I`), `fd -H --no-ignore -t f`, `fd ... | xargs wc -l | grep -v ' total$' | sort -rn`, `outline`, `slice file:A-B`, `awk`, `jq`, `sed`, `diff`, `stat`, `du`, `compact`.
 - Read web pages in 2 steps: `fetch <url>` for the `L...` map (1-hour cache), then `--query`, `--section`, `--find`, or `--lines A-B` (`< 10 ms`; `--fresh` bypasses cache).
@@ -141,7 +141,7 @@ args = ["mcp"]
 
 ## 6. Repository Team Policy (`airlock.toml`) & Ghost Secrets
 
-Create a committed repo policy that tightens Airlock monotonically for every contributor:
+Create a committed repo policy that tightens tokenmaxx monotonically for every contributor:
 
 ```bash
 airlock policy init-repo --cwd /path/to/repo

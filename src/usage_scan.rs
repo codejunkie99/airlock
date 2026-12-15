@@ -839,7 +839,7 @@ fn finalize_report(acc: ScanAccumulator, window: ScanWindow, scan_ms: u64) -> Us
                     est_spend_usd: round2(am.spend_usd),
                 })
                 .collect();
-            models.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
+            models.sort_by_key(|item| std::cmp::Reverse(item.total_tokens));
             models.truncate(4);
 
             ProviderUsageEntry {
@@ -858,7 +858,7 @@ fn finalize_report(acc: ScanAccumulator, window: ScanWindow, scan_ms: u64) -> Us
             }
         })
         .collect();
-    providers.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
+    providers.sort_by_key(|item| std::cmp::Reverse(item.total_tokens));
 
     let grand_total_tokens = total_bucket.total();
     let mut sessions_scanned: u64 = 0;
@@ -898,7 +898,7 @@ fn finalize_report(acc: ScanAccumulator, window: ScanWindow, scan_ms: u64) -> Us
             }
         })
         .collect();
-    sources.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
+    sources.sort_by_key(|item| std::cmp::Reverse(item.total_tokens));
 
     let context_share_pct = if grand_total_tokens > 0 {
         round1((total_bucket.context_tokens() as f64 / grand_total_tokens as f64) * 100.0)
