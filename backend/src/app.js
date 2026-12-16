@@ -51,7 +51,22 @@ export function createMemoryStore() {
     async del(key) {
       data.delete(key);
     },
+    async replaceIf(key, expect, value) {
+      const row = data.get(key);
+      if (!row || (row.exp && row.exp <= Date.now())) return false;
+      let current;
+      try { current = JSON.parse(row.value); } catch { return false; }
+      if (!sameBinding(current, expect)) return false;
+      data.set(key, { value, exp: row.exp });
+      return true;
+    },
   };
+}
+
+function sameBinding(record, expect) {
+  if (!record || record.status === "revoked") return false;
+  return (record.device_id || "") === (expect.device_id || "")
+    && (record.activation_id || "") === (expect.activation_id || "");
 }
 
 export function apiOrigin(env = {}, host = "") {
@@ -90,6 +105,25 @@ export function openStore(env) {
     },
     async ping() {
       await redis.ping();
+    },
+    async replaceIf(key, expect, value) {
+      const script = `
+        local raw = redis.call("GET", KEYS[1])
+        if not raw then return 0 end
+        local ok, current = pcall(cjson.decode, raw)
+        if not ok or type(current) ~= "table" then return 0 end
+        local function field(v)
+          if v == nil or v == cjson.null then return "" end
+          return tostring(v)
+        end
+        if field(current.status) == "revoked" then return 0 end
+        if field(current.device_id) ~= ARGV[1] then return 0 end
+        if field(current.activation_id) ~= ARGV[2] then return 0 end
+        redis.call("SET", KEYS[1], ARGV[3])
+        return 1
+      `;
+      const result = await redis.eval(script, 1, key, expect.device_id || "", expect.activation_id || "", value);
+      return Number(result) === 1;
     },
     disconnect() {
       stores.delete(url);
@@ -297,6 +331,16 @@ async function readRecord(store, key) {
 
 async function writeRecord(store, key, record) {
   await store.set(`lic:${keyHash(key)}`, JSON.stringify(record));
+}
+
+async function replaceRecord(store, key, expect, record) {
+  const redisKey = `lic:${keyHash(key)}`;
+  const payload = JSON.stringify(record);
+  if (typeof store.replaceIf === "function") return store.replaceIf(redisKey, expect, payload);
+  const current = await readRecord(store, key);
+  if (!sameBinding(current, expect)) return false;
+  await store.set(redisKey, payload);
+  return true;
 }
 
 function licenseError(kind) {
@@ -529,9 +573,11 @@ export async function handle(request, deps = {}) {
         if (!sameBenefit.ok) return licenseError("invalid");
         const again = await readRecord(store, licenseKey);
         if (!again || again.status === "revoked") return licenseError("revoked");
+        if (again.device_id !== deviceId || again.activation_id !== record.activation_id) return licenseError("device");
         again.last_ok = nowSec;
-        await writeRecord(store, licenseKey, again);
-        const sameDevice = grantBody(env, licenseKey, deviceId, again.activation_id, nowSec);
+        const kept = await replaceRecord(store, licenseKey, { device_id: deviceId, activation_id: record.activation_id }, again);
+        if (!kept) return licenseError("device");
+        const sameDevice = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec);
         if (!sameDevice.token) return json(503, { error: "license_signer_unconfigured" });
         return json(200, sameDevice);
       }
@@ -547,14 +593,24 @@ export async function handle(request, deps = {}) {
     if (!allowed.ok) return licenseError("invalid");
     const duringActivate = await readRecord(store, licenseKey);
     if (duringActivate?.status === "revoked") return licenseError("revoked");
-    await writeRecord(store, licenseKey, {
+    if (duringActivate?.device_id && duringActivate.device_id !== deviceId) return licenseError("device");
+    const nextRecord = {
       key: licenseKey,
       device_id: deviceId,
       activation_id: activationId,
       polar_key_id: polarKeyId,
       status: "active",
       last_ok: nowSec,
-    });
+    };
+    if (duringActivate) {
+      const kept = await replaceRecord(store, licenseKey, {
+        device_id: duringActivate.device_id,
+        activation_id: duringActivate.activation_id,
+      }, nextRecord);
+      if (!kept) return licenseError("device");
+    } else {
+      await writeRecord(store, licenseKey, nextRecord);
+    }
     const granted = grantBody(env, licenseKey, deviceId, activationId, nowSec);
     if (!granted.token) return json(503, { error: "license_signer_unconfigured" });
     return json(200, granted);
@@ -600,9 +656,11 @@ export async function handle(request, deps = {}) {
     if (!allowed.ok) return licenseError("invalid");
     const latest = await readRecord(store, licenseKey);
     if (!latest || latest.status === "revoked") return licenseError("revoked");
+    if (latest.device_id !== deviceId || latest.activation_id !== record.activation_id) return licenseError("device");
     latest.last_ok = nowSec;
-    await writeRecord(store, licenseKey, latest);
-    const granted = grantBody(env, licenseKey, deviceId, latest.activation_id, nowSec);
+    const kept = await replaceRecord(store, licenseKey, { device_id: deviceId, activation_id: record.activation_id }, latest);
+    if (!kept) return licenseError("device");
+    const granted = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec);
     if (!granted.token) return json(503, { error: "license_signer_unconfigured" });
     return json(200, granted);
   }
