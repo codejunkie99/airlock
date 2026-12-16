@@ -22,7 +22,7 @@ button,a.primary{transition:transform .2s,filter .2s,background-color .2s}
 .get:active,#watch:active,#tour:active{transform:scale(.97)}
 .intro h1,.intro p,.actions,.meta{animation:arrive .55s backwards}
 .intro p{animation-delay:.08s}.actions{animation-delay:.16s}.meta{animation-delay:.21s}
-#preview{position:relative;max-width:1020px;margin:auto;animation:arrive .7s .24s backwards;--paper:#f6f6f6;--ink:#22242a;--edge:#161d3315;--hover:#0a67ff17;--outline:#087aff;--surface:#fff}
+#preview{position:relative;max-width:1020px;margin:auto;overflow-anchor:none;animation:arrive .7s .24s backwards;--paper:#f6f6f6;--ink:#22242a;--edge:#161d3315;--hover:#0a67ff17;--outline:#087aff;--surface:#fff}
 #preview.dark{--paper:#232324;--ink:#f2f3f4;--edge:#ffffff20;--hover:#7cb5ff2b;--outline:#61a8ff;--surface:#1d1d1f}
 .mac{position:relative;background:var(--paper);color:var(--ink);box-shadow:0 25px 60px -14px #0a2b5366,0 3px 12px #11294b26,0 0 0 1px #08092122;border-radius:17px;overflow:hidden}
 .toolbar,.caption,.mobile-tabs{display:flex;align-items:center}

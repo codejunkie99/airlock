@@ -515,6 +515,35 @@ on.onchange=()=>document.querySelectorAll('[data-price]').forEach(row=>{
  row.querySelector('.back').textContent=on.checked?wait(3.99/(extra/30)):'—'
 })
 on.onchange() // browsers may restore the switch on reload
+// Hash clicks and Back/Forward. The browser often restores the hash and leaves
+// scroll at the top, and a second click on that same link then does nothing.
+if('scrollRestoration' in history)history.scrollRestoration='manual'
+function scrollToHash(behavior){
+ const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)').matches
+ const motion=behavior||(reducedMotion?'auto':'smooth')
+ const id=decodeURIComponent(location.hash.replace(/^#/,''))
+ if(!id){window.scrollTo({top:0,behavior:motion});return}
+ document.getElementById(id)?.scrollIntoView({block:'start',behavior:motion})
+}
+function followHash(){
+ scrollToHash('auto')
+ requestAnimationFrame(()=>scrollToHash('auto'))
+ setTimeout(()=>scrollToHash('auto'),60)
+}
+document.addEventListener('click',event=>{
+ const link=event.target.closest('a[href^="#"]')
+ if(!link)return
+ const href=link.getAttribute('href')
+ const id=href==='#'?'':decodeURIComponent(href.slice(1))
+ if(id&&!document.getElementById(id))return
+ event.preventDefault()
+ const next=id?'#'+id:''
+ if(location.hash!==next)history.pushState(null,'',next||location.pathname+location.search)
+ scrollToHash()
+})
+addEventListener('popstate',followHash)
+addEventListener('hashchange',followHash)
+if(location.hash)followHash()
 // Follow-along Buy button once the hero button has scrolled away.
 new IntersectionObserver(([e])=>$('.float').classList.toggle('show',!e.isIntersecting&&e.boundingClientRect.top<0)).observe($('.actions'))
 $('#copy').onclick=async()=>{
