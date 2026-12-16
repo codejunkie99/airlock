@@ -10,6 +10,8 @@ Left from review of PR #5 (`a306593`). Not fixed there so the merge would not ke
 - If a customer already has a granted tokenmaxx key, checkout can return that older key for a new purchase before the new grant arrives. The receipt page then stops polling.
 - If the order webhook and the grant webhook pass each other, neither may publish `claim:<device>`. The Mac keeps polling and does not auto-activate. The key can still be pasted from the receipt if checkout returns it.
 
-## Not defects
+## Considered and left
+
+Installer downloads (`/api/download/mac`, `/api/download/windows`, and `/api/download/file`) accept a valid, non-revoked key even when the request's device id is not the Mac's Keychain id. The receipt page uses a browser id, which is a different value. Requiring a match would block a buyer from downloading after the app activates. Updates still require the key to be bound to that Mac. A leaked key can fetch the installer until the key is revoked.
 
 `scripts/preflight.sh` parses. The Sparkle signing step in `.github/workflows/release.yml` does not contain a stray command that aborts the upload.
