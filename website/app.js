@@ -488,7 +488,6 @@ window.addEventListener('resize',()=>{
  resize()
 })
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
-document.querySelectorAll('.dl-open').forEach(b=>b.onclick=e=>{e.preventDefault();stop();$('dialog:not(#expanded)').showModal()})
 draw()
 const reveal=new IntersectionObserver(entries=>{
  for(const entry of entries)if(entry.isIntersecting){
