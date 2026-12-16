@@ -161,6 +161,7 @@ final class LicenseModel: ObservableObject {
                    statusCode != 429 {
                     LicenseStore.clearKey()
                     isUnlocked = false
+                    Updates.shared.refreshLicenseHeaders()
                 }
                 return
             }
@@ -168,6 +169,7 @@ final class LicenseModel: ObservableObject {
                 LicenseStore.clearKey()
                 isUnlocked = false
                 errorMessage = nil
+                Updates.shared.refreshLicenseHeaders()
                 return
             }
             guard let token = json["token"] as? String, let signature = json["signature"] as? String,
@@ -187,6 +189,7 @@ final class LicenseModel: ObservableObject {
             isUnlocked = LicenseStore.isUnlocked()
             scheduleExpiry()
             errorMessage = nil
+            Updates.shared.refreshLicenseHeaders()
             Updates.shared.start()
         } catch {
             if LicenseStore.isUnlocked() {

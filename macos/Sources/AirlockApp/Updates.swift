@@ -22,10 +22,19 @@ import Sparkle
               Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") is String
         else { return }
         if controller == nil {
-            controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+            // The first check fires as the updater starts. Install the license headers before that.
+            let created = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
+            controller = created
+            applyLicenseHeaders()
+            created.startUpdater()
+        } else {
+            applyLicenseHeaders()
         }
-        applyLicenseHeaders()
         objectWillChange.send()
+    }
+
+    func refreshLicenseHeaders() {
+        applyLicenseHeaders()
     }
 
     func check() {
