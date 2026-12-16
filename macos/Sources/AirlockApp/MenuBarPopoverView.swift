@@ -23,6 +23,8 @@ struct MenuBarPopoverView: View {
         let mode = appState.policy.mode
         let modeAccent = AirlockTheme.color(for: mode)
         let totals = appState.totals
+        let savings = Formatters.savedUSD(totals.estUsdSaved)
+        let summary = "\(AirlockFormat.plural(totals.estTokensSaved, singular: "token")) saved across \(AirlockFormat.plural(totals.commands, singular: "command")) · \(savings) estimated"
 
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 10) {
@@ -64,7 +66,10 @@ struct MenuBarPopoverView: View {
                         label: "Tokens saved",
                         ink: AirlockTheme.ink
                     )
-                    .help("\(AirlockFormat.plural(totals.estTokensSaved, singular: "token")) saved")
+                    .help(summary)
+                    verticalRule
+                    popoverStat(value: savings, label: "Est. saved", ink: AirlockTheme.ink)
+                        .help(appState.latestRequest.isEmpty ? summary : summary + "\n\n" + appState.latestRequest)
                     verticalRule
                     popoverStat(
                         value: AirlockFormat.compactCount(totals.secretsRedacted),
@@ -84,7 +89,7 @@ struct MenuBarPopoverView: View {
 
                 if let status = appState.status {
                     Divider().padding(.horizontal, 10)
-                    TrayActivity(points: status.activityPoints, commands: totals.commands, window: appState.windowLabel) {
+                    TrayActivity(points: status.traySavingsPoints, commands: totals.commands, window: appState.windowLabel) {
                         appState.requestedTab = .overview
                         appState.onOpenCommandCenter?()
                     }
@@ -397,7 +402,7 @@ struct MenuBarPopoverView: View {
                 .foregroundStyle(AirlockTheme.muted)
                 .lineLimit(1)
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 3)
         .frame(maxWidth: .infinity)
     }
 
@@ -415,6 +420,28 @@ struct MenuBarPopoverView: View {
         case "redacted": return "Redacted"
         case "approved": return "Approved"
         default: return action.replacingOccurrences(of: "_", with: " ").capitalized
+        }
+    }
+}
+
+extension Formatters {
+    static func savedUSD(_ amount: Double) -> String {
+        if amount > 0 && amount < 0.01 { return "<$0.01" }
+        return String(format: "$%.2f", amount)
+    }
+}
+
+extension AirlockStatusPayload {
+    var traySavingsPoints: [SparkPoint] {
+        let totals = snapshot.totals
+        // Allocate the estimate by trimmed bytes to avoid rounding tokens per bucket.
+        let rate = totals.bytesSaved > 0 ? totals.estUsdSaved / Double(totals.bytesSaved) : 0
+        return zip(activityPoints, snapshot.buckets).map { point, bucket in
+            let amount = Double(bucket.bytesSaved) * rate
+            let tokens = Formatters.compactTokens(bucket.bytesSaved / 4)
+            let label = "\(AirlockFormat.compactCount(bucket.commands)) cmds · \(Formatters.compactBytes(bucket.bytesSaved)) · \(tokens) tokens · ~\(Formatters.savedUSD(amount)) saved"
+            return SparkPoint(id: point.id, date: point.date, value: point.value,
+                              label: label, detail: point.detail, tone: point.tone)
         }
     }
 }
@@ -440,7 +467,7 @@ private struct TrayActivity: View {
                     }
                     Spacer(minLength: 2)
                     Text(hovered?.label ?? (points.isEmpty ? "No activity yet" : count))
-                        .minimumScaleFactor(0.9)
+                        .minimumScaleFactor(0.8)
                     Image(systemName: "arrow.up.right")
                         .font(.system(size: 9, weight: .medium))
                 }

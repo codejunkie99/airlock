@@ -123,6 +123,8 @@ final class AppState: ObservableObject {
     // First-run onboarding & local multi-tool usage scan state
     @Published var showOnboarding: Bool
     @Published var onboardingWindow: String = "all"
+    @Published private(set) var requestSummary: [String: [String]] = [:]
+    @Published private(set) var latestRequest = ""
     @Published var usageScan: UsageScanReport?
     @Published var isScanningUsage: Bool = false
 
@@ -303,6 +305,16 @@ final class AppState: ObservableObject {
             }
             connectedWorkspaces = workspaces
             self.status = payload
+            let meter = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/Airlock/latest-request.txt")
+            let latest = (try? String(contentsOf: meter, encoding: .utf8)) ?? ""
+            let summaryURL = meter.deletingLastPathComponent().appendingPathComponent("request-summary.json")
+            if let data = try? Data(contentsOf: summaryURL),
+               let rows = try? JSONDecoder().decode([String: [String]].self, from: data),
+               rows != self.requestSummary {
+                self.requestSummary = rows
+            }
+            if latest != self.latestRequest { self.latestRequest = latest }
             if statusUnavailable { statusUnavailable = false }
         } catch {
             let workspaces = await connections

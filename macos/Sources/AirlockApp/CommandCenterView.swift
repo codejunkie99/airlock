@@ -827,6 +827,8 @@ struct AgentsTabView: View {
                 .padding(.bottom, 4)
         }
 
+        LocalUsageCard(rows: appState.requestSummary)
+
         // Progressive Disclosure for Undetected Agents
         if !otherAgents.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
@@ -2890,5 +2892,47 @@ private struct HideIfNarrowLayout: Layout {
             anchor: .topLeading,
             proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
         )
+    }
+}
+
+private struct LocalUsageCard: View {
+    let rows: [String: [String]]
+    private let agents = [
+        ("codex", "Codex"), ("claude", "Claude Code"), ("antigravity", "Antigravity"),
+        ("opencode", "OpenCode"), ("deepseek", "DeepSeek Harness"),
+        ("hermes", "Hermes"), ("openclaw", "OpenClaw")
+    ]
+
+    var body: some View {
+        TrayCard(innerRadius: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Local token usage").airlockType(.cardTitle)
+                Text("Latest model and totals since tracking began. Estimated spend uses separate cache rates.")
+                    .airlockType(.detail)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            ForEach(agents, id: \.0) { agent in
+                GroupDivider(leadingInset: 12)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(agent.1).font(.system(size: 12, weight: .medium))
+                        Spacer()
+                        Text(rows[agent.0]?.first ?? "No usage recorded")
+                            .font(.system(size: 11))
+                            .foregroundStyle(AirlockTheme.muted)
+                    }
+                    if let details = rows[agent.0], details.count == 2 {
+                        Text(details[1])
+                            .font(.system(size: 11))
+                            .monospacedDigit()
+                            .foregroundStyle(AirlockTheme.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+            }
+        }
     }
 }
