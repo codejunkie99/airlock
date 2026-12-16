@@ -170,7 +170,7 @@ function side(name,height) {
 }
 const pickers = [
  ['all-tools','All Tools','$2.30'],['overview','Claude Code','$3.00'],['cursor','Cursor','$2.50'],
- ['codex','Codex','$2.00'],['antigravity','Antigravity','$2.25'],['claude-desktop','Claude Desktop','$3.00'],['windsurf','Windsurf','$1.85']
+ ['codex','Codex','$2.00'],['antigravity','Antigravity','$2.25'],['claude-desktop','Claude Desktop','$3.00']
 ]
 function pricing(){
  options('Pricing per million tokens',pickers.map(([key,name,rate])=>[(state.preset===key?'✓  ':'')+name+'  ·  '+rate,()=>{state.preset=key;draw()}]),330)
@@ -237,7 +237,7 @@ function agents(){
    notice('MCP example copied')
   }catch{notice('Clipboard unavailable in this browser.')}
  })
- area('Other supported agents',[245,813,255,44],[14,877,260,43],()=>notice('Windsurf is supported but absent from this demo Mac.'))
+ area('Other supported agents',[245,813,255,44],[14,877,260,43],()=>notice('Every supported agent is listed above.'))
 }
 function modeControl(inSettings=false){
  labels.forEach((text,i)=>{
@@ -394,8 +394,8 @@ function reset(){
 }
 const tour=[
  {tab:0,text:'The overview tracks savings, scrubbed secrets, and blocked commands.',before:()=>{state.period='overview';state.preset='overview'}},
- {tab:0,text:'Open a workspace to see its commands and the output Airlock trimmed.',after:()=>workspace(1)},
- {tab:1,text:'Choose which coding assistants can use Airlock.'},
+ {tab:0,text:'Open a workspace to see its commands and the output tokenmaxx trimmed.',after:()=>workspace(1)},
+ {tab:1,text:'Choose which coding assistants can use tokenmaxx.'},
  {tab:2,text:'Strict mode asks before every command that changes files.',before:()=>state.mode=1},
  {tab:2,text:'Review the flagged command. Try Block or Approve.',after:approval},
  {tab:3,text:'Inspect the file changes since an APFS checkpoint.',before:()=>state.rewind='rewind'},
@@ -438,7 +438,6 @@ function play(){
  step()
  if(!expanded.open)preview.scrollIntoView({block:'center',behavior:reduced.matches?'instant':'smooth'})
 }
-$('#watch').onclick=play
 $('#tour').onclick=()=>playing?stop():play()
 $('#theme').onclick=()=>{stop();theme(!state.dark)}
 $('#reset').onclick=reset
@@ -505,4 +504,24 @@ const graph=new IntersectionObserver(entries=>{
  }
 },{threshold:.45})
 graph.observe(stage)
+// Savings: 15% more usage. Measured 46% tool-output trim x ~30% tool share of context
+// = ~14% fewer tokens (~16% more usage), rounded down; turns saved by batching not counted.
+const on=$('#on')
+const money=n=>'$'+Math.round(n).toLocaleString('en-US')
+const plural=(n,unit)=>n+' '+unit+(n===1?'':'s')
+const wait=d=>d<1?plural(Math.ceil(d*24),'hour'):d<60?plural(Math.ceil(d),'day'):d<730?plural(Math.round(d/30),'month'):+(d/365).toFixed(1)+' years'
+on.onchange=()=>document.querySelectorAll('[data-price]').forEach(row=>{
+ const p=+row.dataset.price, extra=p*.15
+ row.querySelector('.use').innerHTML=on.checked?`${money(p+extra)} <b>+${money(extra)}</b>`:money(p)
+ row.querySelector('.back').textContent=on.checked?wait(9.99/(extra/30)):'—'
+})
+on.onchange() // browsers may restore the switch on reload
+// Follow-along Buy button once the hero button has scrolled away.
+new IntersectionObserver(([e])=>$('.float').classList.toggle('show',!e.isIntersecting&&e.boundingClientRect.top<0)).observe($('.actions'))
+$('#copy').onclick=async()=>{
+ const b=$('#copy')
+ try{await navigator.clipboard.writeText($('#setup-prompt').textContent);b.textContent='Copied'}
+ catch{b.textContent='Select the text to copy'}
+ setTimeout(()=>b.textContent='Copy',2000)
+}
 
