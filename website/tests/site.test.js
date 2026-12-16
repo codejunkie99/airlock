@@ -22,6 +22,17 @@ test("public installer files are gone and the site calls the API host", async ()
   assert.match(success, /https:\/\/api\.tokenmaxx\.pro/);
 });
 
+test("section links scroll again when the hash is already set", async () => {
+  const app = await readFile(new URL("../app.js", import.meta.url), "utf8");
+  assert.match(app, /scrollRestoration/);
+  assert.match(app, /addEventListener\('popstate',followHash\)/);
+  assert.match(app, /location\.hash!==next\)history\.pushState/);
+  assert.match(app, /event\.metaKey\|\|event\.ctrlKey\|\|event\.shiftKey\|\|event\.altKey/);
+  assert.match(app, /try\{return decodeURIComponent\(raw\)\}/);
+  assert.match(app, /catch\{return null\}/);
+  assert.match(app, /scrollIntoView\(\{block:'start'/);
+});
+
 test("a Mac-only publish keeps the Windows installer already in the manifest", () => {
   const previous = { version: "1.0.0", windows: { blob_path: "releases/1.0.0/tokenmaxx.exe", sha256: "abc", size: 9 } };
   const next = withPreviousWindows({ version: "1.0.1", mac: { blob_path: "releases/1.0.1/app.dmg" }, windows: null }, previous);

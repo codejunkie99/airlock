@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 VERSION="${AIRLOCK_VERSION:-}"
+VERSION="${VERSION#v}"
 if [[ -z "$VERSION" ]]; then
   if tag="$(git -C "$ROOT_DIR" describe --tags --exact-match 2>/dev/null)"; then
     VERSION="${tag#v}"

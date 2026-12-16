@@ -92,10 +92,24 @@ jobs:
                   proc.kill()
           PY
 
+      - name: Import Developer ID certificate
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: ./scripts/import-signing-cert.sh
+
       - name: Package tokenmaxx.app DMG, CLI binary, THIRD_PARTY_LICENSES & SHA256SUMS
         shell: bash
+        env:
+          AIRLOCK_VERSION: ${{ github.ref_name }}
         run: |
           set -euo pipefail
+          if [[ "$AIRLOCK_VERSION" == v* ]]; then
+            export AIRLOCK_VERSION="${AIRLOCK_VERSION#v}"
+          else
+            unset AIRLOCK_VERSION
+          fi
           mkdir -p "$HOME/Downloads"
           ./scripts/build-mac-app.sh
           cp target/release/airlock dist/airlock-macos-arm64
@@ -105,6 +119,15 @@ jobs:
             shasum -a 256 tokenmaxx-*-arm64.dmg airlock-macos-arm64 > SHA256SUMS.txt
           )
           cat dist/SHA256SUMS.txt
+
+      - name: Notarize and staple
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          AIRLOCK_VERSION: ${{ github.ref_name }}
+        run: ./scripts/notarize-release.sh
 
       - name: Sign the disk image for Sparkle
         if: startsWith(github.ref, 'refs/tags/v')
@@ -139,4 +162,5 @@ jobs:
           AIRLOCK_VERSION: ${{ github.ref_name }}
           RELEASE_DIST: ${{ github.workspace }}/dist
           SPARKLE_ED_SIGNATURE: ${{ env.SPARKLE_ED_SIGNATURE }}
+          AIRLOCK_NOTARIZED: ${{ env.AIRLOCK_NOTARIZED }}
         run: npm ci && node scripts/upload-release.mjs
