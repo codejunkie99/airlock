@@ -37,6 +37,8 @@ else
   exit 0
 fi
 
-export AIRLOCK_REQUIRE_GATEKEEPER=1
-./scripts/sign-mac-app.sh "$APP" "$IDENTITY"
+echo "==> codesign --verify --strict --deep"
+codesign --verify --strict --deep --verbose=2 "$APP"
+echo "==> spctl -a -vv"
+spctl -a -vv --type execute "$APP"
 echo "Notarized and stapled $DMG"

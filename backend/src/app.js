@@ -167,14 +167,13 @@ export function verifyWebhook(raw, headers, secret, nowSec = Math.floor(Date.now
   if (!id || !ts || !sigHeader || !secret) return false;
   const tsNum = Number(ts);
   if (!Number.isFinite(tsNum) || Math.abs(nowSec - tsNum) > 300) return false;
-  let key;
-  if (secret.startsWith("whsec_")) key = Buffer.from(secret.slice(6), "base64");
-  else key = Buffer.from(secret);
-  const expected = createHmac("sha256", key).update(`${id}.${ts}.${raw}`).digest("base64");
+  const keys = secret.startsWith("whsec_")
+    ? [Buffer.from(secret.slice(6), "base64"), Buffer.from(secret)]
+    : [Buffer.from(secret)];
   const parts = sigHeader.split(" ").map((p) => p.trim()).filter(Boolean);
   return parts.some((part) => {
     const value = part.startsWith("v1,") ? part.slice(3) : part;
-    return safeEqual(value, expected);
+    return keys.some((key) => safeEqual(value, createHmac("sha256", key).update(`${id}.${ts}.${raw}`).digest("base64")));
   });
 }
 

@@ -2,8 +2,8 @@
 # Sign a tokenmaxx.app that embeds Sparkle. Sign inside-out. Do not pass --deep.
 # Developer ID + hardened runtime + timestamp when that identity is in the keychain.
 # Ad-hoc otherwise, so a machine without the cert can still build. Gatekeeper
-# assessment is always run; it is required only when AIRLOCK_REQUIRE_GATEKEEPER=1
-# (set by scripts/release-mac.sh after notarization and stapling).
+# assessment is always run; it is required only when AIRLOCK_REQUIRE_GATEKEEPER=1.
+# release-mac.sh verifies Gatekeeper itself after stapling and does not sign again.
 set -euo pipefail
 
 APP="${1:-}"

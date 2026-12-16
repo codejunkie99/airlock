@@ -436,6 +436,9 @@ test("webhook verifier rejects a swapped body", () => {
   const headers = { "webhook-id": id, "webhook-timestamp": ts, "webhook-signature": `v1,${sig}` };
   assert.equal(verifyWebhook(raw, headers, SECRET, 1700000000), true);
   assert.equal(verifyWebhook(raw + " ", headers, SECRET, 1700000000), false);
+  const legacy = createHmac("sha256", Buffer.from(SECRET)).update(`${id}.${ts}.${raw}`).digest("base64");
+  const legacyHeaders = { "webhook-id": id, "webhook-timestamp": ts, "webhook-signature": `v1,${legacy}` };
+  assert.equal(verifyWebhook(raw, legacyHeaders, SECRET, 1700000000), true);
 });
 
 test("the public API host defaults to api.tokenmaxx.pro", () => {
