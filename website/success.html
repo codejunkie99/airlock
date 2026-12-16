@@ -61,9 +61,9 @@
   var tries=0;
   async function loadKey(){
     if(!checkout){err.hidden=false;err.textContent='This page needs the checkout id from Polar.';return}
-    var data={};
+    var data={}, res;
     try{
-      var res=await fetch(API+'/api/checkout?checkout_id='+encodeURIComponent(checkout));
+      res=await fetch(API+'/api/checkout?checkout_id='+encodeURIComponent(checkout));
       data=await res.json().catch(function(){return{}});
     }catch(e){
       tries+=1;
@@ -79,11 +79,11 @@
       return;
     }
     if(data.status==='revoked'){err.hidden=false;err.textContent='This purchase was refunded.';return}
-    if(data.status==='succeeded'||data.status){
+    if(!res.ok||data.status==='succeeded'||data.status){
       tries+=1;
       if(tries<30){setTimeout(loadKey,2000);return}
     }
-    err.hidden=false;err.textContent=data.status==='succeeded'?'The license key is not ready yet. Refresh this page.':'Payment is not confirmed yet.';
+    err.hidden=false;err.textContent=!res.ok?'The license server is not reachable. Refresh this page.':data.status==='succeeded'?'The license key is not ready yet. Refresh this page.':'Payment is not confirmed yet.';
   }
   document.getElementById('copy-key').onclick=function(){navigator.clipboard.writeText(keyEl.textContent)};
   async function download(platform){
