@@ -2099,6 +2099,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        Updates.shared.start()
+        LicenseModel.shared.refresh()
         NSApp.setActivationPolicy(.accessory)
         appState.applyAppearance()
 
@@ -2128,7 +2130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Task {
             try? await Task.sleep(for: .milliseconds(450))
             if !CommandLine.arguments.contains("--background")
-                && (appState.preferences.openWindowOnLaunch || appState.showOnboarding) {
+                && (appState.preferences.openWindowOnLaunch || appState.showOnboarding || !LicenseModel.shared.isUnlocked) {
                 center.show()
             }
         }
@@ -2138,6 +2140,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appState.stopPolling()
         appState.denyAllPendingOnShutdown()
         socketServer?.stop()
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        for url in urls { LicenseModel.shared.handle(url: url) }
+        commandCenterController?.show()
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {

@@ -1,32 +1,14 @@
 {
-  "headers": [
-    {
-      "source": "/tokenmaxx-1.0.0-arm64.dmg",
-      "headers": [
-        {
-          "key": "Content-Disposition",
-          "value": "attachment; filename=tokenmaxx-1.0.0-arm64.dmg"
-        }
-      ]
-    },
-    {
-      "source": "/tokenmaxx-Windows-x64.zip",
-      "headers": [
-        {
-          "key": "Content-Disposition",
-          "value": "attachment; filename=tokenmaxx-Windows-x64.zip"
-        },
-        {
-          "key": "Cache-Control",
-          "value": "public, max-age=0, must-revalidate"
-        }
-      ]
-    }
+  "redirects": [
+    { "source": "/tokenmaxx-1.0.0-arm64.dmg", "destination": "/", "permanent": true },
+    { "source": "/tokenmaxx-Windows-x64.zip", "destination": "/", "permanent": true },
+    { "source": "/tokenmaxx-:file(.*\\.dmg)", "destination": "/", "permanent": true },
+    { "source": "/tokenmaxx-:file(.*\\.zip)", "destination": "/", "permanent": true },
+    { "source": "/tokenmaxx-:file(.*\\.exe)", "destination": "/", "permanent": true }
   ],
   "rewrites": [
-    {
-      "source": "/success",
-      "destination": "/success.html"
-    }
+    { "source": "/success", "destination": "/success.html" },
+    { "source": "/download", "destination": "/download.html" },
+    { "source": "/api/update/appcast.xml", "destination": "/api/update/appcast" }
   ]
 }

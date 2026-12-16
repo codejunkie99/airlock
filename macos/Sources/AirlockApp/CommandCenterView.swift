@@ -35,10 +35,14 @@ struct CommandCenterView: View {
     @StateObject private var projectSearch = ProjectSearch()
     @State private var workspaceRoute: WorkspaceRoute?
     @State private var revealFence = false
+    @ObservedObject private var license = LicenseModel.shared
 
     var body: some View {
         ZStack {
-            if appState.showOnboarding {
+            if appState.servicesEnabled && !license.isUnlocked {
+                ActivationView(model: license)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            } else if appState.showOnboarding {
                 OnboardingFlowView(appState: appState)
                     .transition(.opacity)
             } else {

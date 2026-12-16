@@ -5,6 +5,8 @@ struct SettingsTabView: View {
     @ObservedObject var appState: AppState
     var initialSection: SettingsSection = .general
     @Environment(\.airlockContentWidth) private var contentWidth
+    @ObservedObject private var updates = Updates.shared
+    @ObservedObject private var license = LicenseModel.shared
 
     @State private var section: SettingsSection
     @State private var licenseInput: String = ""
@@ -89,6 +91,8 @@ struct SettingsTabView: View {
             hudSection
         case .protection:
             protectionSection
+        case .license:
+            licenseSection
         case .system:
             systemSection
         }
@@ -242,6 +246,60 @@ struct SettingsTabView: View {
                 }
                 .buttonStyle(QuietSecondaryButtonStyle())
                 .fixedSize()
+            }
+
+            GroupDivider(leadingInset: 42)
+
+            settingsRow(
+                icon: "arrow.down.circle",
+                title: "Updates",
+                subtitle: updates.isAvailable
+                    ? "tokenmaxx \(Updates.version)" + (updates.pending.map { ". \($0) is available." } ?? "")
+                    : "tokenmaxx \(Updates.version). This build updates manually."
+            ) {
+                Button("Check now") {
+                    updates.check()
+                }
+                .buttonStyle(QuietSecondaryButtonStyle())
+                .fixedSize()
+                .disabled(!updates.isAvailable)
+            }
+
+            if updates.isAvailable {
+                GroupDivider(leadingInset: 42)
+
+                settingsRow(
+                    icon: "clock.arrow.circlepath",
+                    title: "Check for updates automatically",
+                    subtitle: "Look for a newer tokenmaxx in the background."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { updates.checksAutomatically },
+                        set: { updates.checksAutomatically = $0 }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(AirlockTheme.accent)
+                }
+
+                GroupDivider(leadingInset: 42)
+
+                settingsRow(
+                    icon: "square.and.arrow.down",
+                    title: "Install updates automatically",
+                    subtitle: "Download and install new versions without asking."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { updates.installsAutomatically },
+                        set: { updates.installsAutomatically = $0 }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(AirlockTheme.accent)
+                    .disabled(!updates.checksAutomatically)
+                }
             }
         }
         .onAppear {
@@ -626,6 +684,28 @@ struct SettingsTabView: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .tint(AirlockTheme.accent)
+            }
+        }
+    }
+
+    // MARK: - License
+
+    @ViewBuilder
+    private var licenseSection: some View {
+        TrayCard(innerRadius: 12) {
+            Text(license.isUnlocked ? "License active on this Mac." : "No license on this Mac.")
+                .airlockType(.cardTitle)
+                .padding(10)
+        } content: {
+            settingsRow(
+                icon: "key.horizontal",
+                title: "This Mac",
+                subtitle: license.isUnlocked ? "Revalidated against the signed license token." : "Activate from the lock screen."
+            ) {
+                if license.isUnlocked {
+                    Button("Deactivate") { license.deactivate() }
+                        .buttonStyle(QuietSecondaryButtonStyle())
+                }
             }
         }
     }

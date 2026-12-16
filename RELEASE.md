@@ -1,0 +1,92 @@
+# Shipping tokenmaxx
+
+The marketing site is the `website/` directory. Production is the Vercel project `tokenmaxx` (`prj_dIcYU0R2ZeAmGJCjR6bs6QuNUsQu`) on team `serein-az`, root directory `website`. Do not connect Vercel Git from this repo until you mean to; a deploy of an old `main` would roll the live site back.
+
+## Deploy the site from Git
+
+1. Vercel → team serein-az → project tokenmaxx → Settings → Git.
+2. Connect GitHub `codejunkie99/airlock`.
+3. Root directory: `website`. Production branch: `main`.
+4. Leave framework preset as Other. The `api/` folder is the serverless functions.
+
+Until that connection exists, deploy by hand from `main` with the Vercel CLI, root `website`.
+
+## Ship an update
+
+1. Set the secrets below. A tag build without them does not publish an installer.
+2. Tag `vX.Y.Z` (semver, greater than the last tag). `CFBundleVersion` and `CFBundleShortVersionString` are that version with the leading `v` removed, so they increase when tags do.
+3. The macOS release job signs with Developer ID, notarizes, staples, runs Sparkle `sign_update`, uploads the dmg to the private Blob store `tokenmaxx-releases`, and writes `releases/latest.json`. Installed copies that already have a license pick it up from `https://tokenmaxx.pro/api/update/appcast.xml`.
+
+People on the old ad-hoc 1.0.0 build cannot Sparkle-update. They download once from the success page after buying, then later builds update themselves.
+
+## Mac signing
+
+Export the Developer ID Application certificate for Arnav Das (team `Z4TS3CNN32`):
+
+1. Keychain Access → login → My Certificates → "Developer ID Application: Arnav Das (Z4TS3CNN32)".
+2. Reveal the private key. Export both as a `.p12`. Set an export password.
+3. `base64 < Certificates.p12 | pbcopy` and store it as `MACOS_CERT_P12_BASE64`. The export password is `MACOS_CERT_PASSWORD`.
+
+Notarization, pick one:
+
+- Apple ID: `APPLE_ID` and `APPLE_APP_SPECIFIC_PASSWORD` (appleid.apple.com → app-specific password), plus `APPLE_TEAM_ID=Z4TS3CNN32`.
+- Or App Store Connect API: `ASC_KEY_ID`, `ASC_ISSUER_ID`, and `ASC_KEY_P8_BASE64` (base64 of the `.p8`).
+
+Local equivalent, after the app is built:
+
+```bash
+./scripts/release-mac.sh
+```
+
+That script signs with the keychain identity, notarizes, staples, then runs `codesign --verify --strict --deep` and `spctl -a -vv`.
+
+Sparkle keys:
+
+```bash
+# On a Mac, from the Sparkle 2.10.0 tools:
+./bin/generate_keys
+```
+
+Put the printed public key in `macos/SUPublicEDKey` (one line, no whitespace). Put the exported private seed in `SPARKLE_ED_PRIVATE_KEY`. The copy checked in matches the seed generated for this rollout; paste that seed into the secret or generate a new pair and replace the public key before tagging.
+
+The app is not sandboxed (`com.apple.security.app-sandbox` is not set). `SUEnableInstallerLauncherService` is YES. `SUEnableDownloaderService` is omitted on purpose.
+
+## Secrets
+
+Set these on the Vercel project (Production) unless noted as GitHub Actions.
+
+| Name | Where | If missing |
+| --- | --- | --- |
+| `POLAR_ACCESS_TOKEN` | Vercel | Checkout creation returns 503. Nothing is sold from the API. |
+| `POLAR_WEBHOOK_SECRET` | Vercel | `POST /api/polar/webhook` returns 503. Refunds are not applied until this is set. |
+| `POLAR_ORG_ID` | Vercel | Defaults to Serein `9966c546-d05b-4d81-9173-fcf8bc053220`. |
+| `POLAR_PRODUCT_ID` | Vercel | Defaults to production `46a832d9-3ecd-4ae8-835b-13d0c5a636f2` ($3.99). Sandbox product is `7dc5f009-57be-4f19-b237-2a1c0ca4bd76`. |
+| `POLAR_ENVIRONMENT` | Vercel | `sandbox` or omit for production. |
+| `BLOB_READ_WRITE_TOKEN` | Vercel and GitHub Actions | Download and update URLs return 503. No installer bytes are returned. |
+| `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL` / `KV_REST_API_TOKEN`) | Vercel | License, download, webhook, and update routes return 503. |
+| `DOWNLOAD_SIGNING_SECRET` | Vercel | Signed download URLs are not issued (503). |
+| `LICENSE_TOKEN_PRIVATE_KEY` | Vercel | Activate and validate return 503 after Polar accepts the key. The app will not unlock. Base64 of the 32-byte Ed25519 seed. The matching public key is `2rpvdaYq+JZMdh7nitNOtNe93n9os1xzPfBa6FzfOkw=`. |
+| `SPARKLE_ED_PRIVATE_KEY` | GitHub Actions | `sign_update` cannot sign the dmg, so the appcast has no `sparkle:edSignature` and Sparkle will reject the update. |
+| `MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `APPLE_TEAM_ID` | GitHub Actions | The tag job cannot sign or notarize. |
+| `APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD`, or `ASC_KEY_ID` + `ASC_ISSUER_ID` + `ASC_KEY_P8_BASE64` | GitHub Actions | Notarization does not run. |
+| `POLAR_CUSTOMER_PORTAL_URL` | Vercel | Defaults to `https://polar.sh/serein/portal`. |
+| Windows code-signing cert | GitHub Actions, optional | Windows artifacts stay unsigned. SmartScreen steps stay on the success page. |
+
+No Polar sandbox token was available in this environment, so a live sandbox purchase was not run. With `POLAR_ENVIRONMENT=sandbox`, `POLAR_ACCESS_TOKEN` from the sandbox org, and `POLAR_PRODUCT_ID=7dc5f009-57be-4f19-b237-2a1c0ca4bd76`, card `4242 4242 4242 4242` completes a sandbox checkout.
+
+## Bypass audit
+
+| Path | Status |
+| --- | --- |
+| Public `/tokenmaxx-1.0.0-arm64.dmg` and `/tokenmaxx-Windows-x64.zip` | Closed in code. The files are deleted. `vercel.json` redirects those paths, and other `tokenmaxx-*.dmg/zip/exe` paths, to `/`. Homepage and research pages do not link to them. |
+| Shared download link | Closed in code for the gate URL: HMAC, 5-minute TTL, bound to the key hash and device id, re-checked for revocation on use. Residual: after the gate redirects, the Blob URL itself can be replayed until that same 5-minute TTL, including for a few minutes after a refund. |
+| Key sharing | Closed in code once a device is bound: Polar activation limit is 1 and the server rejects a second device. Residual: before the first activation, another person with the key can activate it. |
+| Offline edit or patched app | Closed in code for editing the grace file: the grace token is Ed25519-signed and the app rejects a bad signature or an expired `valid_until` (7 days). Residual: a determined person can patch the binary to skip the check. Hardened runtime, notarization, and server-gated updates raise that cost. They do not make a desktop app uncrackable. The Rust engine in debug builds does not enforce the license so tests can run; release builds are the ones that ship. |
+| Refund or chargeback | Closed in code when `POLAR_WEBHOOK_SECRET` and Redis are set: `order.refunded`, refund events, and `benefit_grant.revoked` mark the key revoked and the next validate returns 403. Closed by config until those secrets exist (the webhook returns 503 and does not pretend to record the refund). |
+| Webhook spoofing | Closed in code. The Standard Webhooks signature is required. A bad signature returns 403. |
+| Update feed | Closed in code. `/api/update/appcast.xml` and the JSON feed return 401 without a valid key bound to that device. |
+| API abuse | Closed in code. Activate is limited to 15 requests per 10 minutes per IP, validate to 60. Tests cover the activate limit. |
+
+## Windows
+
+The tao/wry `tokenmaxx.exe` GUI source is not in this repo. Windows license and update behavior for the engine is the JSON feed at `/api/update/windows/{arch}/{version}` (sha256, signed URL, same key and device rules). A full swap-and-relaunch shell needs the missing GUI project. The success page still tells unsigned Windows users about SmartScreen.

@@ -2,7 +2,14 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="1.0.0"
+VERSION="${AIRLOCK_VERSION:-}"
+if [[ -z "$VERSION" ]]; then
+  if tag="$(git -C "$ROOT_DIR" describe --tags --exact-match 2>/dev/null)"; then
+    VERSION="${tag#v}"
+  else
+    VERSION="1.0.0"
+  fi
+fi
 APP_NAME="tokenmaxx"
 DIST_DIR="$ROOT_DIR/dist"
 APP_BUNDLE="$DIST_DIR/${APP_NAME}.app"
@@ -92,7 +99,26 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundleShortVersionString</key>
     <string>${VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${VERSION}</string>
+    <key>SUFeedURL</key>
+    <string>https://tokenmaxx.pro/api/update/appcast.xml</string>
+    <key>SUPublicEDKey</key>
+    <string>$(tr -d '[:space:]' < "$ROOT_DIR/macos/SUPublicEDKey")</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>SUAutomaticallyUpdate</key>
+    <true/>
+    <key>SUEnableInstallerLauncherService</key>
+    <true/>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.airlock.mac.activate</string>
+            <key>CFBundleURLSchemes</key>
+            <array><string>airlock</string></array>
+        </dict>
+    </array>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>LSUIElement</key>
@@ -105,9 +131,20 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-echo "==> [5/6] Signing ${APP_NAME}.app (ad-hoc)..."
-codesign --force --deep --sign - "$APP_BUNDLE"
-codesign --verify --deep --strict "$APP_BUNDLE"
+SPARKLE_FW="$(find "$ROOT_DIR/macos/.build" -type d -name Sparkle.framework -print -quit)"
+if [[ -z "$SPARKLE_FW" ]]; then
+  echo "Sparkle.framework was not found under macos/.build. Run swift build so the package is resolved." >&2
+  exit 1
+fi
+echo "==> Embedding Sparkle.framework from $SPARKLE_FW"
+mkdir -p "$APP_BUNDLE/Contents/Frameworks"
+ditto "$SPARKLE_FW" "$APP_BUNDLE/Contents/Frameworks/Sparkle.framework"
+if ! otool -l "$APP_BUNDLE/Contents/MacOS/$APP_NAME" | grep -q '@executable_path/../Frameworks'; then
+  install_name_tool -add_rpath @executable_path/../Frameworks "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+fi
+
+echo "==> [5/6] Signing ${APP_NAME}.app inside-out (no --deep)..."
+"$ROOT_DIR/scripts/sign-mac-app.sh" "$APP_BUNDLE"
 
 if [[ "$FAST_UI" -eq 1 ]]; then
   echo "==> [6/6] Skipping DMG packaging (--fast)"

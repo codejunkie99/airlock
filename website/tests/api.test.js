@@ -1,0 +1,237 @@
+import assert from "node:assert/strict";
+import { createHash, createHmac } from "node:crypto";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import test from "node:test";
+import {
+  createMemoryStore,
+  handle,
+  publicKeyFromSeed,
+  signLicenseToken,
+  verifyLicenseToken,
+  verifyWebhook,
+} from "../lib/app.js";
+
+const SEED = Buffer.alloc(32, 7).toString("base64");
+const SECRET = "whsec_" + Buffer.from("test-webhook-secret-32b-pad!!").toString("base64");
+const DOWNLOAD_SECRET = "download-signing-secret";
+
+function polarMock(state) {
+  return {
+    async activate({ key, deviceId }) {
+      if (key === "missing-key") return { status: 404, json: { error: "ResourceNotFound" } };
+      if (state.activations >= 1 && state.device !== deviceId) return { status: 403, json: { error: "NotPermitted" } };
+      state.activations += 1;
+      state.device = deviceId;
+      return { status: 200, json: { id: "act-1", license_key_id: "lk-1", license_key: { status: "granted" } } };
+    },
+    async validate({ key, deviceId }) {
+      if (state.revoked) return { status: 403, json: { error: "NotPermitted" } };
+      if (key === "missing-key") return { status: 404, json: {} };
+      if (state.device && deviceId && state.device !== deviceId) return { status: 404, json: {} };
+      return { status: 200, json: { status: "granted" } };
+    },
+    async deactivate() {
+      state.activations = 0;
+      state.device = null;
+      return { status: 204, json: null };
+    },
+    async createCheckout() {
+      return { status: 200, json: { id: "chk_1", url: "https://buy.polar.sh/test" } };
+    },
+    async getCheckout() {
+      return { status: 200, json: { status: "succeeded", customer_id: "cus_1" } };
+    },
+    async listKeys() {
+      return { status: 200, json: { items: [{ id: "lk-1", key: "GOOD-KEY", status: "granted" }] } };
+    },
+    async revokeKey() {
+      state.revoked = true;
+      return { status: 200, json: { status: "revoked" } };
+    },
+  };
+}
+
+function ctx(extra = {}) {
+  const state = { activations: 0, device: null, revoked: false };
+  return {
+    store: createMemoryStore(),
+    polar: polarMock(state),
+    state,
+    env: {
+      LICENSE_TOKEN_PRIVATE_KEY: SEED,
+      DOWNLOAD_SIGNING_SECRET: DOWNLOAD_SECRET,
+      POLAR_WEBHOOK_SECRET: SECRET,
+      ...extra.env,
+    },
+    now: extra.now,
+  };
+}
+
+async function call(c, method, pathname, { body, headers, query } = {}) {
+  const q = query ? `?${new URLSearchParams(query)}` : "";
+  return handle({ method, url: pathname + q, headers: headers || {}, body: body || {}, ip: "127.0.0.1" }, c);
+}
+
+test("valid key activates, validates, and returns a signed grace token", async () => {
+  const c = ctx();
+  const activated = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(activated.status, 200);
+  assert.equal(activated.json.ok, true);
+  assert.equal(activated.json.activation_id, "act-1");
+  const pub = publicKeyFromSeed(SEED);
+  assert.equal(verifyLicenseToken(pub, activated.json.token, activated.json.signature), true);
+  const validated = await call(c, "POST", "/api/license/validate", {
+    body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "act-1" },
+  });
+  assert.equal(validated.status, 200);
+  assert.equal(validated.json.status, "granted");
+});
+
+test("missing key is 401", async () => {
+  const c = ctx();
+  const res = await call(c, "POST", "/api/license/activate", { body: { device_id: "dev-a" } });
+  assert.equal(res.status, 401);
+  assert.equal(res.json.error, "missing_key");
+});
+
+test("invalid key is 401", async () => {
+  const c = ctx();
+  const res = await call(c, "POST", "/api/license/activate", { body: { key: "missing-key", device_id: "dev-a" } });
+  assert.equal(res.status, 401);
+  assert.equal(res.json.error, "invalid_key");
+});
+
+test("second device is rejected by the server", async () => {
+  const c = ctx();
+  const first = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(first.status, 200);
+  c.polar.activate = async () => ({ status: 200, json: { id: "act-2" } });
+  const second = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-b" } });
+  assert.equal(second.status, 403);
+  assert.equal(second.json.error, "device_mismatch");
+});
+
+test("expired signed download URL is 403 and a fresh URL is tied to the key", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "airlock-dl-"));
+  await writeFile(path.join(dir, "tokenmaxx.dmg"), "dmg-bytes");
+  const c = ctx({ env: { LOCAL_RELEASE_DIR: dir } });
+  c.manifest = {
+    version: "1.0.1",
+    mac: { blob_path: "releases/tokenmaxx.dmg", filename: "tokenmaxx.dmg", sha256: "abc", size: 9, signed: true, notarized: true, ed_signature: "sig" },
+  };
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const issued = await call(c, "GET", "/api/download/mac", { headers: { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "dev-a" } });
+  assert.equal(issued.status, 200);
+  assert.match(issued.json.url, /kh=/);
+  const issuedUrl = new URL(issued.json.url);
+  const file = await handle({
+    method: "GET",
+    url: issuedUrl.pathname + issuedUrl.search,
+    headers: {},
+  }, { ...c, now: () => Math.floor(Date.now() / 1000) + 1000 });
+  assert.equal(file.status, 403);
+  assert.equal(file.json.error, "expired_url");
+  const fresh = await handle({ method: "GET", url: issuedUrl.pathname + issuedUrl.search, headers: {} }, c);
+  assert.equal(fresh.status, 200);
+  assert.equal(Buffer.from(fresh.raw).toString(), "dmg-bytes");
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("webhook with a bad signature is 403", async () => {
+  const c = ctx();
+  const res = await handle({
+    method: "POST",
+    url: "/api/polar/webhook",
+    headers: { "webhook-id": "msg_1", "webhook-timestamp": String(Math.floor(Date.now() / 1000)), "webhook-signature": "v1,aaaa" },
+    rawBody: JSON.stringify({ type: "order.paid", data: {} }),
+  }, c);
+  assert.equal(res.status, 403);
+});
+
+test("signed webhook refund revokes the key and the next validate locks", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const hash = createHash("sha256").update("GOOD-KEY").digest("hex");
+  const record = JSON.parse(await c.store.get(`lic:${hash}`));
+  record.customer_id = "cus_1";
+  record.polar_key_id = "lk-1";
+  await c.store.set(`lic:${hash}`, JSON.stringify(record));
+  await c.store.set("customer-keys:cus_1", JSON.stringify(["GOOD-KEY"]));
+  const raw = JSON.stringify({ type: "order.refunded", data: { id: "ord_1", customer_id: "cus_1", refunded_amount: 399 } });
+  const ts = String(Math.floor(Date.now() / 1000));
+  const id = "msg_refund";
+  const key = Buffer.from(SECRET.slice(6), "base64");
+  const sig = createHmac("sha256", key).update(`${id}.${ts}.${raw}`).digest("base64");
+  const hook = await handle({
+    method: "POST",
+    url: "/api/polar/webhook",
+    headers: { "webhook-id": id, "webhook-timestamp": ts, "webhook-signature": `v1,${sig}` },
+    rawBody: raw,
+  }, c);
+  assert.equal(hook.status, 202);
+  const validated = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(validated.status, 403);
+  assert.equal(validated.json.error, "revoked");
+});
+
+test("update feed is 401 without a key and returns edSignature when authorized", async () => {
+  const c = ctx();
+  const missing = await call(c, "GET", "/api/update/appcast.xml");
+  assert.equal(missing.status, 401);
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  c.manifest = {
+    version: "1.0.1",
+    build: "1.0.1",
+    notes: "fix",
+    mac: { blob_path: "releases/app.dmg", sha256: "ff", size: 42, ed_signature: "edsig", filename: "app.dmg", signed: true, notarized: true },
+  };
+  const feed = await call(c, "GET", "/api/update/appcast.xml", {
+    headers: { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "dev-a" },
+  });
+  assert.equal(feed.status, 200);
+  assert.match(feed.text, /sparkle:edSignature="edsig"/);
+  assert.match(feed.text, /length="42"/);
+  const other = await call(c, "GET", "/api/update/appcast.xml", {
+    headers: { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "dev-b" },
+  });
+  assert.equal(other.status, 401);
+});
+
+test("a tampered license token does not verify", () => {
+  const token = signLicenseToken(SEED, { deviceId: "dev-a", key: "GOOD-KEY", validUntil: 9999999999 });
+  const pub = publicKeyFromSeed(SEED);
+  assert.equal(verifyLicenseToken(pub, token.token, token.signature), true);
+  assert.equal(verifyLicenseToken(pub, token.token.replace("dev-a", "dev-b"), token.signature), false);
+});
+
+test("webhook verifier rejects a swapped body", () => {
+  const raw = "{\"type\":\"order.paid\"}";
+  const ts = "1700000000";
+  const id = "msg_x";
+  const key = Buffer.from(SECRET.slice(6), "base64");
+  const sig = createHmac("sha256", key).update(`${id}.${ts}.${raw}`).digest("base64");
+  const headers = { "webhook-id": id, "webhook-timestamp": ts, "webhook-signature": `v1,${sig}` };
+  assert.equal(verifyWebhook(raw, headers, SECRET, 1700000000), true);
+  assert.equal(verifyWebhook(raw + " ", headers, SECRET, 1700000000), false);
+});
+
+test("public installer files are not in the site and old URLs redirect", async () => {
+  const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
+  const sources = (vercel.redirects || []).map((row) => row.source);
+  assert.ok(sources.includes("/tokenmaxx-1.0.0-arm64.dmg"));
+  assert.ok(sources.includes("/tokenmaxx-Windows-x64.zip"));
+  const { access } = await import("node:fs/promises");
+  await assert.rejects(access(new URL("../tokenmaxx-1.0.0-arm64.dmg", import.meta.url)));
+  await assert.rejects(access(new URL("../tokenmaxx-Windows-x64.zip", import.meta.url)));
+});
+
+test("activate is rate limited", async () => {
+  const c = ctx();
+  let last;
+  for (let i = 0; i < 16; i++) {
+    last = await call(c, "POST", "/api/license/activate", { body: { key: "missing-key", device_id: "dev-a" } });
+  }
+  assert.equal(last.status, 429);
+});
