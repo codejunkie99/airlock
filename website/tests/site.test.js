@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { withPreviousWindows } from "../scripts/upload-release.mjs";
 
 test("public installer files are gone and the site calls the API host", async () => {
   const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
@@ -19,4 +20,12 @@ test("public installer files are gone and the site calls the API host", async ()
     assert.equal(html.includes('href="tokenmaxx-'), false);
   }
   assert.match(success, /https:\/\/api\.tokenmaxx\.pro/);
+});
+
+test("a Mac-only publish keeps the Windows installer already in the manifest", () => {
+  const previous = { version: "1.0.0", windows: { blob_path: "releases/1.0.0/tokenmaxx.exe", sha256: "abc", size: 9 } };
+  const next = withPreviousWindows({ version: "1.0.1", mac: { blob_path: "releases/1.0.1/app.dmg" }, windows: null }, previous);
+  assert.equal(next.windows.blob_path, "releases/1.0.0/tokenmaxx.exe");
+  const replaced = withPreviousWindows({ version: "1.0.1", windows: { blob_path: "releases/1.0.1/new.exe" } }, previous);
+  assert.equal(replaced.windows.blob_path, "releases/1.0.1/new.exe");
 });
