@@ -90,3 +90,52 @@ Run `airlock doctor` on your Mac to benchmark built-in latency, 12x parallel bur
 - [`BENCHMARKS.md`](BENCHMARKS.md): Local profiler guide, `smart_digest` distillation numbers, and caveats
 - [`AGENTS.md`](AGENTS.md) / [`CONTRIBUTING.md`](CONTRIBUTING.md): Architecture map, invariants, and verification checks
 - [`llms.txt`](llms.txt): Compact machine-readable repository index
+
+## Local usage and tray savings on macOS
+
+The tray shows estimated USD savings alongside trimmed tokens. Hover over
+the activity graph for an interval or over the dollar amount for the latest
+linked Codex request. The Agents tab lists usage separately from MCP setup.
+
+After installing the app and its Airlock engine, run these commands from
+the repository root to enable the optional per-user services. They require
+macOS with Python 3 at `/usr/bin/python3`.
+
+```sh
+python3 scripts/request-meter.py --install
+python3 scripts/github-pricing.py --install
+python3 scripts/request-meter.py --report
+```
+
+The meter checks local logs every 30 seconds. It stores hashed identifiers,
+timestamps, model names, token counts and pricing metadata in
+`~/Library/Application Support/Airlock/requests.sqlite3`. It does not copy
+prompts or completions to the database. The report lists the ten latest
+records. Reinstall after updating either script.
+
+Codex response records can be linked to Airlock results by turn, timing
+and output size. Unmatched results have no savings amount. Claude Code,
+Antigravity, OpenCode, OpenClaw, Hermes and DeepSeek readers depend on
+the available local logs. Hermes may only expose session totals.
+DeepSeek accepts standard API usage JSONL under `~/.deepseek` or
+`~/.deepseek-harness`. Compressed OpenClaw events require a Node runtime
+with Zstandard support at `~/.local/node/bin/node`.
+
+Pricing sync conditionally fetches LiteLLM from GitHub and models.dev
+every 15 minutes while automatic pricing is enabled. The local model mix
+refreshes hourly. Fresh input, cache reads and writes use separate rates.
+The tray estimates avoided input at the observed mix using four trimmed
+bytes per token. Historical events do not identify what the untrimmed
+request would have cost. Subscription discounts, missing rates and
+provider-specific cache behavior can change actual charges.
+
+To stop the services and prevent them from loading at login, run
+
+```sh
+for label in com.airlock.request-meter com.airlock.github-pricing; do
+  launchctl bootout "gui/$(id -u)/$label"
+  rm -f "$HOME/Library/LaunchAgents/$label.plist"
+done
+```
+
+This leaves local usage data in place.
