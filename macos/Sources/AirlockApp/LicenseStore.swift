@@ -12,7 +12,8 @@ struct LicenseRecord: Codable {
 }
 
 enum LicenseStore {
-    static let service = "com.airlock.mac.license"
+    /// Override lets --render-previews and dev builds use a scratch item instead of prompting for the installed app's key.
+    static let service = ProcessInfo.processInfo.environment["AIRLOCK_LICENSE_SERVICE"] ?? "com.airlock.mac.license"
     static let account = "license"
     static let apiBase = ProcessInfo.processInfo.environment["AIRLOCK_LICENSE_API"] ?? "https://api.tokenmaxx.pro"
     /// Ed25519 public key for license grace tokens. Matches LICENSE_TOKEN_PRIVATE_KEY on Railway.

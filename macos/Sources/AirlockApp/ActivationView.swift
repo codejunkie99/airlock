@@ -3,34 +3,128 @@ import SwiftUI
 
 struct ActivationView: View {
     @ObservedObject var model: LicenseModel
+    @FocusState private var keyFocused: Bool
+
+    private var canActivate: Bool {
+        !model.isBusy && !model.keyInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("tokenmaxx")
-                .font(.system(size: 28, weight: .semibold))
-            Text("Paste your license key to unlock this Mac.")
-                .foregroundStyle(.secondary)
-            TextField("License key", text: $model.keyInput)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(.body, design: .monospaced))
-            if let error = model.errorMessage {
-                Text(error).foregroundStyle(.red).font(.callout)
+        GeometryReader { geo in
+            let size = geo.size
+            let wide = size.width >= 860 && size.width >= size.height * 1.35
+            let width = min(
+                wide ? min(max(size.width * 0.7, 640), 820) : min(max(size.width * 0.5, 380), 460),
+                size.width - 48
+            )
+            ZStack {
+                AirlockTheme.windowBg.ignoresSafeArea()
+                OnboardingGrid()
+                card(wide: wide, width: width)
             }
-            HStack {
-                Button("Activate") { model.activate() }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(model.isBusy || model.keyInput.trimmingCharacters(in: .whitespaces).isEmpty)
-                Button("Buy for $3.99") { model.buy() }
-                    .disabled(model.isBusy)
-            }
-            Link("Lost your key?", destination: URL(string: "https://api.tokenmaxx.pro/api/portal")!)
-            if model.isUnlocked {
-                Text("License active on this Mac.")
-                Button("Deactivate") { model.deactivate() }
+            .frame(width: size.width, height: size.height)
+        }
+    }
+
+    private func card(wide: Bool, width: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return Group {
+            if wide {
+                HStack(alignment: .top, spacing: 0) {
+                    intro(titleSize: 24)
+                        .padding(30)
+                        .frame(width: width * 0.4, alignment: .topLeading)
+                        .frame(maxHeight: .infinity, alignment: .top)
+                        .background(AirlockTheme.trayBg)
+                    Rectangle()
+                        .fill(AirlockTheme.panelStroke)
+                        .frame(width: 0.5)
+                    form
+                        .padding(30)
+                        .frame(maxWidth: .infinity)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+            } else {
+                VStack(alignment: .leading, spacing: 22) {
+                    intro(titleSize: 20)
+                    form
+                }
+                .padding(26)
             }
         }
-        .padding(28)
-        .frame(maxWidth: 460, alignment: .leading)
+        .frame(width: width)
+        .background(AirlockTheme.surface)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(AirlockTheme.cardStroke, lineWidth: 0.5))
+        .shadow(color: AirlockTheme.cardShadow, radius: 18, y: 6)
+    }
+
+    private func intro(titleSize: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ApertureEmblem(size: 28, pulsing: model.isBusy)
+
+            Text("Activate tokenmaxx")
+                .font(.system(size: titleSize, weight: .semibold))
+                .tracking(-0.4)
+                .foregroundStyle(AirlockTheme.ink)
+                .padding(.top, 18)
+
+            Text("Paste the license key you got after buying to unlock this Mac.")
+                .airlockType(.body, color: AirlockTheme.muted)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 5)
+        }
+    }
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("License key")
+                .airlockType(.cardTitle)
+                .padding(.bottom, 8)
+
+            keyField
+
+            if let error = model.errorMessage {
+                Label(error, systemImage: "exclamationmark.circle.fill")
+                    .airlockType(.detail, color: AirlockTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 8)
+            }
+
+            Button { model.activate() } label: {
+                HStack(spacing: 6) {
+                    if model.isBusy { ProgressView().controlSize(.mini) }
+                    Text("Activate")
+                }
+            }
+            .buttonStyle(BeveledPrimaryButtonStyle(controlHeight: 32, fullWidth: true))
+            .keyboardShortcut(.defaultAction)
+            .disabled(!canActivate)
+            .padding(.top, 14)
+
+            Link("Lost your key?", destination: URL(string: "https://api.tokenmaxx.pro/api/portal")!)
+                .airlockType(.detail, color: AirlockTheme.muted)
+                .padding(.top, 14)
+        }
+    }
+
+    private var keyField: some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        return TextField("TMX-XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX", text: $model.keyInput)
+            .textFieldStyle(.plain)
+            .font(.system(size: 12, design: .monospaced))
+            .foregroundStyle(AirlockTheme.ink)
+            .focused($keyFocused)
+            .padding(.horizontal, 11)
+            .frame(height: 34)
+            .background(shape.fill(AirlockTheme.recessedBg))
+            .overlay(
+                shape.strokeBorder(
+                    keyFocused ? AirlockTheme.focusRing : AirlockTheme.border,
+                    lineWidth: keyFocused ? 1 : 0.5
+                )
+            )
+            .onAppear { keyFocused = true }
     }
 }
 
@@ -85,31 +179,6 @@ final class LicenseModel: ObservableObject {
     func deactivate() {
         guard let record = LicenseStore.read(), !record.key.isEmpty else { return }
         Task { await post(path: "/api/license/deactivate", key: record.key) }
-    }
-
-    func buy() {
-        let device = LicenseStore.deviceId()
-        Task {
-            isBusy = true
-            defer { isBusy = false }
-            var request = URLRequest(url: URL(string: "\(LicenseStore.apiBase)/api/checkout")!)
-            request.httpMethod = "POST"
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            request.httpBody = try? JSONSerialization.data(withJSONObject: ["device_id": device])
-            do {
-                let (data, response) = try await URLSession.shared.data(for: request)
-                guard let http = response as? HTTPURLResponse, http.statusCode < 400,
-                      let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-                      let urlString = json["url"] as? String, let url = URL(string: urlString) else {
-                    errorMessage = "Checkout is not available right now."
-                    return
-                }
-                NSWorkspace.shared.open(url)
-                await pollClaim(device: device)
-            } catch {
-                errorMessage = "Checkout is not available right now."
-            }
-        }
     }
 
     func handle(url: URL) {
@@ -198,20 +267,6 @@ final class LicenseModel: ObservableObject {
                 errorMessage = "Could not reach the license server."
                 isUnlocked = false
             }
-        }
-    }
-
-    private func pollClaim(device: String) async {
-        for _ in 0..<40 {
-            try? await Task.sleep(for: .seconds(3))
-            let request = URLRequest(url: URL(string: "\(LicenseStore.apiBase)/api/license/claim?device_id=\(device)")!)
-            guard let (data, response) = try? await URLSession.shared.data(for: request),
-                  let http = response as? HTTPURLResponse, http.statusCode == 200,
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let key = json["key"] as? String else { continue }
-            keyInput = key
-            await post(path: "/api/license/activate", key: key)
-            return
         }
     }
 }

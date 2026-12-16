@@ -66,14 +66,15 @@ final class CommandCenterWindowController: NSObject, NSWindowDelegate, NSToolbar
         win.isReleasedWhenClosed = false
 
         self.window = win
-        toolbarObservation = appState.$sidebar.combineLatest(appState.$showOnboarding)
-            .sink { [weak self] sidebar, onboarding in
+        let licenseGated = appState.servicesEnabled
+        toolbarObservation = appState.$sidebar.combineLatest(appState.$showOnboarding, LicenseModel.shared.$isUnlocked)
+            .sink { [weak self] sidebar, onboarding, unlocked in
                 guard let self else { return }
                 let action = sidebar.isVisible ? "Collapse Sidebar" : "Expand Sidebar"
                 self.sidebarItem.label = action
                 self.sidebarItem.toolTip = action + " (⌃⌘S)"
                 self.sidebarItem.view?.setAccessibilityLabel(action)
-                self.window?.toolbar?.isVisible = !onboarding
+                self.window?.toolbar?.isVisible = !onboarding && (unlocked || !licenseGated)
             }
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -310,6 +311,33 @@ enum PreviewRenderer {
                 restoreState: restoreDemoState,
                 to: dir.appendingPathComponent("\(variant.prefix)_onboarding_3.png")
             )
+
+            let license = LicenseModel.shared
+            render(
+                ActivationView(model: license),
+                size: windowSize,
+                variant: variant,
+                restoreState: {},
+                to: dir.appendingPathComponent("\(variant.prefix)_activation.png")
+            )
+            render(
+                ActivationView(model: license),
+                size: CGSize(width: 600, height: 680),
+                variant: variant,
+                restoreState: {},
+                to: dir.appendingPathComponent("\(variant.prefix)_activation_narrow.png")
+            )
+            license.keyInput = "TMX-00000000-0000-0000-0000-000000000000"
+            license.errorMessage = "License was rejected."
+            render(
+                ActivationView(model: license),
+                size: windowSize,
+                variant: variant,
+                restoreState: {},
+                to: dir.appendingPathComponent("\(variant.prefix)_activation_error.png")
+            )
+            license.keyInput = ""
+            license.errorMessage = nil
 
             if variant.prefix == "dark" {
                 let narrowSize = CGSize(width: 760, height: 680)
