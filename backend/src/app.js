@@ -764,10 +764,16 @@ export async function handle(request, deps = {}) {
     }
     const latest = await readRecord(store, licenseKey);
     if (!latest || latest.status === "revoked") return licenseError("revoked");
-    latest.device_id = null;
-    latest.activation_id = null;
-    latest.status = "active";
-    await writeRecord(store, licenseKey, latest);
+    const cleared = { ...latest, device_id: null, activation_id: null, status: "active" };
+    const kept = await replaceRecord(store, licenseKey, {
+      device_id: latest.device_id,
+      activation_id: latest.activation_id,
+    }, cleared);
+    if (!kept) {
+      const after = await readRecord(store, licenseKey);
+      if (after?.status === "revoked") return licenseError("revoked");
+      return json(409, { error: "conflict" });
+    }
     return json(200, { ok: true, status: "deactivated" });
   }
 

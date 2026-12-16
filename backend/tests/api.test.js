@@ -196,6 +196,29 @@ test("signed webhook refund revokes the key and the next validate locks", async 
   assert.equal(validated.json.error, "revoked");
 });
 
+test("a refund that lands before deactivate saves is not undone", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const hash = createHash("sha256").update("GOOD-KEY").digest("hex");
+  const rawGet = c.store.get.bind(c.store);
+  let reads = 0;
+  c.store.get = async (key) => {
+    const value = await rawGet(key);
+    if (key === `lic:${hash}`) {
+      reads += 1;
+      if (reads === 2 && value) {
+        const current = JSON.parse(value);
+        current.status = "revoked";
+        await c.store.set(key, JSON.stringify(current));
+      }
+    }
+    return value;
+  };
+  const deactivated = await call(c, "POST", "/api/license/deactivate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(deactivated.status, 403);
+  assert.equal(JSON.parse(await rawGet(`lic:${hash}`)).status, "revoked");
+});
+
 test("a refund during deactivate stays revoked", async () => {
   const c = ctx();
   await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
