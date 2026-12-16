@@ -42,8 +42,8 @@ enum LicenseStore {
     static func isUnlocked(now: Date = Date()) -> Bool {
         guard let record = read(), !record.key.isEmpty, let token = record.token, let signature = record.signature else { return false }
         guard verify(token: token, signature: signature) else { return false }
-        guard let until = record.validUntil else { return false }
-        return TimeInterval(until) > now.timeIntervalSince1970
+        guard let until = expiry(in: token) else { return false }
+        return until > now.timeIntervalSince1970
     }
 
     static func save(_ record: LicenseRecord) {
@@ -54,6 +54,12 @@ enum LicenseStore {
     static func clearKey() {
         let device = read()?.deviceId ?? UUID().uuidString
         save(LicenseRecord(key: "", deviceId: device, activationId: nil, token: nil, signature: nil, validUntil: nil))
+    }
+
+    static func expiry(in token: String) -> TimeInterval? {
+        let parts = token.split(separator: "\n", omittingEmptySubsequences: false)
+        guard parts.count >= 4 else { return nil }
+        return TimeInterval(parts[3])
     }
 
     static func verify(token: String, signature: String) -> Bool {

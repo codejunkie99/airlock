@@ -34,6 +34,17 @@ export function createMemoryStore() {
     async set(key, value, ttlSec) {
       data.set(key, { value, exp: ttlSec ? Date.now() + ttlSec * 1000 : 0 });
     },
+    async incr(key, ttlSec) {
+      const now = Date.now();
+      const row = data.get(key);
+      if (!row || (row.exp && row.exp <= now)) {
+        data.set(key, { value: "1", exp: now + ttlSec * 1000 });
+        return 1;
+      }
+      const next = Number(row.value) + 1;
+      data.set(key, { value: String(next), exp: row.exp });
+      return next;
+    },
     async del(key) {
       data.delete(key);
     },
@@ -52,6 +63,11 @@ export function openStore(env) {
     async set(key, value, ttlSec) {
       const cmd = ttlSec ? ["SET", key, value, "EX", String(ttlSec)] : ["SET", key, value];
       await redis(base, token, cmd);
+    },
+    async incr(key, ttlSec) {
+      const count = Number(await redis(base, token, ["INCR", key]));
+      if (count === 1) await redis(base, token, ["EXPIRE", key, String(ttlSec)]);
+      return count;
     },
     async del(key) {
       await redis(base, token, ["DEL", key]);
@@ -224,6 +240,9 @@ export function createPolar(env, fetchImpl = fetch) {
     async revokeKey(id) {
       return call(`/v1/license-keys/${id}`, { method: "PATCH", auth: true, body: { status: "revoked" } });
     },
+    async getLicenseKey(id) {
+      return call(`/v1/license-keys/${id}`, { auth: true });
+    },
   };
 }
 
@@ -243,8 +262,7 @@ async function rateLimit(store, bucket, ip) {
   const rule = RATE[bucket];
   if (!rule) return null;
   const key = `rl:${bucket}:${ip}`;
-  const current = Number((await store.get(key)) || "0") + 1;
-  await store.set(key, String(current), rule.window);
+  const current = await store.incr(key, rule.window);
   if (current > rule.limit) return json(429, { error: "rate_limited" }, { "retry-after": String(rule.window) });
   return null;
 }
@@ -551,10 +569,10 @@ export async function handle(request, deps = {}) {
     if (!store) return json(503, { error: "store_unconfigured" });
     const wid = header(headers, "webhook-id");
     if (wid && (await store.get(`wh:${wid}`))) return json(202, { received: true, duplicate: true });
-    if (wid) await store.set(`wh:${wid}`, "1", 7 * 24 * 3600);
     let event;
     try { event = JSON.parse(raw); } catch { return json(400, { received: false }); }
     await applyWebhook(store, polar, event);
+    if (wid) await store.set(`wh:${wid}`, "1", 7 * 24 * 3600);
     return json(202, { received: true });
   }
 
@@ -738,22 +756,32 @@ async function checkoutStatus(polar, store, env, checkoutId) {
     const stored = await store.get(`checkout-key:${checkoutId}`);
     if (stored) key = JSON.parse(stored).key;
   }
+  if (store && (await store.get(`checkout-revoke:${checkoutId}`))) {
+    return json(200, { status: "revoked", key: null, price: PRICE_USD });
+  }
   if (!key && session.json?.customer_id) {
     const listed = await polar.listKeys(session.json.customer_id);
     const items = listed.json?.items || [];
-    const found = items.find((item) => item.status === "granted") || items[0];
-    if (found?.key) {
-      key = found.key;
-      if (store) {
-        await store.set(`checkout-key:${checkoutId}`, JSON.stringify({ key, polar_key_id: found.id }));
-        const existing = await readRecord(store, key);
-        if (!existing) {
-          await writeRecord(store, key, { key, device_id: null, activation_id: null, polar_key_id: found.id, status: "active" });
-        }
+    const found = items.find((item) => item.status === "granted");
+    const resolved = found ? await licenseSecret(polar, { license_key_id: found.id, license_key: found.key }) : null;
+    if (!resolved?.key || resolved.status !== "granted") {
+      return json(200, { status: "pending", key: null, price: PRICE_USD });
+    }
+    key = resolved.key;
+    if (store) {
+      const existing = await readRecord(store, key);
+      if (existing?.status === "revoked") return json(200, { status: "revoked", key: null, price: PRICE_USD });
+      await store.set(`checkout-key:${checkoutId}`, JSON.stringify({ key, polar_key_id: resolved.id }));
+      if (!existing) {
+        await writeRecord(store, key, { key, device_id: null, activation_id: null, polar_key_id: resolved.id, status: "active" });
       }
     }
   }
-  return json(200, { status: "succeeded", key, price: PRICE_USD });
+  if (store && key) {
+    const record = await readRecord(store, key);
+    if (record?.status === "revoked") return json(200, { status: "revoked", key: null, price: PRICE_USD });
+  }
+  return json(200, { status: key ? "succeeded" : "pending", key, price: PRICE_USD });
 }
 
 async function applyWebhook(store, polar, event) {
@@ -771,55 +799,70 @@ async function applyWebhook(store, polar, event) {
   }
   if (type === "benefit_grant.created") {
     const props = data.properties || {};
-    const key = props.display_key || props.license_key || data.key;
-    const polarKeyId = props.license_key_id || null;
-    if (key) {
+    const resolved = await licenseSecret(polar, props);
+    if (resolved?.key) {
       const orderRaw = data.order_id ? await store.get(`order:${data.order_id}`) : null;
       const order = orderRaw ? JSON.parse(orderRaw) : {};
-      const existing = (await readRecord(store, key)) || { key, status: "active", device_id: null, activation_id: null };
-      existing.polar_key_id = polarKeyId || existing.polar_key_id;
+      const orderRevoked = data.order_id && (await store.get(`order-revoke:${data.order_id}`));
+      const checkoutRevoked = order.checkout_id && (await store.get(`checkout-revoke:${order.checkout_id}`));
+      const revoked = resolved.status !== "granted" || orderRevoked || checkoutRevoked;
+      const existing = (await readRecord(store, resolved.key)) || { key: resolved.key, status: "active", device_id: null, activation_id: null };
+      existing.polar_key_id = resolved.id || existing.polar_key_id;
       existing.customer_id = data.customer_id || existing.customer_id;
-      if (existing.status !== "revoked") existing.status = "active";
-      await writeRecord(store, key, existing);
-      if (order.checkout_id) await store.set(`checkout-key:${order.checkout_id}`, JSON.stringify({ key, polar_key_id: polarKeyId }));
-      if (order.device_id) await store.set(`claim:${order.device_id}`, JSON.stringify({ key, status: "ready" }));
-      const customerId = data.customer_id || order.customer_id;
-      if (customerId) {
-        const prev = await store.get(`customer-keys:${customerId}`);
-        const list = prev ? JSON.parse(prev) : [];
-        if (!list.includes(key)) list.push(key);
-        await store.set(`customer-keys:${customerId}`, JSON.stringify(list));
+      existing.status = revoked || existing.status === "revoked" ? "revoked" : "active";
+      await writeRecord(store, resolved.key, existing);
+      if (data.order_id) await rememberOrderKey(store, data.order_id, resolved.key);
+      if (!revoked && order.checkout_id) {
+        await store.set(`checkout-key:${order.checkout_id}`, JSON.stringify({ key: resolved.key, polar_key_id: resolved.id }));
       }
+      if (!revoked && order.device_id) await store.set(`claim:${order.device_id}`, JSON.stringify({ key: resolved.key, status: "ready" }));
     }
   }
   const refunded = type === "order.refunded"
     || type === "benefit_grant.revoked"
-    || type === "refund.created"
-    || (type === "refund.updated" && (data.status === "succeeded" || !data.status))
+    || (type === "refund.created" && data.status === "succeeded")
+    || (type === "refund.updated" && data.status === "succeeded")
     || (type === "order.updated" && (data.status === "refunded" || Number(data.refunded_amount) > 0));
   if (refunded) {
-    const customerId = data.customer_id || data.order?.customer_id;
-    const keys = [];
-    if (data.properties?.display_key) keys.push(data.properties.display_key);
-    if (data.order_id) {
-      const orderRaw = await store.get(`order:${data.order_id}`);
-      if (orderRaw) {
-        const order = JSON.parse(orderRaw);
-        if (order.customer_id && !customerId) {
-          const listed = await store.get(`customer-keys:${order.customer_id}`);
-          if (listed) keys.push(...JSON.parse(listed));
-        }
-      }
+    const orderId = type === "order.refunded" || type === "order.updated" ? data.id : data.order_id;
+    if (orderId) await revokeOrder(store, polar, orderId, data.checkout_id);
+    if (type === "benefit_grant.revoked") {
+      const resolved = await licenseSecret(polar, data.properties || {});
+      if (resolved?.key) await revokeStored(store, polar, resolved.key, "refund");
     }
-    if (customerId) {
-      const listed = await store.get(`customer-keys:${customerId}`);
-      if (listed) keys.push(...JSON.parse(listed));
-    }
-    const direct = data.license_key || data.key;
-    if (direct) keys.push(direct);
-    for (const key of keys) await revokeStored(store, polar, key, "refund");
-    if (customerId && keys.length === 0) await store.set(`customer-revoke:${customerId}`, "1");
   }
+}
+
+async function licenseSecret(polar, props) {
+  const id = props.license_key_id || null;
+  if (id && polar.getLicenseKey) {
+    const full = await polar.getLicenseKey(id);
+    if (full.status === 200 && full.json?.key) {
+      return { key: full.json.key, id, status: full.json.status || "granted" };
+    }
+  }
+  if (props.license_key && !String(props.license_key).includes("*")) {
+    return { key: props.license_key, id, status: "granted" };
+  }
+  return null;
+}
+
+async function rememberOrderKey(store, orderId, key) {
+  const raw = await store.get(`order-keys:${orderId}`);
+  const list = raw ? JSON.parse(raw) : [];
+  if (!list.includes(key)) list.push(key);
+  await store.set(`order-keys:${orderId}`, JSON.stringify(list));
+}
+
+async function revokeOrder(store, polar, orderId, checkoutId) {
+  await store.set(`order-revoke:${orderId}`, "1");
+  const orderRaw = await store.get(`order:${orderId}`);
+  const order = orderRaw ? JSON.parse(orderRaw) : {};
+  const checkout = checkoutId || order.checkout_id;
+  if (checkout) await store.set(`checkout-revoke:${checkout}`, "1");
+  const raw = await store.get(`order-keys:${orderId}`);
+  const keys = raw ? JSON.parse(raw) : [];
+  for (const key of keys) await revokeStored(store, polar, key, "refund");
 }
 
 async function revokeStored(store, polar, key, reason) {

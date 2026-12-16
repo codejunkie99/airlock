@@ -37,6 +37,10 @@ function polarMock(state) {
       state.device = null;
       return { status: 204, json: null };
     },
+    async getLicenseKey(id) {
+      if (state.revoked || id === "lk-revoked") return { status: 200, json: { id, key: "REVOKED-KEY", status: "revoked" } };
+      return { status: 200, json: { id, key: "GOOD-KEY", status: "granted" } };
+    },
     async createCheckout() {
       return { status: 200, json: { id: "chk_1", url: "https://buy.polar.sh/test" } };
     },
@@ -158,7 +162,7 @@ test("signed webhook refund revokes the key and the next validate locks", async 
   record.customer_id = "cus_1";
   record.polar_key_id = "lk-1";
   await c.store.set(`lic:${hash}`, JSON.stringify(record));
-  await c.store.set("customer-keys:cus_1", JSON.stringify(["GOOD-KEY"]));
+  await c.store.set("order-keys:ord_1", JSON.stringify(["GOOD-KEY"]));
   const raw = JSON.stringify({ type: "order.refunded", data: { id: "ord_1", customer_id: "cus_1", refunded_amount: 399 } });
   const ts = String(Math.floor(Date.now() / 1000));
   const id = "msg_refund";
@@ -174,6 +178,29 @@ test("signed webhook refund revokes the key and the next validate locks", async 
   const validated = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
   assert.equal(validated.status, 403);
   assert.equal(validated.json.error, "revoked");
+});
+
+test("a pending refund does not revoke, and a revoked catalog key is not treated as active", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const raw = JSON.stringify({ type: "refund.created", data: { id: "re_1", order_id: "ord_1", status: "pending" } });
+  const ts = String(Math.floor(Date.now() / 1000));
+  const id = "msg_pending";
+  const key = Buffer.from(SECRET.slice(6), "base64");
+  const sig = createHmac("sha256", key).update(`${id}.${ts}.${raw}`).digest("base64");
+  const hook = await handle({
+    method: "POST",
+    url: "/api/polar/webhook",
+    headers: { "webhook-id": id, "webhook-timestamp": ts, "webhook-signature": `v1,${sig}` },
+    rawBody: raw,
+  }, c);
+  assert.equal(hook.status, 202);
+  const still = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(still.status, 200);
+  c.polar.listKeys = async () => ({ status: 200, json: { items: [{ id: "lk-revoked", key: "REVOKED-KEY", status: "revoked" }] } });
+  const session = await call(c, "GET", "/api/checkout", { query: { checkout_id: "chk_1" } });
+  assert.equal(session.json.status, "pending");
+  assert.equal(session.json.key, null);
 });
 
 test("update feed is 401 without a key and returns edSignature when authorized", async () => {

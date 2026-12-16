@@ -106,11 +106,12 @@ jobs:
           )
           cat dist/SHA256SUMS.txt
 
-      - name: Refuse to publish installers on the GitHub release
+      - name: Upload installers to private Blob
         if: startsWith(github.ref, 'refs/tags/v')
-        run: |
-          echo "Installers are uploaded only to the private Vercel Blob store by scripts/upload-release.mjs."
-          echo "This workflow does not attach dmg, exe, or zip files to the GitHub release."
-          test -n "${BLOB_READ_WRITE_TOKEN:-}" || echo "BLOB_READ_WRITE_TOKEN is not set; the tag build will not publish a download."
+        working-directory: website
         env:
           BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
+          AIRLOCK_VERSION: ${{ github.ref_name }}
+          RELEASE_DIST: ${{ github.workspace }}/dist
+          NODE_PATH: ${{ github.workspace }}/website/node_modules
+        run: npm ci && node ../scripts/upload-release.mjs

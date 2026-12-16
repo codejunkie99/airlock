@@ -60,6 +60,9 @@ if [[ -d "$FW" ]]; then
   sign_one "$FW"
 fi
 
+if [[ -e "$APP/Contents/Resources/bin/airlock" ]]; then
+  sign_one "$APP/Contents/Resources/bin/airlock"
+fi
 ENTITLEMENTS="$(cd "$(dirname "$0")/.." && pwd)/macos/entitlements.plist"
 if [[ "$IDENTITY" == "-" ]]; then
   codesign --force --sign - "$APP"

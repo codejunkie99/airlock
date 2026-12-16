@@ -42,7 +42,12 @@ final class LicenseModel: ObservableObject {
     @Published var isBusy = false
     @Published private(set) var isUnlocked = LicenseStore.isUnlocked()
 
-    func refresh() { isUnlocked = LicenseStore.isUnlocked() }
+    func refresh() {
+        isUnlocked = LicenseStore.isUnlocked()
+        guard let key = LicenseStore.readKey(), !key.isEmpty else { return }
+        keyInput = key
+        Task { await post(path: "/api/license/validate", key: key) }
+    }
 
     func activate() {
         let key = keyInput.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -116,7 +121,7 @@ final class LicenseModel: ObservableObject {
             }
             if http?.statusCode != 200 {
                 errorMessage = (json["error"] as? String) ?? "License was rejected."
-                if path.hasSuffix("validate") || path.hasSuffix("activate") { LicenseStore.clearKey(); isUnlocked = false }
+                if path == "/api/license/validate" || path == "/api/license/activate" { LicenseStore.clearKey(); isUnlocked = false }
                 return
             }
             if path.hasSuffix("deactivate") {
