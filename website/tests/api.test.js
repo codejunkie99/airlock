@@ -203,6 +203,32 @@ test("a pending refund does not revoke, and a revoked catalog key is not treated
   assert.equal(session.json.key, null);
 });
 
+test("a validate that overlaps a refund does not restore the key", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const hash = createHash("sha256").update("GOOD-KEY").digest("hex");
+  c.polar.validate = async () => {
+    const current = JSON.parse(await c.store.get(`lic:${hash}`));
+    current.status = "revoked";
+    await c.store.set(`lic:${hash}`, JSON.stringify(current));
+    return { status: 200, json: { status: "granted" } };
+  };
+  const validated = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(validated.status, 403);
+  assert.equal(validated.json.error, "revoked");
+});
+
+test("the update route uses the version in the path", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  c.manifest = { version: "1.0.1", mac: { blob_path: "releases/app.dmg", sha256: "ff", size: 1, ed_signature: "sig" }, windows: { blob_path: "releases/app.exe", sha256: "ff", size: 1 } };
+  const current = await call(c, "GET", "/api/update/windows/x64/1.0.1", {
+    headers: { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "dev-a" },
+  });
+  assert.equal(current.json.update_available, false);
+  assert.equal(current.json.current, "1.0.1");
+});
+
 test("installer download stays available from a browser after the Mac activates", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "airlock-redl-"));
   await writeFile(path.join(dir, "tokenmaxx.dmg"), "dmg-bytes");

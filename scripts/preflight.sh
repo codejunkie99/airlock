@@ -6,6 +6,8 @@ set -euo pipefail
 BASE="${1:-https://tokenmaxx.pro}"
 BASE="${BASE%/}"
 fail=0
+BODY="$(mktemp)"
+trap 'rm -f "$BODY"' EXIT
 
 say() { printf '%s\n' "$1"; }
 
@@ -22,15 +24,15 @@ need() {
 }
 
 code() {
-  curl -s -o /tmp/tokenmaxx-preflight-body -w '%{http_code}' "$@" || echo 000
+  curl -s -o "$BODY" -w '%{http_code}' "$@" || echo 000
 }
 
 health_code="$(code "$BASE/api/health")"
 need "GET /api/health" "$health_code" "200"
 if [[ "$health_code" == "200" || "$health_code" == "503" ]]; then
-  node -e '
+  BODY="$BODY" node -e '
     const fs = require("fs");
-    const body = fs.readFileSync("/tmp/tokenmaxx-preflight-body", "utf8");
+    const body = fs.readFileSync(process.env.BODY, "utf8");
     let data;
     try { data = JSON.parse(body); } catch { console.log("fail  health body is not JSON"); process.exit(2); }
     const checks = Array.isArray(data.checks) ? data.checks : [];
@@ -54,7 +56,7 @@ need "GET /tokenmaxx-Windows-x64.zip" "$(code -o /dev/null "$BASE/tokenmaxx-Wind
 success_code="$(code "$BASE/success")"
 need "GET /success" "$success_code" "200"
 if [[ "$success_code" == "200" ]]; then
-  if grep -q 'tokenmaxx-1.0.0-arm64.dmg\|tokenmaxx-Windows-x64.zip\|href="tokenmaxx-' /tmp/tokenmaxx-preflight-body; then
+  if grep -q 'tokenmaxx-1.0.0-arm64.dmg\|tokenmaxx-Windows-x64.zip\|href="tokenmaxx-' "$BODY"; then
     say "fail  /success still names a public installer"
     fail=1
   else
@@ -62,7 +64,6 @@ if [[ "$success_code" == "200" ]]; then
   fi
 fi
 
-rm -f /tmp/tokenmaxx-preflight-body
 if [[ "$fail" -ne 0 ]]; then
   say "preflight failed"
   exit 1

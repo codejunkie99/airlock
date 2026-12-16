@@ -56,6 +56,7 @@
   }
   var params=new URLSearchParams(location.search);
   var checkout=params.get('checkout_id');
+  var tries=0;
   async function loadKey(){
     if(!checkout){err.hidden=false;err.textContent='This page needs the checkout id from Polar.';return}
     var res=await fetch('/api/checkout?checkout_id='+encodeURIComponent(checkout));
@@ -66,8 +67,12 @@
       if(location.protocol!=='file:'){var open=document.createElement('a');open.href='airlock://activate?key='+encodeURIComponent(data.key);open.textContent=' Open tokenmaxx';keyEl.after(open)}
       return;
     }
-    if(data.status&&data.status!=='succeeded'){setTimeout(loadKey,2000);return}
-    err.hidden=false;err.textContent='Payment is not confirmed yet.';
+    if(data.status==='revoked'){err.hidden=false;err.textContent='This purchase was refunded.';return}
+    if(data.status==='succeeded'||data.status){
+      tries+=1;
+      if(tries<30){setTimeout(loadKey,2000);return}
+    }
+    err.hidden=false;err.textContent=data.status==='succeeded'?'The license key is not ready yet. Refresh this page.':'Payment is not confirmed yet.';
   }
   document.getElementById('copy-key').onclick=function(){navigator.clipboard.writeText(keyEl.textContent)};
   async function download(platform){

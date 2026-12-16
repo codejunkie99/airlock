@@ -479,9 +479,11 @@ export async function handle(request, deps = {}) {
       if (checked.status === 404) return licenseError("invalid");
       if (checked.status === 403) return licenseError("revoked");
       if (checked.status >= 400) return json(502, { error: "polar_error" });
-      record.last_ok = nowSec;
-      await writeRecord(store, licenseKey, record);
-      const sameDevice = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec);
+      const again = await readRecord(store, licenseKey);
+      if (!again || again.status === "revoked") return licenseError("revoked");
+      again.last_ok = nowSec;
+      await writeRecord(store, licenseKey, again);
+      const sameDevice = grantBody(env, licenseKey, deviceId, again.activation_id, nowSec);
       if (!sameDevice.token) return json(503, { error: "license_signer_unconfigured" });
       return json(200, sameDevice);
     }
@@ -491,6 +493,8 @@ export async function handle(request, deps = {}) {
     if (activated.status >= 400) return json(502, { error: "polar_error" });
     const activationId = activated.json?.id || null;
     const polarKeyId = activated.json?.license_key_id || activated.json?.license_key?.id || record?.polar_key_id || null;
+    const duringActivate = await readRecord(store, licenseKey);
+    if (duringActivate?.status === "revoked") return licenseError("revoked");
     await writeRecord(store, licenseKey, {
       key: licenseKey,
       device_id: deviceId,
@@ -519,14 +523,17 @@ export async function handle(request, deps = {}) {
       activationId: body.activation_id || record.activation_id,
     });
     if (checked.status === 404 || checked.status === 403) {
-      record.status = "revoked";
-      await writeRecord(store, licenseKey, record);
+      const latest = (await readRecord(store, licenseKey)) || record;
+      latest.status = "revoked";
+      await writeRecord(store, licenseKey, latest);
       return licenseError("revoked");
     }
     if (checked.status >= 400) return json(502, { error: "polar_error" });
-    record.last_ok = nowSec;
-    await writeRecord(store, licenseKey, record);
-    const granted = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec);
+    const latest = await readRecord(store, licenseKey);
+    if (!latest || latest.status === "revoked") return licenseError("revoked");
+    latest.last_ok = nowSec;
+    await writeRecord(store, licenseKey, latest);
+    const granted = grantBody(env, licenseKey, deviceId, latest.activation_id, nowSec);
     if (!granted.token) return json(503, { error: "license_signer_unconfigured" });
     return json(200, granted);
   }
@@ -661,7 +668,7 @@ export async function handle(request, deps = {}) {
     const manifest = await loadManifest(env, store, deps);
     const appcast = wantsAppcast(pathname, headers, query);
     const platform = parts[2] === "appcast.xml" || parts[2] === "appcast" ? "mac" : parts[2];
-    const current = parts[5] || query.version || "0.0.0";
+    const current = parts[4] || query.version || "0.0.0";
     const file = artifact(manifest, platform === "windows" ? "windows" : "mac");
     const newer = file && manifest?.version && isNewer(manifest.version, current);
     if (!file || !newer) {
