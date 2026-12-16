@@ -916,7 +916,7 @@ async function applyWebhook(store, polar, env, event) {
     }
   }
   const refunded = type === "order.refunded"
-    || type === "benefit_grant.revoked"
+    || (type === "benefit_grant.revoked" && (data.properties?.benefit_id || data.benefit_id) === expectedBenefit(env))
     || (type === "refund.created" && data.status === "succeeded")
     || (type === "refund.updated" && data.status === "succeeded")
     || (type === "order.updated" && (data.status === "refunded" || Number(data.refunded_amount) > 0));

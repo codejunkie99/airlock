@@ -241,6 +241,19 @@ test("a stale activation is replaced", async () => {
   assert.equal(again.json.token.split("\n").length, 5);
 });
 
+test("revoking a different benefit leaves the license active", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  await c.store.set("order-keys:ord_1", JSON.stringify(["GOOD-KEY"]));
+  const other = await webhook(c, "msg_other_benefit", {
+    type: "benefit_grant.revoked",
+    data: { order_id: "ord_1", benefit_id: "other-product" },
+  });
+  assert.equal(other.status, 202);
+  const still = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(still.status, 200);
+});
+
 test("a device id with a newline is not signed", async () => {
   const c = ctx();
   const rejected = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev\n\n9999999999" } });

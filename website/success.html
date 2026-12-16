@@ -44,8 +44,9 @@
 <script>
 (function(){
   var win=/win/i.test((navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||'');
-  var device=localStorage.getItem('tokenmaxx.browser-device');
-  if(!device){device=crypto.randomUUID();localStorage.setItem('tokenmaxx.browser-device',device)}
+  var device;
+  try{device=localStorage.getItem('tokenmaxx.browser-device')}catch(e){}
+  if(!device){device=crypto.randomUUID();try{localStorage.setItem('tokenmaxx.browser-device',device)}catch(e){}}
   var primary=document.getElementById('dl-primary'), alt=document.getElementById('dl-alt');
   var keyEl=document.getElementById('license-key'), err=document.getElementById('err');
   if(win){
@@ -60,8 +61,16 @@
   var tries=0;
   async function loadKey(){
     if(!checkout){err.hidden=false;err.textContent='This page needs the checkout id from Polar.';return}
-    var res=await fetch(API+'/api/checkout?checkout_id='+encodeURIComponent(checkout));
-    var data=await res.json().catch(function(){return{}});
+    var data={};
+    try{
+      var res=await fetch(API+'/api/checkout?checkout_id='+encodeURIComponent(checkout));
+      data=await res.json().catch(function(){return{}});
+    }catch(e){
+      tries+=1;
+      if(tries<30){setTimeout(loadKey,2000);return}
+      err.hidden=false;err.textContent='The license server is not reachable. Refresh this page.';
+      return;
+    }
     if(data.status==='succeeded'&&data.key){
       err.hidden=true;
       keyEl.textContent=data.key;
@@ -81,8 +90,14 @@
     err.hidden=true;
     var key=(keyEl.textContent||'').trim();
     if(!key){err.hidden=false;err.textContent='The license key is not ready yet.';return}
-    var res=await fetch(API+'/api/download/'+platform,{headers:{'X-License-Key':key,'X-Airlock-Device-Id':device}});
-    var data=await res.json().catch(function(){return{}});
+    var res, data;
+    try{
+      res=await fetch(API+'/api/download/'+platform,{headers:{'X-License-Key':key,'X-Airlock-Device-Id':device}});
+      data=await res.json().catch(function(){return{}});
+    }catch(e){
+      err.hidden=false;err.textContent='The license server is not reachable.';
+      return;
+    }
     if(!res.ok||!data.url){err.hidden=false;err.textContent=res.status===503?'Downloads are not configured yet.':res.status===401?'That key is not valid.':'This key cannot download on this device.';return}
     location.href=data.url;
   }
