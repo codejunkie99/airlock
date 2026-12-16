@@ -406,6 +406,31 @@ test("the first stored activation wins when two devices activate together", asyn
   assert.equal(stored.activation_id, "act-b");
 });
 
+test("a refund that lands before the grant is registered still revokes the key", async () => {
+  const c = ctx();
+  const hash = createHash("sha256").update("GOOD-KEY").digest("hex");
+  const rawGet = c.store.get.bind(c.store);
+  let seen = 0;
+  c.store.get = async (key) => {
+    if (key === "order-revoke:ord_1") {
+      seen += 1;
+      return seen === 1 ? null : "1";
+    }
+    return rawGet(key);
+  };
+  const hook = await webhook(c, "msg_grant_late_refund", {
+    type: "benefit_grant.created",
+    data: {
+      order_id: "ord_1",
+      customer_id: "cus_1",
+      properties: { license_key_id: "lk-1", benefit_id: "20d437c6-27d9-4327-af4a-84b6bd449698" },
+    },
+  });
+  assert.equal(hook.status, 202);
+  assert.equal(JSON.parse(await rawGet(`lic:${hash}`)).status, "revoked");
+  assert.equal(await rawGet("claim:dev-a"), null);
+});
+
 test("a grant keeps a revocation and binding written while it was loading the key", async () => {
   const c = ctx();
   const hash = createHash("sha256").update("GOOD-KEY").digest("hex");

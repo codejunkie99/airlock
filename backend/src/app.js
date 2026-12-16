@@ -1067,7 +1067,20 @@ async function applyWebhook(store, polar, env, event) {
           revoked: saved.status === "revoked",
         }));
       }
-      if (saved.status !== "revoked") await publishGrant(store, order, resolved.key, resolved.id);
+      const revokedAfter = (data.order_id && await store.get(`order-revoke:${data.order_id}`))
+        || (order.checkout_id && await store.get(`checkout-revoke:${order.checkout_id}`));
+      if (saved.status !== "revoked" && revokedAfter) {
+        await revokeStored(store, polar, resolved.key, "refund");
+        if (data.order_id) {
+          await store.set(`grant-pending:${data.order_id}`, JSON.stringify({
+            key: resolved.key,
+            polar_key_id: resolved.id,
+            revoked: true,
+          }));
+        }
+      } else if (saved.status !== "revoked") {
+        await publishGrant(store, order, resolved.key, resolved.id);
+      }
     }
   }
   const refunded = type === "order.refunded"
