@@ -52,12 +52,24 @@ final class EngineBridge: @unchecked Sendable {
 
     func installCliSymlink() throws -> String {
         try FileManager.default.createDirectory(at: cliDirectory, withIntermediateDirectories: true)
-        for link in [cliSymlinkPath, cliAliasPath] where FileManager.default.fileExists(atPath: link.path) {
-            try FileManager.default.removeItem(at: link)
+        // Remove the alias before its target. fileExists follows symlinks, so a
+        // dangling airlock link would be left behind and the next create would throw.
+        for link in [cliAliasPath, cliSymlinkPath] {
+            try removeFilesystemEntry(link)
         }
         try FileManager.default.createSymbolicLink(at: cliSymlinkPath, withDestinationURL: binaryURL)
         try FileManager.default.createSymbolicLink(at: cliAliasPath, withDestinationURL: cliSymlinkPath)
         return "Linked \(cliSymlinkPath.path) -> \(binaryURL.path) and \(cliAliasPath.path) -> tokenmaxx"
+    }
+
+    private func removeFilesystemEntry(_ url: URL) throws {
+        if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
+            try FileManager.default.removeItem(at: url)
+            return
+        }
+        if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
     }
 
     func run(args: [String], stdinData: Data? = nil, timeoutSeconds: TimeInterval = 30) async throws -> Data {

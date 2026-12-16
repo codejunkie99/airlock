@@ -586,7 +586,6 @@ export async function handle(request, deps = {}) {
     if (!raw) return json(401, { error: "invalid_key" });
     const record = JSON.parse(raw);
     if (record.status === "revoked") return json(403, { error: "revoked" });
-    if (record.device_id && query.device !== record.device_id) return json(403, { error: "device_mismatch" });
     let located;
     try {
       located = await presignOrLocal(env, query.path);
@@ -612,11 +611,9 @@ export async function handle(request, deps = {}) {
     const limited = await rateLimit(store, "download", ip);
     if (limited) return limited;
     if (!licenseKey) return licenseError("missing");
-    if (!deviceId) return json(401, { error: "missing_device" });
     const record = await readRecord(store, licenseKey);
     if (!record) return licenseError("invalid");
     if (record.status === "revoked") return licenseError("revoked");
-    if (record.device_id && record.device_id !== deviceId) return licenseError("device");
     const manifest = await loadManifest(env, store, deps);
     const platform = downloadMatch[1];
     const file = artifact(manifest, platform);

@@ -203,6 +203,22 @@ test("a pending refund does not revoke, and a revoked catalog key is not treated
   assert.equal(session.json.key, null);
 });
 
+test("installer download stays available from a browser after the Mac activates", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "airlock-redl-"));
+  await writeFile(path.join(dir, "tokenmaxx.dmg"), "dmg-bytes");
+  const c = ctx({ env: { LOCAL_RELEASE_DIR: dir } });
+  c.manifest = { version: "1.0.1", mac: { blob_path: "releases/tokenmaxx.dmg", filename: "tokenmaxx.dmg", sha256: "abc", size: 9 } };
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "mac-keychain" } });
+  const issued = await call(c, "GET", "/api/download/mac", {
+    headers: { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "browser-uuid" },
+  });
+  assert.equal(issued.status, 200);
+  const issuedUrl = new URL(issued.json.url);
+  const file = await handle({ method: "GET", url: issuedUrl.pathname + issuedUrl.search, headers: {} }, c);
+  assert.equal(file.status, 200);
+  await rm(dir, { recursive: true, force: true });
+});
+
 test("update feed is 401 without a key and returns edSignature when authorized", async () => {
   const c = ctx();
   const missing = await call(c, "GET", "/api/update/appcast.xml");
