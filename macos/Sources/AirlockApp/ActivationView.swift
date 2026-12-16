@@ -41,12 +41,39 @@ final class LicenseModel: ObservableObject {
     @Published var errorMessage: String?
     @Published var isBusy = false
     @Published private(set) var isUnlocked = LicenseStore.isUnlocked()
+    private var expiryTask: Task<Void, Never>?
+
+    private init() {
+        scheduleExpiry()
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(4 * 60 * 60))
+                await self?.refresh()
+            }
+        }
+    }
 
     func refresh() {
         isUnlocked = LicenseStore.isUnlocked()
+        scheduleExpiry()
         guard let key = LicenseStore.readKey(), !key.isEmpty else { return }
         keyInput = key
         Task { await post(path: "/api/license/validate", key: key) }
+    }
+
+    private func scheduleExpiry() {
+        expiryTask?.cancel()
+        guard let token = LicenseStore.read()?.token, let until = LicenseStore.expiry(in: token) else { return }
+        let delay = until - Date().timeIntervalSince1970
+        if delay <= 0 {
+            isUnlocked = false
+            return
+        }
+        expiryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard !Task.isCancelled else { return }
+            await self?.refresh()
+        }
     }
 
     func activate() {
@@ -145,6 +172,7 @@ final class LicenseModel: ObservableObject {
                 validUntil: json["valid_until"] as? Int
             ))
             isUnlocked = LicenseStore.isUnlocked()
+            scheduleExpiry()
             errorMessage = nil
             Updates.shared.start()
         } catch {

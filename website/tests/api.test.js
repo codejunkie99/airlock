@@ -73,6 +73,19 @@ function ctx(extra = {}) {
   };
 }
 
+async function webhook(c, id, payload) {
+  const raw = JSON.stringify(payload);
+  const ts = String(Math.floor(Date.now() / 1000));
+  const key = Buffer.from(SECRET.slice(6), "base64");
+  const sig = createHmac("sha256", key).update(`${id}.${ts}.${raw}`).digest("base64");
+  return handle({
+    method: "POST",
+    url: "/api/polar/webhook",
+    headers: { "webhook-id": id, "webhook-timestamp": ts, "webhook-signature": `v1,${sig}` },
+    rawBody: raw,
+  }, c);
+}
+
 async function call(c, method, pathname, { body, headers, query } = {}) {
   const q = query ? `?${new URLSearchParams(query)}` : "";
   return handle({ method, url: pathname + q, headers: headers || {}, body: body || {}, ip: "127.0.0.1" }, c);
@@ -178,6 +191,44 @@ test("signed webhook refund revokes the key and the next validate locks", async 
   const validated = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
   assert.equal(validated.status, 403);
   assert.equal(validated.json.error, "revoked");
+});
+
+test("a missing activation does not revoke the stored license", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  let seen = null;
+  c.polar.validate = async (input) => {
+    seen = input.activationId;
+    return { status: 404, json: {} };
+  };
+  const missed = await call(c, "POST", "/api/license/validate", {
+    body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "stale" },
+  });
+  assert.equal(seen, "act-1");
+  assert.equal(missed.status, 401);
+  c.polar.validate = async () => ({ status: 200, json: { status: "granted" } });
+  const again = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(again.status, 200);
+});
+
+test("a grant that arrives before the order is claimed when the order lands", async () => {
+  const c = ctx();
+  await c.store.set("checkout-device:chk_1", "dev-a");
+  const grant = await webhook(c, "msg_grant", {
+    type: "benefit_grant.created",
+    data: { order_id: "ord_9", customer_id: "cus_1", properties: { license_key_id: "lk-1", display_key: "GOOD-****" } },
+  });
+  assert.equal(grant.status, 202);
+  const early = await call(c, "GET", "/api/license/claim", { query: { device_id: "dev-a" } });
+  assert.equal(early.status, 404);
+  const paid = await webhook(c, "msg_paid", {
+    type: "order.paid",
+    data: { id: "ord_9", checkout_id: "chk_1", customer_id: "cus_1", paid: true },
+  });
+  assert.equal(paid.status, 202);
+  const claimed = await call(c, "GET", "/api/license/claim", { query: { device_id: "dev-a" } });
+  assert.equal(claimed.status, 200);
+  assert.equal(claimed.json.key, "GOOD-KEY");
 });
 
 test("a pending refund does not revoke, and a revoked catalog key is not treated as active", async () => {

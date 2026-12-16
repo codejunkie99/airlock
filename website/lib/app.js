@@ -81,7 +81,8 @@ async function redis(base, token, command) {
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify(command),
   });
-  const json = await res.json();
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok || json.error) throw new Error(json.error || `Redis request failed (${res.status})`);
   return json.result;
 }
 
@@ -520,9 +521,10 @@ export async function handle(request, deps = {}) {
     const checked = await polar.validate({
       key: licenseKey,
       deviceId,
-      activationId: body.activation_id || record.activation_id,
+      activationId: record.activation_id,
     });
-    if (checked.status === 404 || checked.status === 403) {
+    if (checked.status === 404) return licenseError("invalid");
+    if (checked.status === 403) {
       const latest = (await readRecord(store, licenseKey)) || record;
       latest.status = "revoked";
       await writeRecord(store, licenseKey, latest);
@@ -800,6 +802,9 @@ async function applyWebhook(store, polar, event) {
       paid: Boolean(data.paid),
     }));
     if (device && data.checkout_id) await store.set(`checkout-device:${data.checkout_id}`, device);
+    const saved = { checkout_id: data.checkout_id, customer_id: data.customer_id, device_id: device, paid: Boolean(data.paid) };
+    const refunding = data.status === "refunded" || Number(data.refunded_amount) > 0;
+    if (!refunding) await publishPendingGrant(store, data.id, saved);
   }
   if (type === "benefit_grant.created") {
     const props = data.properties || {};
@@ -815,11 +820,15 @@ async function applyWebhook(store, polar, event) {
       existing.customer_id = data.customer_id || existing.customer_id;
       existing.status = revoked || existing.status === "revoked" ? "revoked" : "active";
       await writeRecord(store, resolved.key, existing);
-      if (data.order_id) await rememberOrderKey(store, data.order_id, resolved.key);
-      if (!revoked && order.checkout_id) {
-        await store.set(`checkout-key:${order.checkout_id}`, JSON.stringify({ key: resolved.key, polar_key_id: resolved.id }));
+      if (data.order_id) {
+        await rememberOrderKey(store, data.order_id, resolved.key);
+        await store.set(`grant-pending:${data.order_id}`, JSON.stringify({
+          key: resolved.key,
+          polar_key_id: resolved.id,
+          revoked: Boolean(revoked),
+        }));
       }
-      if (!revoked && order.device_id) await store.set(`claim:${order.device_id}`, JSON.stringify({ key: resolved.key, status: "ready" }));
+      if (!revoked) await publishGrant(store, order, resolved.key, resolved.id);
     }
   }
   const refunded = type === "order.refunded"
@@ -849,6 +858,20 @@ async function licenseSecret(polar, props) {
     return { key: props.license_key, id, status: "granted" };
   }
   return null;
+}
+
+async function publishGrant(store, order, key, polarKeyId) {
+  if (!order || !key) return;
+  if (order.checkout_id) await store.set(`checkout-key:${order.checkout_id}`, JSON.stringify({ key, polar_key_id: polarKeyId }));
+  if (order.device_id) await store.set(`claim:${order.device_id}`, JSON.stringify({ key, status: "ready" }));
+}
+
+async function publishPendingGrant(store, orderId, order) {
+  const raw = orderId ? await store.get(`grant-pending:${orderId}`) : null;
+  if (!raw) return;
+  const pending = JSON.parse(raw);
+  if (pending.revoked) return;
+  await publishGrant(store, order, pending.key, pending.polar_key_id);
 }
 
 async function rememberOrderKey(store, orderId, key) {
