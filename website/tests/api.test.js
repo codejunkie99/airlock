@@ -217,14 +217,21 @@ test("webhook verifier rejects a swapped body", () => {
   assert.equal(verifyWebhook(raw + " ", headers, SECRET, 1700000000), false);
 });
 
-test("public installer files are not in the site and old URLs redirect", async () => {
+test("public installer files are gone and success has no direct download links", async () => {
   const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
-  const sources = (vercel.redirects || []).map((row) => row.source);
-  assert.ok(sources.includes("/tokenmaxx-1.0.0-arm64.dmg"));
-  assert.ok(sources.includes("/tokenmaxx-Windows-x64.zip"));
+  const blob = JSON.stringify(vercel);
+  assert.equal(blob.includes("tokenmaxx-1.0.0-arm64.dmg"), false);
+  assert.equal(blob.includes("tokenmaxx-Windows-x64.zip"), false);
   const { access } = await import("node:fs/promises");
   await assert.rejects(access(new URL("../tokenmaxx-1.0.0-arm64.dmg", import.meta.url)));
   await assert.rejects(access(new URL("../tokenmaxx-Windows-x64.zip", import.meta.url)));
+  const success = await readFile(new URL("../success.html", import.meta.url), "utf8");
+  const index = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  for (const html of [success, index]) {
+    assert.equal(html.includes("tokenmaxx-1.0.0-arm64.dmg"), false);
+    assert.equal(html.includes("tokenmaxx-Windows-x64.zip"), false);
+    assert.equal(html.includes('href="tokenmaxx-'), false);
+  }
 });
 
 test("activate is rate limited", async () => {
