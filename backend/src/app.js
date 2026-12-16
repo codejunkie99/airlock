@@ -62,12 +62,16 @@ export function apiOrigin(env = {}, host = "") {
   return API_ORIGIN;
 }
 
+const stores = new Map();
+
 export function openStore(env) {
   const url = String(env.REDIS_URL || "").trim();
   if (!url) return null;
+  const existing = stores.get(url);
+  if (existing) return existing;
   const redis = new Redis(url, { maxRetriesPerRequest: 2, enableReadyCheck: true, lazyConnect: true });
   redis.on("error", () => {});
-  return {
+  const store = {
     async get(key) {
       const value = await redis.get(key);
       return value ?? null;
@@ -87,7 +91,13 @@ export function openStore(env) {
     async ping() {
       await redis.ping();
     },
+    disconnect() {
+      stores.delete(url);
+      redis.disconnect();
+    },
   };
+  stores.set(url, store);
+  return store;
 }
 
 export function keyHash(key) {
@@ -835,8 +845,15 @@ async function checkoutStatus(polar, store, env, checkoutId) {
   if (!key && session.json?.customer_id) {
     const listed = await polar.listKeys(session.json.customer_id);
     const items = listed.json?.items || [];
-    const found = items.find((item) => item.status === "granted");
-    const resolved = found ? await licenseSecret(polar, env, { license_key_id: found.id, license_key: found.key, benefit_id: found.benefit_id }) : null;
+    let resolved = null;
+    for (const item of items) {
+      if (item.status !== "granted") continue;
+      const candidate = await licenseSecret(polar, env, { license_key_id: item.id, license_key: item.key, benefit_id: item.benefit_id });
+      if (candidate?.key && candidate.status === "granted") {
+        resolved = candidate;
+        break;
+      }
+    }
     if (!resolved?.key || resolved.status !== "granted") {
       return json(200, { status: "pending", key: null, price: PRICE_USD });
     }

@@ -136,6 +136,7 @@ final class LicenseModel: ObservableObject {
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
+            if path == "/api/license/validate", LicenseStore.readKey() != key { return }
             let http = response as? HTTPURLResponse
             guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 errorMessage = "License server did not respond."

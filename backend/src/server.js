@@ -3,6 +3,25 @@ import { pathToFileURL } from "node:url";
 import { handle } from "./app.js";
 
 const ALLOWED_ORIGINS = new Set(["https://tokenmaxx.pro", "https://www.tokenmaxx.pro"]);
+export const MAX_BODY_BYTES = 1_048_576;
+
+export async function readLimitedBody(req, limit = MAX_BODY_BYTES) {
+  const chunks = [];
+  let bodySize = 0;
+  try {
+    for await (const chunk of req) {
+      bodySize += chunk.length;
+      if (bodySize > limit) {
+        if (typeof req.destroy === "function") req.destroy();
+        return { tooLarge: true };
+      }
+      chunks.push(chunk);
+    }
+  } catch {
+    return { aborted: true };
+  }
+  return { rawBody: Buffer.concat(chunks).toString("utf8") };
+}
 
 export function corsHeaders(origin) {
   if (!origin || !ALLOWED_ORIGINS.has(origin)) return {};
@@ -17,11 +36,16 @@ export function corsHeaders(origin) {
 
 export function start(port = Number(process.env.PORT) || 8080) {
   const server = http.createServer(async (req, res) => {
-    const chunks = [];
-    for await (const chunk of req) chunks.push(chunk);
-    const rawBody = Buffer.concat(chunks).toString("utf8");
     const origin = typeof req.headers.origin === "string" ? req.headers.origin : "";
     const extra = corsHeaders(origin);
+    const body = await readLimitedBody(req);
+    if (body.aborted) return;
+    if (body.tooLarge) {
+      res.writeHead(413, extra);
+      res.end();
+      return;
+    }
+    const rawBody = body.rawBody;
     if (req.method === "OPTIONS") {
       res.writeHead(204, extra);
       res.end();

@@ -4,10 +4,12 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { readLimitedBody } from "../src/server.js";
 import {
   apiOrigin,
   createMemoryStore,
   handle,
+  openStore,
   publicKeyFromSeed,
   signLicenseToken,
   verifyLicenseToken,
@@ -269,6 +271,22 @@ test("a key for another Polar product does not unlock tokenmaxx", async () => {
   assert.equal(await c.store.get(`lic:${hash}`), null);
 });
 
+test("checkout skips a granted key for another product", async () => {
+  const c = ctx();
+  c.polar.listKeys = async () => ({
+    status: 200,
+    json: {
+      items: [
+        { id: "lk-other", key: "OTHER-KEY", status: "granted", benefit_id: "other-product" },
+        { id: "lk-1", key: "GOOD-KEY", status: "granted", benefit_id: "20d437c6-27d9-4327-af4a-84b6bd449698" },
+      ],
+    },
+  });
+  const session = await call(c, "GET", "/api/checkout", { query: { checkout_id: "chk_1" } });
+  assert.equal(session.json.status, "succeeded");
+  assert.equal(session.json.key, "GOOD-KEY");
+});
+
 test("a confirmed checkout is not treated as paid", async () => {
   const c = ctx();
   c.polar.getCheckout = async () => ({ status: 200, json: { status: "confirmed", customer_id: "cus_1", paid: true } });
@@ -439,6 +457,37 @@ test("webhook verifier rejects a swapped body", () => {
   const legacy = createHmac("sha256", Buffer.from(SECRET)).update(`${id}.${ts}.${raw}`).digest("base64");
   const legacyHeaders = { "webhook-id": id, "webhook-timestamp": ts, "webhook-signature": `v1,${legacy}` };
   assert.equal(verifyWebhook(raw, legacyHeaders, SECRET, 1700000000), true);
+});
+
+test("a request body over 1 MiB is refused before the rest is buffered", async () => {
+  let yielded = 0;
+  const req = {
+    destroy() {},
+    async *[Symbol.asyncIterator]() {
+      yielded += 1;
+      yield Buffer.alloc(600_000);
+      yielded += 1;
+      yield Buffer.alloc(600_000);
+      yielded += 1;
+      yield Buffer.alloc(10);
+    },
+  };
+  const result = await readLimitedBody(req);
+  assert.equal(result.tooLarge, true);
+  assert.equal(yielded, 2);
+  const aborted = {
+    async *[Symbol.asyncIterator]() {
+      throw new Error("socket closed");
+    },
+  };
+  assert.equal((await readLimitedBody(aborted)).aborted, true);
+});
+
+test("one Redis URL reuses the same store", () => {
+  const env = { REDIS_URL: "redis://127.0.0.1:1" };
+  const first = openStore(env);
+  assert.equal(openStore(env), first);
+  first.disconnect();
 });
 
 test("the public API host defaults to api.tokenmaxx.pro", () => {
