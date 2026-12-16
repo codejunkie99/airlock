@@ -42,7 +42,11 @@ enum LicenseStore {
     static func isUnlocked(now: Date = Date()) -> Bool {
         guard let record = read(), !record.key.isEmpty, let token = record.token, let signature = record.signature else { return false }
         guard verify(token: token, signature: signature) else { return false }
-        guard let until = expiry(in: token) else { return false }
+        let parts = token.split(separator: "\n", omittingEmptySubsequences: false)
+        guard parts.count == 5, parts[0] == "v1", parts[4] == "granted" else { return false }
+        guard parts[1] == Substring(record.deviceId) else { return false }
+        guard parts[2] == Substring(sha256Hex(record.key)) else { return false }
+        guard let until = TimeInterval(parts[3]) else { return false }
         return until > now.timeIntervalSince1970
     }
 
@@ -58,8 +62,12 @@ enum LicenseStore {
 
     static func expiry(in token: String) -> TimeInterval? {
         let parts = token.split(separator: "\n", omittingEmptySubsequences: false)
-        guard parts.count >= 4 else { return nil }
+        guard parts.count == 5, parts[0] == "v1", parts[4] == "granted" else { return nil }
         return TimeInterval(parts[3])
+    }
+
+    static func sha256Hex(_ text: String) -> String {
+        SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     static func verify(token: String, signature: String) -> Bool {

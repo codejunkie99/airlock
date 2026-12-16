@@ -110,7 +110,9 @@ function edPrivateKey(seedB64) {
 }
 
 export function signLicenseToken(seedB64, { deviceId, key, validUntil }) {
+  if (!singleLine(key)) return null;
   const body = tokenBody({ deviceId, keyHash: keyHash(key), validUntil });
+  if (!body) return null;
   const signature = sign(null, Buffer.from(body), edPrivateKey(seedB64)).toString("base64");
   return { token: body, signature, valid_until: validUntil };
 }
@@ -130,7 +132,14 @@ export function publicKeyFromSeed(seedB64) {
   return spki.subarray(-32).toString("base64");
 }
 
+function singleLine(value, max = 200) {
+  const text = String(value ?? "");
+  if (!text || text.length > max || /[\u0000-\u001f\u007f]/.test(text)) return null;
+  return text;
+}
+
 export function tokenBody({ deviceId, keyHash: hash, validUntil }) {
+  if (!singleLine(deviceId) || !/^[a-f0-9]{64}$/.test(String(hash)) || !/^\d+$/.test(String(validUntil))) return null;
   return `v1\n${deviceId}\n${hash}\n${validUntil}\ngranted`;
 }
 
@@ -490,7 +499,7 @@ export async function handle(request, deps = {}) {
     const limited = await rateLimit(store, "activate", ip);
     if (limited) return limited;
     if (!licenseKey) return licenseError("missing");
-    if (!deviceId) return json(401, { error: "missing_device" });
+    if (!singleLine(deviceId)) return json(400, { error: "bad_device" });
     const record = await readRecord(store, licenseKey);
     if (record?.status === "revoked") return licenseError("revoked");
     if (record?.device_id && record.device_id !== deviceId) return licenseError("device");
@@ -539,6 +548,7 @@ export async function handle(request, deps = {}) {
     const limited = await rateLimit(store, "validate", ip);
     if (limited) return limited;
     if (!licenseKey) return licenseError("missing");
+    if (!singleLine(deviceId)) return json(400, { error: "bad_device" });
     const record = await readRecord(store, licenseKey);
     if (!record) return licenseError("invalid");
     if (record.status === "revoked") return licenseError("revoked");
@@ -608,7 +618,11 @@ export async function handle(request, deps = {}) {
     if (wid && (await store.get(`wh:${wid}`))) return json(202, { received: true, duplicate: true });
     let event;
     try { event = JSON.parse(raw); } catch { return json(400, { received: false }); }
-    await applyWebhook(store, polar, env, event);
+    try {
+      await applyWebhook(store, polar, env, event);
+    } catch {
+      return json(503, { received: false });
+    }
     if (wid) await store.set(`wh:${wid}`, "1", 7 * 24 * 3600);
     return json(202, { received: true });
   }
@@ -893,6 +907,9 @@ async function licenseSecret(polar, env, props) {
   const id = props.license_key_id || null;
   if (id && polar.getLicenseKey) {
     const full = await polar.getLicenseKey(id);
+    if (full.status === 408 || full.status === 429 || full.status >= 500) {
+      throw new Error(`Polar license key lookup failed: ${full.status}`);
+    }
     if (full.status === 200 && full.json?.key && full.json.benefit_id === expectedBenefit(env)) {
       return { key: full.json.key, id, status: full.json.status || "granted" };
     }

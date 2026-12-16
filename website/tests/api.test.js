@@ -193,6 +193,24 @@ test("signed webhook refund revokes the key and the next validate locks", async 
   assert.equal(validated.json.error, "revoked");
 });
 
+test("a device id with a newline is not signed", async () => {
+  const c = ctx();
+  const rejected = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev\n\n9999999999" } });
+  assert.equal(rejected.status, 400);
+  assert.equal(rejected.json.token, undefined);
+});
+
+test("a license lookup failure is not stored as a processed webhook", async () => {
+  const c = ctx();
+  c.polar.getLicenseKey = async () => ({ status: 503, json: {} });
+  const first = await webhook(c, "msg_retry", {
+    type: "benefit_grant.created",
+    data: { order_id: "ord_retry", properties: { license_key_id: "lk-1" } },
+  });
+  assert.equal(first.status, 503);
+  assert.equal(await c.store.get("wh:msg_retry"), null);
+});
+
 test("a key for another Polar product does not unlock tokenmaxx", async () => {
   const c = ctx();
   c.polar.activate = async () => ({
