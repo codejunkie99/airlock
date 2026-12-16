@@ -575,7 +575,19 @@ export async function handle(request, deps = {}) {
       deviceId,
       activationId: record.activation_id,
     });
-    if (checked.status === 404) return licenseError("invalid");
+    if (checked.status === 404) {
+      const still = await keyStillGranted(polar, env, record);
+      if (still.error) return json(502, { error: "polar_error" });
+      const latest = (await readRecord(store, licenseKey)) || record;
+      if (!still.ok || latest.status === "revoked") {
+        latest.status = "revoked";
+        await writeRecord(store, licenseKey, latest);
+        return licenseError("revoked");
+      }
+      latest.activation_id = null;
+      await writeRecord(store, licenseKey, latest);
+      return json(409, { error: "activation_missing" });
+    }
     if (checked.status === 403) {
       const latest = (await readRecord(store, licenseKey)) || record;
       latest.status = "revoked";
@@ -933,6 +945,21 @@ async function applyWebhook(store, polar, env, event) {
 
 function expectedBenefit(env) {
   return env.POLAR_LICENSE_BENEFIT_ID || BENEFIT_ID;
+}
+
+async function keyStillGranted(polar, env, record) {
+  if (record.polar_key_id && polar.getLicenseKey) {
+    const full = await polar.getLicenseKey(record.polar_key_id);
+    if (full.status === 404) return { ok: false };
+    if (full.status === 408 || full.status === 429 || full.status >= 500) return { error: full.status };
+    if (full.status !== 200) return { error: full.status };
+    if (full.json?.benefit_id && full.json.benefit_id !== expectedBenefit(env)) return { ok: false };
+    return { ok: full.json?.status === "granted" };
+  }
+  const again = await polar.validate({ key: record.key, deviceId: record.device_id });
+  if (again.status === 404 || again.status === 403) return { ok: false };
+  if (again.status >= 400) return { error: again.status };
+  return { ok: true };
 }
 
 async function benefitAllowed(polar, env, payload) {

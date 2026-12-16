@@ -142,6 +142,10 @@ final class LicenseModel: ObservableObject {
                 errorMessage = "License server did not respond."
                 return
             }
+            if http?.statusCode == 409, (json["error"] as? String) == "activation_missing", path == "/api/license/validate" {
+                await post(path: "/api/license/activate", key: key)
+                return
+            }
             if let status = http?.statusCode, status == 429 || status >= 500 {
                 errorMessage = status == 503
                     ? "License signing is not configured yet."

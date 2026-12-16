@@ -320,10 +320,27 @@ test("a missing activation does not revoke the stored license", async () => {
     body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "stale" },
   });
   assert.equal(seen, "act-1");
-  assert.equal(missed.status, 401);
-  c.polar.validate = async () => ({ status: 200, json: { status: "granted" } });
+  assert.equal(missed.status, 409);
+  assert.equal(missed.json.error, "activation_missing");
+  const hash = createHash("sha256").update("GOOD-KEY").digest("hex");
+  assert.equal(JSON.parse(await c.store.get(`lic:${hash}`)).status, "active");
+  c.polar.validate = async () => ({ status: 200, json: { status: "granted", license_key_id: "lk-1", license_key: { id: "lk-1", benefit_id: "20d437c6-27d9-4327-af4a-84b6bd449698", status: "granted" } } });
   const again = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
   assert.equal(again.status, 200);
+});
+
+test("a Polar 404 for a deleted key stops downloads", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  c.polar.validate = async () => ({ status: 404, json: {} });
+  c.polar.getLicenseKey = async () => ({ status: 404, json: {} });
+  const missed = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(missed.status, 403);
+  assert.equal(missed.json.error, "revoked");
+  const download = await call(c, "GET", "/api/download/mac", {
+    headers: { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "dev-a" },
+  });
+  assert.equal(download.status, 403);
 });
 
 test("a grant that arrives before the order is claimed when the order lands", async () => {
