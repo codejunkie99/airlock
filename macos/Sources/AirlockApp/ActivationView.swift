@@ -151,7 +151,7 @@ final class LicenseModel: ObservableObject {
             if http?.statusCode != 200 {
                 errorMessage = (json["error"] as? String) ?? "License was rejected."
                 if let statusCode = http?.statusCode,
-                   (path == "/api/license/validate" || path == "/api/license/activate"),
+                   (path == "/api/license/validate" || (path == "/api/license/activate" && LicenseStore.readKey() == key)),
                    (400..<500).contains(statusCode),
                    statusCode != 429 {
                     LicenseStore.clearKey()
