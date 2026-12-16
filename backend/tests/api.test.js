@@ -386,6 +386,47 @@ test("a pending refund does not revoke, and a revoked catalog key is not treated
   assert.equal(session.json.key, null);
 });
 
+test("the first stored activation wins when two devices activate together", async () => {
+  const c = ctx();
+  const hash = createHash("sha256").update("GOOD-KEY").digest("hex");
+  c.store.createIfAbsent = async (key, value) => {
+    await c.store.set(key, JSON.stringify({
+      key: "GOOD-KEY",
+      device_id: "dev-b",
+      activation_id: "act-b",
+      status: "active",
+    }));
+    return false;
+  };
+  const lost = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(lost.status, 403);
+  assert.equal(lost.json.token, undefined);
+  const stored = JSON.parse(await c.store.get(`lic:${hash}`));
+  assert.equal(stored.device_id, "dev-b");
+  assert.equal(stored.activation_id, "act-b");
+});
+
+test("a grant keeps a revocation and binding written while it was loading the key", async () => {
+  const c = ctx();
+  const hash = createHash("sha256").update("GOOD-KEY").digest("hex");
+  await c.store.set(`lic:${hash}`, JSON.stringify({
+    key: "GOOD-KEY",
+    status: "revoked",
+    device_id: "dev-b",
+    activation_id: "act-b",
+  }));
+  const hook = await webhook(c, "msg_grant_race", {
+    type: "benefit_grant.created",
+    data: { customer_id: "cus_1", properties: { license_key_id: "lk-1", benefit_id: "20d437c6-27d9-4327-af4a-84b6bd449698" } },
+  });
+  assert.equal(hook.status, 202);
+  const stored = JSON.parse(await c.store.get(`lic:${hash}`));
+  assert.equal(stored.status, "revoked");
+  assert.equal(stored.device_id, "dev-b");
+  assert.equal(stored.activation_id, "act-b");
+  assert.equal(stored.polar_key_id, "lk-1");
+});
+
 test("a validate does not issue a token after the key moves to another device", async () => {
   const c = ctx();
   await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });

@@ -60,6 +60,25 @@ export function createMemoryStore() {
       data.set(key, { value, exp: row.exp });
       return true;
     },
+    async createIfAbsent(key, value) {
+      const row = data.get(key);
+      if (row && !(row.exp && row.exp <= Date.now())) return false;
+      data.set(key, { value, exp: 0 });
+      return true;
+    },
+    async mergeGrant(key, patch) {
+      const row = data.get(key);
+      let current = null;
+      if (row && !(row.exp && row.exp <= Date.now())) {
+        try { current = JSON.parse(row.value); } catch { current = null; }
+      }
+      const next = current || { key: patch.key, status: "active", device_id: null, activation_id: null };
+      if (patch.polar_key_id) next.polar_key_id = patch.polar_key_id;
+      if (patch.customer_id) next.customer_id = patch.customer_id;
+      next.status = next.status === "revoked" || patch.revoked ? "revoked" : "active";
+      data.set(key, { value: JSON.stringify(next), exp: row && !(row.exp && row.exp <= Date.now()) ? row.exp : 0 });
+      return next;
+    },
   };
 }
 
@@ -102,6 +121,40 @@ export function openStore(env) {
     },
     async del(key) {
       await redis.del(key);
+    },
+    async createIfAbsent(key, value) {
+      const result = await redis.set(key, value, "NX");
+      return result === "OK";
+    },
+    async mergeGrant(key, patch) {
+      const script = `
+        local raw = redis.call("GET", KEYS[1])
+        local current = nil
+        if raw then
+          local ok, decoded = pcall(cjson.decode, raw)
+          if ok and type(decoded) == "table" then current = decoded end
+        end
+        if not current then
+          current = { key = ARGV[1], status = "active" }
+        end
+        if ARGV[2] ~= "" then current.polar_key_id = ARGV[2] end
+        if ARGV[3] ~= "" then current.customer_id = ARGV[3] end
+        if current.status == "revoked" or ARGV[4] == "1" then current.status = "revoked"
+        else current.status = "active" end
+        local encoded = cjson.encode(current)
+        redis.call("SET", KEYS[1], encoded)
+        return encoded
+      `;
+      const raw = await redis.eval(
+        script,
+        1,
+        key,
+        patch.key || "",
+        patch.polar_key_id || "",
+        patch.customer_id || "",
+        patch.revoked ? "1" : "0",
+      );
+      return JSON.parse(raw);
     },
     async ping() {
       await redis.ping();
@@ -331,6 +384,26 @@ async function readRecord(store, key) {
 
 async function writeRecord(store, key, record) {
   await store.set(`lic:${keyHash(key)}`, JSON.stringify(record));
+}
+
+async function createRecord(store, key, record) {
+  const redisKey = `lic:${keyHash(key)}`;
+  const payload = JSON.stringify(record);
+  if (typeof store.createIfAbsent === "function") return store.createIfAbsent(redisKey, payload);
+  if (await readRecord(store, key)) return false;
+  await store.set(redisKey, payload);
+  return true;
+}
+
+async function mergeGrantRecord(store, key, patch) {
+  const redisKey = `lic:${keyHash(key)}`;
+  if (typeof store.mergeGrant === "function") return store.mergeGrant(redisKey, patch);
+  const current = (await readRecord(store, key)) || { key: patch.key, status: "active", device_id: null, activation_id: null };
+  if (patch.polar_key_id) current.polar_key_id = patch.polar_key_id;
+  if (patch.customer_id) current.customer_id = patch.customer_id;
+  current.status = current.status === "revoked" || patch.revoked ? "revoked" : "active";
+  await writeRecord(store, key, current);
+  return current;
 }
 
 async function replaceRecord(store, key, expect, record) {
@@ -609,9 +682,19 @@ export async function handle(request, deps = {}) {
       }, nextRecord);
       if (!kept) return licenseError("device");
     } else {
-      await writeRecord(store, licenseKey, nextRecord);
+      const created = await createRecord(store, licenseKey, nextRecord);
+      if (!created) {
+        const winner = await readRecord(store, licenseKey);
+        if (!winner || winner.status === "revoked" || winner.device_id !== deviceId || winner.activation_id !== activationId) {
+          return licenseError("device");
+        }
+      }
     }
-    const granted = grantBody(env, licenseKey, deviceId, activationId, nowSec);
+    const winner = await readRecord(store, licenseKey);
+    if (!winner || winner.status === "revoked" || winner.device_id !== deviceId || winner.activation_id !== activationId) {
+      return licenseError("device");
+    }
+    const granted = grantBody(env, licenseKey, deviceId, winner.activation_id, nowSec);
     if (!granted.token) return json(503, { error: "license_signer_unconfigured" });
     return json(200, granted);
   }
@@ -970,20 +1053,21 @@ async function applyWebhook(store, polar, env, event) {
       const orderRevoked = data.order_id && (await store.get(`order-revoke:${data.order_id}`));
       const checkoutRevoked = order.checkout_id && (await store.get(`checkout-revoke:${order.checkout_id}`));
       const revoked = resolved.status !== "granted" || orderRevoked || checkoutRevoked;
-      const existing = (await readRecord(store, resolved.key)) || { key: resolved.key, status: "active", device_id: null, activation_id: null };
-      existing.polar_key_id = resolved.id || existing.polar_key_id;
-      existing.customer_id = data.customer_id || existing.customer_id;
-      existing.status = revoked || existing.status === "revoked" ? "revoked" : "active";
-      await writeRecord(store, resolved.key, existing);
+      const saved = await mergeGrantRecord(store, resolved.key, {
+        key: resolved.key,
+        polar_key_id: resolved.id,
+        customer_id: data.customer_id,
+        revoked: Boolean(revoked),
+      });
       if (data.order_id) {
         await rememberOrderKey(store, data.order_id, resolved.key);
         await store.set(`grant-pending:${data.order_id}`, JSON.stringify({
           key: resolved.key,
           polar_key_id: resolved.id,
-          revoked: Boolean(revoked),
+          revoked: saved.status === "revoked",
         }));
       }
-      if (!revoked) await publishGrant(store, order, resolved.key, resolved.id);
+      if (saved.status !== "revoked") await publishGrant(store, order, resolved.key, resolved.id);
     }
   }
   const refunded = type === "order.refunded"
