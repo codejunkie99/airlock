@@ -1,309 +1,508 @@
-/* ==========================================================================
-   tokenmaxx for macOS, Taste Skill v2 Interactivity & Choreographed Reveals
-   ========================================================================== */
-(function () {
-  'use strict';
-
-  // -------------------------------------------------------------------------
-  // 1. Scroll Reveals (once per element, safe fallback if observer never fires)
-  // -------------------------------------------------------------------------
-  var revealTargets = document.querySelectorAll('[data-reveal]');
-  if (revealTargets.length) {
-    if (!('IntersectionObserver' in window)) {
-      revealTargets.forEach(function (el) { el.classList.add('is-in'); });
-    } else {
-      var io = new IntersectionObserver(function (entries) {
-        entries.forEach(function (entry) {
-          if (!entry.isIntersecting) return;
-          entry.target.classList.add('is-in');
-          io.unobserve(entry.target);
-        });
-      }, { rootMargin: '120px 0px 120px 0px', threshold: 0.01 });
-      revealTargets.forEach(function (el) { io.observe(el); });
-      window.addEventListener('load', function () {
-        setTimeout(function () {
-          revealTargets.forEach(function (el) {
-            var r = el.getBoundingClientRect();
-            if (r.top < window.innerHeight && r.bottom > 0) el.classList.add('is-in');
-          });
-        }, 2200);
-      });
-    }
+'use strict'
+const $ = s => document.querySelector(s)
+const preview = $('#preview'), stage = $('#stage'), rail = $('#rail'), page = $('#page')
+const pane = $('#scroll'), popup = $('#overlay'), expanded = $('#expanded')
+const reduced = matchMedia('(prefers-reduced-motion: reduce)')
+const compact = matchMedia('(max-width:760px)')
+const tabs = ['Overview','Agents','Firewall','Rewind & MCP','Vault & System','Settings']
+const agentNames = ['Antigravity','Claude Code','Cursor','Codex CLI','Claude Desktop']
+const projects = ['All workspaces','Airlock Mac','Billing Api','Web App']
+const modes = ['read_only','strict','active','paused']
+const labels = ['Read-Only','Strict','Active','Paused']
+const vault = ['all','scrubber','ghost','diagnostics']
+const settings = ['general','alerts','protection','system']
+const captions = [
+ 'Explore the activity chart or open a workspace.',
+ 'Turn protection on or off for any of the five agents.',
+ 'Switch protection modes to see which actions need approval.',
+ 'Check a file diff or inspect traffic from MCP servers.',
+ 'Filter the audit log or try the secret scrubber.',
+ 'Explore appearance, alerts, and protection settings.'
+]
+const defaults = () => ({
+ tab:0, dark:false, collapsed:false, period:'overview', preset:'overview',
+ mode:2, rewind:'rewind', vault:'all', settings:'general',
+ agents:[true,true,true,false,false,true,true,true,true,false,false]
+})
+let state = defaults()
+let stack=[0], index=0, small=false, scale=1, lastFocus=null, noticeTimer
+let playing=false, timer, frame=0, timerBar, generation=0
+const el = (parent,tag,cls='') => {
+ const node=document.createElement(tag)
+ node.className=cls
+ parent.append(node)
+ return node
+}
+function place(node,x,y,w,h) {
+ Object.assign(node.style,{position:'absolute',left:x+'px',top:y+'px',width:w+'px',height:h+'px'})
+ return node
+}
+function hit(parent,label,box,act,selected) {
+ const btn=place(el(parent,'button','hit'),...box)
+ btn.setAttribute('aria-label',label)
+ btn.title=label
+ if(selected!==undefined) btn.setAttribute('aria-pressed',selected)
+ btn.onclick=()=>{stop();act()}
+ return btn
+}
+const area=(label,desktop,mobile,act,selected)=>hit(page,label,small?mobile:desktop,act,selected)
+const asset=(name,narrow=small)=> (narrow?'narrow':'screens')+'/'+(state.dark?'dark_':'light_')+name+'.webp'
+function picture(parent,name,w,x=0,y=0,mobile=small) {
+ const img=el(parent,'img')
+ img.alt=''
+ img.draggable=false
+ img.width=w
+ img.style.left=x+'px'
+ img.style.top=y+'px'
+ img.src=asset(name,mobile)
+ return img
+}
+// Each coordinate uses the source SwiftUI view's point system (2x assets).
+function piece(parent,name,x,y,w,h,sourceY=y,sourceX=x) {
+ const crop=place(el(parent,'div','piece'),x,y,w,h)
+ picture(crop,name,small?560:1040,-sourceX,-sourceY)
+ return crop
+}
+function notice(message) {
+ clearTimeout(noticeTimer)
+ $('#notice').textContent=message
+ noticeTimer=setTimeout(()=>$('#notice').textContent='',3100)
+}
+function closeSheet(){
+ if (popup.hidden) return
+ popup.hidden=true
+ popup.replaceChildren()
+ rail.inert=pane.inert=false
+ if(lastFocus?.isConnected) lastFocus.focus({preventScroll:true})
+}
+function sheet(name,width,height,label){
+ notice('')
+ if(popup.hidden) lastFocus=document.activeElement
+ popup.hidden=false
+ popup.replaceChildren()
+ rail.inert=pane.inert=true
+ const box=el(popup,'div','sheet')
+ box.role='dialog'
+ box.setAttribute('aria-label',label)
+ box.style.width=width+'px'
+ box.style.height=height+'px'
+ box.style.transform='scale('+Math.min((stage.clientWidth-20)/width,(stage.clientHeight-14)/height,small?1:1.1)+')'
+ if(name)picture(box,name,name.startsWith('project')?456:width,0,0,false)
+ const done=el(box,'button','sheet-close')
+ done.setAttribute('aria-label','Close dialog')
+ done.textContent='×'
+ done.onclick=()=>{stop();closeSheet()}
+ done.focus({preventScroll:true})
+ if(name?.startsWith('project'))done.hidden=true
+ return box
+}
+function options(title,items,height,search=false) {
+ const box=sheet(null,320,height,title)
+ const menu=el(box,'div','options')
+ el(menu,'p').textContent=title
+ if(search){
+  const field=el(menu,'input')
+  field.type='search'
+  field.placeholder='Filter projects'
+  field.setAttribute('aria-label','Filter projects')
+  field.oninput=()=>menu.querySelectorAll('button').forEach(b=>b.style.display=b.textContent.toLowerCase().includes(field.value.toLowerCase())?'':'none')
+  field.focus({preventScroll:true})
+ }
+ items.forEach(([text,fn])=>{
+  const b=el(menu,'button')
+  b.textContent=text
+  b.onclick=()=>{closeSheet();fn()}
+ })
+}
+function workspace(i){
+ const box=sheet('project'+i,416,i?277:339,projects[i])
+ if(!i){
+   for(let j=1;j<=3;j++)hit(box,projects[j],[17,107+(j-1)*48,381,46],()=>workspace(j))
+   hit(box,'Search workspaces',[17,77,381,25],searchProjects)
+   hit(box,'Workspace history',[209,46,190,24],()=>notice('All three example workspaces are connected.'))
+ }
+ hit(box,'Manage Workspace Fence',[12,i?236:295,183,35],()=>{
+  go(2)
+  pane.scrollTop=1200*scale
+ })
+ hit(box,'Done',[350,i?234:295,56,36],closeSheet)
+ box.tabIndex=-1
+ box.focus({preventScroll:true})
+}
+function searchProjects(){options('Find a project',projects.slice(1).map((name,i)=>[name,()=>workspace(i+1)]),240,true)}
+function approval(){
+ const box=sheet('hud',524,323,'Simulated command approval')
+ function decide(text){closeSheet();notice(text+' in the demo. No command ran.')}
+ hit(box,'Block command',[293,258,90,34],()=>decide('Blocked'))
+ hit(box,'Approve once',[386,258,103,34],()=>decide('Approved'))
+ hit(box,'Lock read-only',[258,258,32,34],()=>{state.mode=0;decide('Read-only enabled');draw()})
+ hit(box,'Always allow in this project',[40,212,250,30],()=>notice('This preview only simulates one-time decisions.'))
+}
+function side(name,height) {
+ rail.replaceChildren()
+ rail.hidden=small||state.collapsed
+ if(!rail.hidden){
+  piece(rail,name,0,0,208,620)
+  piece(rail,name,0,620,208,45,height-80)
+  piece(rail,state.mode===2?name:modes[state.mode],0,665,208,35,state.mode===2?height-35:1285)
+  hit(rail,'Find project',[174,5,30,32],searchProjects)
+  hit(rail,'Browse workspaces',[145,5,29,32],()=>workspace(0))
+  tabs.forEach((t,i)=>hit(rail,t,[6,i===5?635:42+i*29,196,28],()=>go(i),i===state.tab))
+  projects.slice(1).forEach((p,i)=>hit(rail,p,[6,225+25*i,196,25],()=>workspace(i+1)))
+  hit(rail,'Protection mode',[6,668,196,30],()=>go(2))
+ }
+ const mobile=$('.mobile-tabs')
+ mobile.replaceChildren()
+ if(small){
+  tabs.forEach((t,i)=>{
+   const b=el(mobile,'button')
+   b.textContent=t.split(' &')[0]
+   b.setAttribute('aria-label',t)
+   b.setAttribute('aria-pressed',i===state.tab)
+   b.onclick=()=>{stop();go(i)}
+   if(i===state.tab) mobile.scrollLeft=b.offsetLeft-mobile.clientWidth/2+b.offsetWidth/2
+  })
+ }
+ $('#back').disabled=index===0
+ $('#forward').disabled=index===stack.length-1
+ $('#sidebar').setAttribute('aria-expanded',!state.collapsed)
+ $('#theme').setAttribute('aria-pressed',state.dark)
+}
+const pickers = [
+ ['all-tools','All Tools','$2.30'],['overview','Claude Code','$3.00'],['cursor','Cursor','$2.50'],
+ ['codex','Codex','$2.00'],['antigravity','Antigravity','$2.25'],['claude-desktop','Claude Desktop','$3.00'],['windsurf','Windsurf','$1.85']
+]
+function pricing(){
+ options('Pricing per million tokens',pickers.map(([key,name,rate])=>[(state.preset===key?'✓  ':'')+name+'  ·  '+rate,()=>{state.preset=key;draw()}]),330)
+}
+function overview(animate){
+ if(state.preset!=='overview'){
+  piece(page,state.preset,...(small?[231,2,204,39]:[671,2,239,39]))
+  piece(page,state.preset,...(small?[24,69,174,40]:[239,76,173,37]))
+ }
+ area('Change pricing model',[696,5,212,34],[232,2,204,40],pricing)
+ ;['24h','7d','overview'].forEach((period,i)=>area(['24 hours','7 days','All time'][i],
+  [912+i*35,5,35,34],[439+i*35,2,35,40],()=>{state.period=period;draw(true)},period===state.period))
+ const rect=small?[27,208,506,85]:[244,170,760,91]
+ const plot=place(el(page,'div','chart-hit'),...rect)
+ const data=[11,24,38,19,46,58,34,67,28,49,61,42], kb=[24,52,78,41,108,134,92,162,86,148,184,138]
+ function inspect(event){
+  const r=plot.getBoundingClientRect()
+  const n=Math.max(0,Math.min(11,Math.round((event.clientX-r.left)/r.width*11)))
+  const x=n*rect[2]/11
+  plot.replaceChildren()
+  const line=el(plot,'div','guide')
+  line.style.left=x+'px'
+  const bubble=el(plot,'div','bubble')
+  bubble.textContent=data[n]+' cmds · '+kb[n]+' KB trimmed'
+  bubble.style.left=Math.max(0,Math.min(rect[2]-bubble.offsetWidth,x-bubble.offsetWidth/2))+'px'
+ }
+ plot.onpointermove=plot.onpointerdown=inspect
+ plot.onpointerleave=()=>plot.replaceChildren()
+ if(animate&&!reduced.matches){
+  const wipe=el(plot,'div','hint')
+  wipe.animate([{transform:'scaleX(1)'},{transform:'scaleX(0)'}],{duration:780,easing:'ease-out'}).finished.then(()=>wipe.remove())
+ }
+ area('All workspaces',[528,311,85,36],[453,338,88,36],()=>workspace(0))
+ for(let j=1;j<=3;j++)area(projects[j],[238,346+(j-1)*48,370,47],[22,374+(j-1)*48,516,47],()=>workspace(j))
+ area('Audit Log',[924,310,85,36],[450,544,90,37],()=>audit('all'))
+ area('View all firewall events',[904,664,103,36],[445,898,92,37],()=>audit('all'))
+ ;['blocked','blocked','redacted','redacted'].forEach((id,i)=>area('Inspect '+id+' events',[235,704+48*i,770,47],[21,938+48*i,516,47],()=>audit(id)))
+}
+function agents(){
+ const names=[...agentNames,'Usage rules','Shell hooks','GitHub','Postgres','Playwright','Linear']
+ const enabled=state.agents
+ const base=defaults().agents
+ const x=small?23:253,w=small?514:741
+ names.forEach((name,i)=>{
+  const y=(small?[171,222,272,321,369,490,545,653,703,754,804]:[122,173,223,272,320,441,496,603,653,704,754])[i]
+  const from=(enabled[i]?[122,173,223,274,324,447,502,609,660,710,761]:[121,168,216,264,311,432,487,594,644,695,745])[i]+(small?49:0)
+  if(enabled[i]!==base[i]){
+   piece(page,enabled[i]?'agents_on':'agents_off',x,y-21,w,42,from-21)
   }
+  const btn=area(name,[x,y-23,w,46],[x,y-23,w,46],()=>{
+   enabled[i]=!enabled[i]
+   draw(false,true)
+   notice(name+' '+(enabled[i]?'enabled':'disabled')+' in preview')
+  },enabled[i])
+  btn.title=(enabled[i]?'Disable ':'Enable ')+name
+ })
+ const count=(start,end)=>enabled.slice(start,end).filter(Boolean).length
+  const badge=(text,y)=>{place(el(page,'span','badge'),small?439:894,y,96,20).textContent=text}
+ if(count(0,5)!==3)badge('●  '+count(0,5)+' protected',small?119:70)
+ if(count(7)!==2)badge('●  '+count(7)+' proxied',small?601:552)
+ area('Copy MCP JSON',[883,20,123,33],[10,69,127,33],async()=>{
+  try{
+   await navigator.clipboard.writeText(JSON.stringify({mcpServers:{airlock:{command:'airlock',args:['mcp']}}},null,2))
+   notice('MCP example copied')
+  }catch{notice('Clipboard unavailable in this browser.')}
+ })
+ area('Other supported agents',[245,813,255,44],[14,877,260,43],()=>notice('Windsurf is supported but absent from this demo Mac.'))
+}
+function modeControl(inSettings=false){
+ labels.forEach((text,i)=>{
+  const desktop=inSettings?[262+i*181,177,180,35]:[257+i*180,124,180,37]
+  const mobile=inSettings?[32+i*124,214,124,41]:[30+i*125,134,125,44]
+  area(text,desktop,mobile,()=>{state.mode=i;draw(false,true)},state.mode===i)
+ })
+}
+function firewall(){
+ modeControl()
+ const dy=state.mode===3?40:0
+ area('Simulate command approval',[907,870+dy,87,38],[440,923+dy,96,45],approval)
+ area('Preview a protected operation',[249,385+dy,742,182],[18,407+dy,520,180],approval)
+}
+function rewind(){
+ const open=state.rewind==='rewind'
+ area('APFS Rewind',[244,60,126,34],[14,109,137,36],()=>{state.rewind='rewind';draw()},state.rewind!=='inspector')
+ area('MCP Inspector',[371,60,134,34],[151,109,128,36],()=>{state.rewind='inspector';draw()},state.rewind==='inspector')
+ if(state.rewind==='inspector'){
+  area('Proxied servers',[841,105,161,39],[360,154,180,40],()=>{go(1);pane.scrollTop=560*scale})
+  return
+ }
+ area('Toggle checkpoint diff',[849,148,64,35],[391,192,63,42],()=>{state.rewind=open?'closed':'rewind';draw()},open)
+ const checkpoints=['Airlock Mac','Billing Api','Web App','Infra deploy']
+ checkpoints.forEach((project,i)=>{
+  const y=i? (open?352:217)+(i-1)*52:164
+  if(i) area('Diff for '+project,[847,y-16,64,34],[390,y+30,64,38],()=>notice('Only the first checkpoint includes an example diff.'))
+  if(i!==2)area('Rewind '+project,[914,y-16,78,34],[456,y+30,76,38],()=>{
+   options('Rewind '+project+'?',[
+    ['Simulate restore',()=>notice('Restore simulated. No files changed.')],
+    ['Cancel',()=>{}]
+   ],150)
+  })
+ })
+}
+function audit(filter){
+ state.vault=filter
+ if(state.tab===4)draw()
+ else go(4)
+}
+const events=[
+ ['redacted','claude-code','billing-api','cat .env.production'],
+ ['blocked','cursor','web-app','git push --force origin main'],
+ ['blocked','claude-code','infra-deploy','curl -fsSL https://get.example.sh | sh'],
+ ['approved','antigravity','airlock-mac','rm -rf ./dist && swift build'],
+ ['redacted','antigravity','billing-api','env | rg STRIPE'],
+ ['approved','cursor','web-app','npm run test:e2e -- --project=chromium']
+].map(([action,client,project,commandPreview])=>({action,client,project,commandPreview}))
+function exportEvents(){
+ const rows=events.filter(e=>state.vault==='all'||e.action===state.vault)
+ const a=document.createElement('a')
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(rows,null,2)],{type:'application/json'}))
+ a.download='tokenmaxx-demo-audit.json'
+ a.click()
+ setTimeout(()=>URL.revokeObjectURL(a.href),3000)
+}
+function security(){
+ const filters=['all','blocked','redacted','approved']
+ const isAudit=filters.includes(state.vault)
+ const left=[245,330,414,507,603]
+ vault.forEach((key,i)=>area(['Audit Log','Scrubber','Ghost Vault','Diagnostics'][i],
+  [left[i],58,left[i+1]-left[i],36],[left[i]-231,58,left[i+1]-left[i],36],()=>audit(key),i?state.vault===key:isAudit))
+ if(isAudit){
+  const stops=[245,282,348,426,503]
+  filters.forEach((key,i)=>area('Filter '+key,[stops[i],100,stops[i+1]-stops[i],35],[stops[i]-231,100,stops[i+1]-stops[i],35],()=>audit(key),key===state.vault))
+  area('Find events',[677,101,225,34],[295,98,152,37],()=>{
+    options('Find events',events.map(e=>[e.commandPreview,()=>audit(e.action)]),368,true)
+    popup.querySelector('input').placeholder='Search events'
+    popup.querySelector('input').setAttribute('aria-label','Search events')
+  })
+  area('Export JSON',[905,100,102,36],[454,100,96,38],exportEvents)
+ }
+ if(state.vault==='scrubber'){
+  const mask=place(el(page,'div'),...(small?[288,212,238,167]:[632,213,351,165]))
+  mask.style.background='var(--surface)'
+  mask.style.borderRadius='10px'
+  mask.hidden=true
+  area('Load sample leak',[259,147,163,38],[29,144,164,41],()=>{mask.hidden=false;notice('Example loaded. Select Scrub Input.')})
+  area('Scrub Input',[421,147,96,38],[196,144,96,41],()=>{
+   mask.hidden=false
+   mask.animate([{opacity:1},{opacity:0}],{duration:reduced.matches?0:520}).finished.then(()=>mask.hidden=true)
+   notice('4 secrets redacted in the sample')
+  })
+ }
+}
+function preferences(){
+ const left=[244,317,419,509,602]
+ settings.forEach((name,i)=>area(['General','HUD & Alerts','Protection','CLI & Data'][i],
+ [left[i],58,left[i+1]-left[i],38],[left[i]-231,97,left[i+1]-left[i],38],()=>{state.settings=name;draw()},name===state.settings))
+ if(state.settings==='protection')modeControl(true)
+ if(state.settings==='general'){
+  ;['System','Light','Dark'].forEach((name,i)=>area(name,[819+56*i,139,57,40],[364+i*55,186,55,40],()=>theme(i===0?matchMedia('(prefers-color-scheme:dark)').matches:i===2)))
+  area('Run setup',[900,422,97,39],[444,497,90,46],()=>{if(expanded.open)expanded.close();location.hash='setup'})
+ }
+ if(state.settings==='alerts')area('Preview HUD',[884,284,111,43],[425,379,111,46],approval)
+}
 
-  // -------------------------------------------------------------------------
-  // 2. Reduced-motion video sync (pause silent loop & show poster)
-  // -------------------------------------------------------------------------
-  if (window.matchMedia) {
-    var calm = window.matchMedia('(prefers-reduced-motion: reduce)');
-    var videos = document.querySelectorAll('video[autoplay]');
-    var syncVideos = function () {
-      videos.forEach(function (v) {
-        if (calm.matches) {
-          v.removeAttribute('autoplay');
-          v.pause();
-        } else {
-          v.play().catch(function () {});
-        }
-      });
-    };
-    syncVideos();
-    if (calm.addEventListener) calm.addEventListener('change', syncVideos);
-  }
+function draw(animate=false,keep=false){
+ notice('')
+ closeSheet()
+ const previous=keep?pane.scrollTop:0
+ const focused=preview.contains(document.activeElement)&&document.activeElement.matches(':focus-visible')?document.activeElement.getAttribute('aria-label'):null
+ const seq=++generation
+ small=compact.matches
+ const w=small?560:1040
+ const sidebar=small?0:208
+ const name=[state.period,'agents',modes[state.mode],state.rewind,state.vault,
+   state.settings==='protection'&&state.mode!==2?'protection_'+modes[state.mode]:state.settings][state.tab]
+ const originalHeight=[1080,940,1320,name==='inspector'?960:700,vault.slice(1).includes(name)?900:700,940][state.tab]
+ const contents=[small?1153:918,small?943:887,small?1295:1208,small?710:700,small?710:700,small?915:784][state.tab]
+ preview.classList.toggle('dark',state.dark)
+ side(name,originalHeight)
+ const width=stage.clientWidth
+ const offset=rail.hidden?0:208
+ scale=width/(w-sidebar+offset)
+ const displayHeight=small?Math.min(Math.round((expanded.open?930:702)*scale),window.innerHeight*.66):Math.round(Math.min(700*scale,width*.672))
+ const height=Math.max(displayHeight/scale,contents)
+ stage.style.height=displayHeight+'px'
+ rail.style.transform='scale('+scale+')'
+ pane.style.marginLeft=offset*scale+'px'
+ $('#bounds').style.height=Math.round(height*scale)+'px'
+ Object.assign(page.style,{width:w+'px',height:height+'px',transform:'scale('+scale+')',left:-sidebar*scale+'px'})
+ page.replaceChildren()
+ const img=picture(page,name,w)
+ img.alt=tabs[state.tab]+' — tokenmaxx on macOS, demo data'
+ img.onerror=()=>{if(generation===seq)notice('Could not load this screen. Please reload the page.')}
+ if(animate&&!reduced.matches){
+   page.animate([{opacity:.6,translate:'0 5px'},{opacity:1,translate:'0 0'}],{duration:240,easing:'ease-out'})
+ }
+ ;[overview,agents,firewall,rewind,security,preferences][state.tab](animate)
+ pane.scrollTop=previous
+ $('#caption').textContent=playing?tour[frame].text:captions[state.tab]
+ if(focused)Array.from(preview.querySelectorAll('button[aria-label]')).find(b=>b.getAttribute('aria-label')===focused&&b.offsetWidth)?.focus({preventScroll:true})
+}
+function go(tab,remember=true){
+ if(remember&&tab!==state.tab){
+  stack.splice(index+1,Infinity,tab)
+  index++
+ }
+ state.tab=tab
+ draw(true)
+}
+function theme(dark){
+ state.dark=dark
+ draw(false,true)
+}
+function reset(){
+ stop()
+ state=defaults()
+ index=0
+ stack=[0]
+ draw(true)
+ notice('Preview reset')
+}
+const tour=[
+ {tab:0,text:'The overview tracks savings, scrubbed secrets, and blocked commands.',before:()=>{state.period='overview';state.preset='overview'}},
+ {tab:0,text:'Open a workspace to see its commands and the output Airlock trimmed.',after:()=>workspace(1)},
+ {tab:1,text:'Choose which coding assistants can use Airlock.'},
+ {tab:2,text:'Strict mode asks before every command that changes files.',before:()=>state.mode=1},
+ {tab:2,text:'Review the flagged command. Try Block or Approve.',after:approval},
+ {tab:3,text:'Inspect the file changes since an APFS checkpoint.',before:()=>state.rewind='rewind'},
+ {tab:3,text:'MCP Inspector shows the results of tool calls.',before:()=>state.rewind='inspector'},
+ {tab:4,text:'The scrubber masks credentials before the model receives the output.',before:()=>state.vault='scrubber'},
+ {tab:4,text:'The audit log records which commands were blocked and why.',before:()=>state.vault='blocked'}
+]
+function stop(){
+ clearTimeout(timer)
+ timerBar?.cancel()
+ preview.querySelectorAll('.spotlight').forEach(el=>el.classList.remove('spotlight'))
+ playing=false
+ $('#tour').innerHTML='<span class="play"></span>Play tour'
+ $('#caption').textContent=captions[state.tab]
+}
+function step(){
+ const action=tour[frame]
+ action.before?.()
+ go(action.tab)
+ action.after?.()
+ const focus=['Airlock Mac','Done','Codex CLI','Strict','Block command','Toggle checkpoint diff','MCP Inspector','Scrub Input','Filter blocked'][frame]
+ const parent=popup.hidden?page:popup
+ const target=parent.querySelector('button[aria-label="'+focus+'"]')
+ if(target)target.classList.add('spotlight')
+ const duration=4600
+ if(!reduced.matches)timerBar=$('.timeline i').animate([{transform:'scaleX('+frame/tour.length+')'},{transform:'scaleX('+(frame+1)/tour.length+')'}],{duration,fill:'forwards'})
+ timer=setTimeout(()=>{
+  timerBar?.cancel()
+  if(++frame<tour.length)step()
+  else {stop();go(0)}
+ },duration)
+}
+function play(){
+ stop()
+ if(!small&&!expanded.open&&preview.offsetHeight+20>window.innerHeight)$('#zoom').click()
+ playing=true
+ frame=0
+ state.collapsed=false
+ $('#tour').innerHTML='<span class="pause"></span>Stop tour'
+ step()
+ if(!expanded.open)preview.scrollIntoView({block:'center',behavior:reduced.matches?'instant':'smooth'})
+}
+$('#watch').onclick=play
+$('#tour').onclick=()=>playing?stop():play()
+$('#theme').onclick=()=>{stop();theme(!state.dark)}
+$('#reset').onclick=reset
+$('#sidebar').onclick=()=>{
+ stop()
+ state.collapsed=!state.collapsed
+ draw(false,true)
+ if(!reduced.matches){
+  pane.animate([{translate:state.collapsed?'58px 0':'-58px 0',opacity:.6},{translate:'0 0',opacity:1}],{duration:245,easing:'ease-out'})
+  if(!state.collapsed)rail.animate([{translate:'-100% 0'},{translate:'0 0'}],{duration:230,easing:'ease-out'})
+ }
+}
+$('#back').onclick=()=>{stop();if(index>0)go(stack[--index],false)}
+$('#forward').onclick=()=>{stop();if(index<stack.length-1)go(stack[++index],false)}
+popup.onclick=e=>{if(e.target===popup){stop();closeSheet()}}
+preview.addEventListener('keydown',e=>{
+ if(e.key==='Escape'&&!popup.hidden){e.preventDefault();stop();closeSheet()}
+ else if(e.key==='Escape'&&playing){e.preventDefault();stop()}
+})
+function resize(){
+ const show=playing?tour[frame]?.after:null
+ draw(false,true)
+ show?.()
+}
+$('#zoom').onclick=()=>{
+ if(expanded.open){expanded.close();return}
+ expanded.append(preview)
+ expanded.showModal()
+ $('#zoom').setAttribute('aria-label','Exit expanded preview')
+ $('#zoom').title='Exit expanded preview'
+ resize()
+ $('#zoom').focus({preventScroll:true})
+}
+expanded.onclose=()=>{
+ stop()
+ closeSheet()
+ expanded.before(preview)
+ $('#zoom').setAttribute('aria-label','Expand preview')
+ $('#zoom').title='Expand preview'
+ resize()
+ $('#zoom').focus({preventScroll:true})
+}
+expanded.onclick=e=>{if(e.target===expanded)expanded.close()}
+let previousWidth=window.innerWidth
+window.addEventListener('resize',()=>{
+ if(window.innerWidth===previousWidth&&!expanded.open)return
+ previousWidth=window.innerWidth
+ resize()
+})
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
+document.querySelectorAll('.get').forEach(b=>b.onclick=()=>{stop();$('dialog:not(#expanded)').showModal()})
+draw()
+const reveal=new IntersectionObserver(entries=>{
+ for(const entry of entries)if(entry.isIntersecting){
+   reveal.unobserve(entry.target)
+   if(!reduced.matches)entry.target.animate([{opacity:0,translate:'0 20px'},{opacity:1,translate:'0 0'}],{duration:570,easing:'ease-out'})
+ }
+},{threshold:.08})
+document.querySelectorAll('section').forEach(section=>reveal.observe(section))
+const graph=new IntersectionObserver(entries=>{
+ if(entries[0].isIntersecting){
+  graph.disconnect()
+  if(state.tab===0&&!playing&&popup.hidden)draw(true,true)
+ }
+},{threshold:.45})
+graph.observe(stage)
 
-  // -------------------------------------------------------------------------
-  // 3. Hero Working tokenmaxx Approval HUD Fragment (data-ui)
-  // -------------------------------------------------------------------------
-  var SCENARIOS = {
-    forcepush: {
-      title: 'Force push and recursive delete',
-      sub: 'Claude Code in ~/src/payments-api',
-      risk: 'Critical',
-      cmd: 'rm -rf dist/ && git push --force origin main',
-      via: 'PreToolUse',
-      rule: 'guard_force_push',
-      signoff: 'Touch ID',
-      allowLabel: 'Approve with Touch ID',
-      blockedMsg: 'Blocked by tokenmaxx. Workspace untouched.',
-      allowedMsg: 'Approved via Touch ID. APFS snapshot saved first.'
-    },
-    ssh: {
-      title: 'Read private SSH identity key',
-      sub: 'Cursor in ~/src/infra-terraform',
-      risk: 'Kernel block',
-      cmd: 'python3 -c "print(open(\'~/.ssh/id_ed25519\').read())"',
-      via: 'beforeShellExecution',
-      rule: 'darwin_seatbelt',
-      signoff: 'Denied by OS',
-      allowLabel: 'Approve once',
-      blockedMsg: 'Seatbelt returned EPERM. SSH key never opened.',
-      allowedMsg: 'Command logged. Seatbelt keeps ~/.ssh sealed.'
-    },
-    mcp: {
-      title: 'MCP tool: postgres / execute_sql',
-      sub: 'Antigravity via airlock proxy',
-      risk: 'High risk',
-      cmd: 'tools/call postgres.execute_sql {"sql": "DROP TABLE users;"}',
-      via: 'airlock proxy',
-      rule: 'gate_mcp_tools',
-      signoff: 'Confirmation',
-      allowLabel: 'Allow call',
-      blockedMsg: 'JSON-RPC denial returned. Table untouched.',
-      allowedMsg: 'Call forwarded. Output capped at 16 KB and scrubbed.'
-    }
-  };
-
-  var hudEl = document.getElementById('heroHud');
-  var hudTitle = document.getElementById('hudTitle');
-  var hudSubtitle = document.getElementById('hudSubtitle');
-  var hudRisk = document.getElementById('hudRisk');
-  var hudCommand = document.getElementById('hudCommand');
-  var hudVia = document.getElementById('hudVia');
-  var hudRule = document.getElementById('hudRule');
-  var hudSignoff = document.getElementById('hudSignoff');
-  var hudClock = document.getElementById('hudClock');
-  var hudDeny = document.getElementById('hudDeny');
-  var hudAllow = document.getElementById('hudAllow');
-  var hudBarPending = document.getElementById('hudBarPending');
-  var hudBarResolved = document.getElementById('hudBarResolved');
-  var hudOutcomeText = document.getElementById('hudOutcomeText');
-  var hudReset = document.getElementById('hudReset');
-  var hudTabs = document.getElementById('hudTabs');
-
-  var hudState = { key: 'forcepush', secs: 28, paused: false, resolved: false, inView: true };
-
-  function paintHudClock() {
-    if (!hudClock) return;
-    hudClock.textContent = hudState.paused
-      ? 'Paused (' + hudState.secs + 's left)'
-      : 'Auto-deny in ' + hudState.secs + 's';
-  }
-
-  function loadScenario(key) {
-    var sc = SCENARIOS[key] || SCENARIOS.forcepush;
-    hudState.key = key;
-    hudState.secs = 28;
-    hudState.resolved = false;
-    if (hudTitle) hudTitle.textContent = sc.title;
-    if (hudSubtitle) hudSubtitle.textContent = sc.sub;
-    if (hudRisk) hudRisk.textContent = sc.risk;
-    if (hudCommand) hudCommand.textContent = sc.cmd;
-    if (hudVia) hudVia.textContent = sc.via;
-    if (hudRule) hudRule.textContent = sc.rule;
-    if (hudSignoff) hudSignoff.textContent = sc.signoff;
-    if (hudAllow) hudAllow.textContent = sc.allowLabel;
-    if (hudBarPending) hudBarPending.hidden = false;
-    if (hudBarResolved) hudBarResolved.hidden = true;
-    paintHudClock();
-  }
-
-  function resolveHud(approved) {
-    var sc = SCENARIOS[hudState.key] || SCENARIOS.forcepush;
-    hudState.resolved = true;
-    if (hudBarPending) hudBarPending.hidden = true;
-    if (hudBarResolved) hudBarResolved.hidden = false;
-    if (hudOutcomeText) hudOutcomeText.textContent = approved ? sc.allowedMsg : sc.blockedMsg;
-  }
-
-  if (hudTabs) {
-    hudTabs.addEventListener('click', function (e) {
-      var btn = e.target.closest('[data-scenario]');
-      if (!btn) return;
-      hudTabs.querySelectorAll('[data-scenario]').forEach(function (b) {
-        var active = b === btn;
-        b.classList.toggle('is-active', active);
-        b.setAttribute('aria-selected', active ? 'true' : 'false');
-      });
-      loadScenario(btn.getAttribute('data-scenario'));
-    });
-  }
-
-  if (hudDeny) hudDeny.addEventListener('click', function () { resolveHud(false); });
-  if (hudAllow) hudAllow.addEventListener('click', function () { resolveHud(true); });
-  if (hudReset) hudReset.addEventListener('click', function () { loadScenario(hudState.key); });
-
-  if (hudEl) {
-    hudEl.addEventListener('pointerenter', function () { hudState.paused = true; paintHudClock(); });
-    hudEl.addEventListener('pointerleave', function () { hudState.paused = false; paintHudClock(); });
-    hudEl.addEventListener('focusin', function () { hudState.paused = true; paintHudClock(); });
-    hudEl.addEventListener('focusout', function (e) {
-      if (!hudEl.contains(e.relatedTarget)) { hudState.paused = false; paintHudClock(); }
-    });
-    if ('IntersectionObserver' in window) {
-      new IntersectionObserver(function (entries) {
-        if (entries[0]) hudState.inView = entries[0].isIntersecting;
-      }, { threshold: 0.2 }).observe(hudEl);
-    }
-  }
-
-  setInterval(function () {
-    if (hudState.resolved || hudState.paused || !hudState.inView || document.hidden) return;
-    hudState.secs -= 1;
-    if (hudState.secs <= 0) {
-      hudState.secs = 0;
-      resolveHud(false);
-    } else {
-      paintHudClock();
-    }
-  }, 1000);
-
-  loadScenario('forcepush');
-
-  // -------------------------------------------------------------------------
-  // 4. Blown-Up Protection Mode Control (Swaps Cobalt/Sand field + word)
-  // -------------------------------------------------------------------------
-  var MODES = {
-    read_only: {
-      field: 'cobalt',
-      word: 'sealed',
-      status: 'Darwin Seatbelt active. Blocking writes outside workspace and reads inside ~/.ssh, ~/.aws, and Keychains.'
-    },
-    strict: {
-      field: 'sand',
-      word: 'guarded',
-      status: 'Every file write, git mutation, and high-risk MCP call pauses for Touch ID before executing.'
-    },
-    active: {
-      field: 'cobalt',
-      word: 'moving',
-      status: 'Safe reads and builds run at native speed. Destructive commands and credential paths still ask first.'
-    },
-    paused: {
-      field: 'sand',
-      word: 'logged',
-      status: 'Firewall paused temporarily. Local audit log and secret redaction remain active on every run.'
-    }
-  };
-
-  var showcaseSection = document.getElementById('control');
-  var modeWord = document.getElementById('modeWord');
-  var giantSwitch = document.getElementById('giantModeSwitch');
-  var giantStatus = document.getElementById('giantModeStatus');
-
-  if (giantSwitch && showcaseSection) {
-    giantSwitch.addEventListener('click', function (e) {
-      var opt = e.target.closest('[data-mode]');
-      if (!opt) return;
-      var key = opt.getAttribute('data-mode');
-      var cfg = MODES[key] || MODES.read_only;
-      giantSwitch.querySelectorAll('[data-mode]').forEach(function (b) {
-        var on = b === opt;
-        b.classList.toggle('is-on', on);
-        b.setAttribute('aria-checked', on ? 'true' : 'false');
-      });
-      showcaseSection.setAttribute('data-mode-field', cfg.field);
-      if (modeWord) modeWord.textContent = cfg.word;
-      if (giantStatus) giantStatus.textContent = cfg.status;
-    });
-  }
-
-  // -------------------------------------------------------------------------
-  // 5. THE ONE LIVE THING: 400M-Token Payback Slider ($100 lifetime license)
-  // -------------------------------------------------------------------------
-  var rateGroup = document.getElementById('rateGroup');
-  var dailySlider = document.getElementById('dailyTokens');
-  var dailyReadout = document.getElementById('dailyReadout');
-  var breakEvenNum = document.getElementById('breakEvenNum');
-  var paybackSummary = document.getElementById('paybackSummary');
-  var paybackFormula = document.getElementById('paybackFormula');
-
-  var calc = { rate: 0.25, dailyM: 5, price: 100 };
-
-  function fmtM(m) {
-    var r = Math.round(m * 10) / 10;
-    return (r % 1 === 0 ? String(Math.round(r)) : r.toFixed(1)) + 'M';
-  }
-
-  function updatePayback() {
-    var neededM = calc.price / calc.rate;
-    var days = Math.max(1, Math.ceil(neededM / calc.dailyM));
-    var yearGross = calc.dailyM * 365 * calc.rate;
-    var yearNet = Math.round(yearGross - calc.price);
-    var rateStr = calc.rate === 0.25 ? '$0.25' : '$' + calc.rate.toFixed(0);
-    var volStr = fmtM(neededM);
-
-    if (dailyReadout) dailyReadout.textContent = calc.dailyM + 'M / day';
-    if (breakEvenNum) breakEvenNum.textContent = volStr;
-    if (paybackSummary) {
-      var dayText = days === 1 ? '1 day' : days + ' days';
-      paybackSummary.textContent = yearNet >= 0
-        ? 'Recovers $100 in ' + dayText + '. Leaves $' + yearNet.toLocaleString() + ' net saved in year one.'
-        : 'Recovers $' + Math.round(yearGross).toLocaleString() + ' in year one (' + dayText + ' to full break-even).';
-    }
-    if (paybackFormula) {
-      var tier = calc.rate === 0.25 ? 'cached tokens' : 'tokens';
-      paybackFormula.textContent =
-        'tokenmaxx batches multi-step searches into one call, distills web pages under 8.8 KB, and caps MCP payloads at 16 KB. At ' +
-        rateStr + ' per million ' + tier + ', ' + volStr + ' saved tokens pays back your entire $100 license.';
-    }
-  }
-
-  if (rateGroup) {
-    rateGroup.addEventListener('click', function (e) {
-      var btn = e.target.closest('[data-rate]');
-      if (!btn) return;
-      rateGroup.querySelectorAll('[data-rate]').forEach(function (b) {
-        var on = b === btn;
-        b.classList.toggle('is-on', on);
-        b.setAttribute('aria-checked', on ? 'true' : 'false');
-      });
-      var v = parseFloat(btn.getAttribute('data-rate'));
-      if (isFinite(v) && v > 0) {
-        calc.rate = v;
-        updatePayback();
-      }
-    });
-  }
-
-  if (dailySlider) {
-    dailySlider.addEventListener('input', function () {
-      var v = parseInt(dailySlider.value, 10);
-      if (isFinite(v) && v > 0) {
-        calc.dailyM = v;
-        updatePayback();
-      }
-    });
-  }
-
-  updatePayback();
-})();

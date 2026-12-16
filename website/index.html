@@ -1,584 +1,66 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>tokenmaxx for macOS, a firewall for coding agents</title>
-  <meta
-    name="description"
-    content="tokenmaxx guards your Mac from coding agents with Touch ID, Darwin Seatbelt, and 11.4 ms APFS rewind. One-time $100 lifetime license that recovers itself in 400 million saved tokens."
-  />
-  <meta property="og:title" content="tokenmaxx for macOS, a firewall for coding agents" />
-  <meta
-    property="og:description"
-    content="Native Apple Silicon firewall and token trimmer for Claude Code, Cursor, Antigravity, Codex, and Windsurf. Pay $100 once, recover it in 400M saved tokens."
-  />
-  <meta property="og:type" content="website" />
-  <link
-    rel="icon"
-    type="image/svg+xml"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpolygon points='7,1 31,1 31,25 25,31 1,31 1,7' fill='%23062b8a'/%3E%3Cpath d='M9 12.5A8 8 0 0 1 23 12.5' fill='none' stroke='%23e6dbc7' stroke-width='2.6' stroke-linecap='square'/%3E%3Cpath d='M23 19.5A8 8 0 0 1 9 19.5' fill='none' stroke='%23e6dbc7' stroke-width='2.6' stroke-linecap='square'/%3E%3Crect x='13.5' y='13.5' width='5' height='5' fill='%23e6dbc7'/%3E%3C/svg%3E"
-  />
-  <link rel="preconnect" href="https://api.fontshare.com" />
-  <link rel="preconnect" href="https://cdn.fontshare.com" crossorigin />
-  <link
-    href="https://api.fontshare.com/v2/css?f[]=switzer@400,500,600&display=swap"
-    rel="stylesheet"
-  />
-  <script>document.documentElement.classList.add('js');</script>
-  <link rel="stylesheet" href="./styles.css" />
-</head>
-<body>
-  <a class="sr-only skip-link" href="#main">Skip to content</a>
-
-  <!-- Plain Navigation Row (Wordmark left, plain single-noun links right, zero bar chrome) -->
-  <header class="site-nav wrap" id="top">
-    <a class="wordmark" href="#top">
-      <svg class="motif-mark" viewBox="0 0 28 28" width="24" height="24" aria-hidden="true">
-        <polygon points="7,0 28,0 28,21 21,28 0,28 0,7" fill="currentColor" />
-        <path d="M7.5 11.2A7.2 7.2 0 0 1 20.5 11.2" fill="none" stroke="var(--bg)" stroke-width="2.2" />
-        <path d="M20.5 16.8A7.2 7.2 0 0 1 7.5 16.8" fill="none" stroke="var(--bg)" stroke-width="2.2" />
-        <rect x="12" y="12" width="4" height="4" fill="var(--bg)" />
-      </svg>
-      <span>tokenmaxx</span>
-    </a>
-
-    <nav class="nav-list" aria-label="Primary">
-      <a class="link" href="#control">Control</a>
-      <a class="link" href="#pipeline">Pipeline</a>
-      <a class="link" href="#payback">Payback</a>
-      <a class="link" href="#pricing">Pricing</a>
-      <a class="link" href="#questions">Questions</a>
-    </nav>
-  </header>
-
-  <main id="main">
-    <!-- ====================================================================
-         HERO: Fragment on a shaped stage (One motif chamfered Cobalt stage)
-         ==================================================================== -->
-    <section class="hero wrap">
-      <div class="hero-copy">
-        <h1 class="hero-title lines">
-          <span class="line"><span data-line style="--i:0">A firewall for</span></span>
-          <span class="line"><span data-line style="--i:1">coding&nbsp;agents</span></span>
-        </h1>
-
-        <p class="hero-lead" data-rise style="--i:1">
-          tokenmaxx guards your Mac with Touch&nbsp;ID and APFS rewind, paying back its $100 lifetime license in 400&nbsp;million saved tokens.
-        </p>
-
-        <div class="hero-actions" data-rise style="--i:2">
-          <a class="button" href="#pricing">Buy for $100</a>
-          <a class="link-plain" href="#trial">Try free for 14&nbsp;days</a>
-        </div>
-      </div>
-
-      <!-- Saturated Cobalt stage cut with tokenmaxx's 45-degree chamber chamfer -->
-      <div class="hero-stage" data-rise style="--i:3">
-        <!-- Cropped live tokenmaxx Touch ID Approval HUD fragment (data-ui) -->
-        <div class="hud-fragment" data-ui id="heroHud" aria-label="Working tokenmaxx approval panel">
-          <div class="hud-top">
-            <div class="hud-title-wrap">
-              <strong class="hud-name" id="hudTitle">Force push and recursive delete</strong>
-              <span class="hud-sub" id="hudSubtitle">Claude Code in ~/src/payments-api</span>
-            </div>
-            <span class="hud-state" id="hudRisk">Critical</span>
-          </div>
-
-          <pre class="hud-cmd"><code id="hudCommand">rm -rf dist/ && git push --force origin main</code></pre>
-
-          <div class="hud-meta">
-            <div><span>Hook</span><strong id="hudVia">PreToolUse</strong></div>
-            <div><span>Guard</span><strong id="hudRule">guard_force_push</strong></div>
-            <div><span>Sign-off</span><strong id="hudSignoff">Touch ID</strong></div>
-            <div><span>Snapshot</span><strong>APFS clonefile ready</strong></div>
-          </div>
-
-          <div class="hud-switch-row" role="tablist" aria-label="Sample blocked commands" id="hudTabs">
-            <button type="button" class="hud-tab is-active" role="tab" aria-selected="true" data-scenario="forcepush">Force push</button>
-            <button type="button" class="hud-tab" role="tab" aria-selected="false" data-scenario="ssh">Read ~/.ssh</button>
-            <button type="button" class="hud-tab" role="tab" aria-selected="false" data-scenario="mcp">Postgres MCP</button>
-          </div>
-
-          <div class="hud-bar" id="hudBarPending">
-            <span class="hud-clock nums" id="hudClock">Auto-deny in 28s</span>
-            <div class="hud-btns">
-              <button type="button" class="hud-btn hud-btn--deny" id="hudDeny">Block</button>
-              <button type="button" class="hud-btn hud-btn--allow" id="hudAllow">Approve with Touch ID</button>
-            </div>
-          </div>
-
-          <div class="hud-resolved" id="hudBarResolved" hidden>
-            <span id="hudOutcomeText">Blocked by tokenmaxx. Workspace untouched.</span>
-            <button type="button" class="hud-reset" id="hudReset">Reset</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         SECTION 1 (showcase): One control, blown up (full-bleed 92svh field)
-         ==================================================================== -->
-    <section class="showcase" id="control" data-mode-field="cobalt">
-      <div class="showcase-head wrap">
-        <h2 class="showcase-title" data-reveal>
-          Your Mac stays <span id="modeWord">sealed</span>
-        </h2>
-        <p class="showcase-lead" data-reveal>
-          Switch tokenmaxx from your menu bar to lock writes, prompt with Touch&nbsp;ID, or let safe builds run while Darwin Seatbelt blocks <code>~/.ssh</code> and macOS Keychain.
-        </p>
-      </div>
-
-      <!-- Blown-up real Protection Mode control from tokenmaxx (data-ui, em-proportioned, cropped at right/bottom) -->
-      <div class="giant-control-anchor" data-reveal>
-        <div class="giant-switch" data-ui role="radiogroup" aria-label="tokenmaxx protection posture" id="giantModeSwitch">
-          <div class="giant-switch__track">
-            <button type="button" class="giant-switch__opt is-on" role="radio" aria-checked="true" data-mode="read_only">
-              <span class="giant-switch__label">Read-Only</span>
-              <span class="giant-switch__note">Blocks all writes and deletes</span>
-            </button>
-            <button type="button" class="giant-switch__opt" role="radio" aria-checked="false" data-mode="strict">
-              <span class="giant-switch__label">Strict</span>
-              <span class="giant-switch__note">Touch ID on every mutation</span>
-            </button>
-            <button type="button" class="giant-switch__opt" role="radio" aria-checked="false" data-mode="active">
-              <span class="giant-switch__label">Active</span>
-              <span class="giant-switch__note">Safe reads run, risks ask</span>
-            </button>
-            <button type="button" class="giant-switch__opt" role="radio" aria-checked="false" data-mode="paused">
-              <span class="giant-switch__label">Paused</span>
-              <span class="giant-switch__note">Audit ledger stays on</span>
-            </button>
-          </div>
-          <div class="giant-switch__status" id="giantModeStatus">
-            Darwin Seatbelt active. Blocking writes outside workspace and reads inside ~/.ssh, ~/.aws, and Keychains.
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         SECTION 2 (how-it-works): Stages as one bar + Real tokenmaxx World Archive
-         ==================================================================== -->
-    <section class="stages section wrap" id="pipeline">
-      <h2 class="stages-title head" data-reveal>Inside one&nbsp;command</h2>
-
-      <!-- Enlarged 22vh pipeline bar spanning columns 1-12 (data-ui) -->
-      <div class="stage-bar" data-ui data-reveal>
-        <div class="stage-seg stage-seg--hook">
-          <div class="stage-box">
-            <strong class="stage-dur nums">0.4&nbsp;ms</strong>
-          </div>
-          <p class="stage-clause">First, native hooks catch Claude Code, Cursor, Antigravity, Codex, and Windsurf.</p>
-        </div>
-
-        <div class="stage-seg stage-seg--seatbelt">
-          <div class="stage-box">
-            <strong class="stage-dur nums">1.2&nbsp;ms</strong>
-          </div>
-          <p class="stage-clause">Second, Darwin Seatbelt seals <code>~/.ssh</code>, Keychain, and browser stores inside the macOS kernel.</p>
-        </div>
-
-        <div class="stage-seg stage-seg--apfs">
-          <div class="stage-box">
-            <strong class="stage-dur nums">11.4&nbsp;ms</strong>
-          </div>
-          <p class="stage-clause">Third, APFS clonefile snapshots your dirty repo so any bad refactor rewinds atomically.</p>
-        </div>
-
-        <div class="stage-seg stage-seg--scrub">
-          <div class="stage-box">
-            <strong class="stage-dur nums">2.1&nbsp;ms</strong>
-          </div>
-          <p class="stage-clause">Fourth, Ghost Secrets and <code>smart_digest</code> scrub keys and cut 84&nbsp;KB MCP payloads down to 4&nbsp;KB.</p>
-        </div>
-      </div>
-
-      <!-- Archival Mechanical tokenmaxx Study + Real Architecture Details -->
-      <div class="chamber-study grid">
-        <!-- Signature Move: Shutter Image on Mir circular airlock hatch -->
-        <figure class="chamber-hero" data-reveal>
-          <div class="shutter">
-            <img
-              src="assets/hatch-for-mir-station-mma-2011-2.jpg"
-              width="1920"
-              height="1280"
-              alt="Circular milled-steel spacecraft airlock hatch with mechanical locking dogs and central pressure valve"
-              fetchpriority="high"
-              decoding="async"
-            />
-          </div>
-          <figcaption class="small muted">Circular pressure hatch for the Mir space station, Moscow archive study. tokenmaxx uses the same two-door rule: outer agent commands never open straight onto your disk.</figcaption>
-        </figure>
-
-        <div class="chamber-notes">
-          <h3 class="chamber-subhead" data-reveal>Two hatches, never open together</h3>
-          <p data-reveal>
-            Built-in agent prompts only scan command text per editor. The moment an agent invokes Python or Node, string checks miss credential reads completely. tokenmaxx wraps every child command in macOS <code>/usr/bin/sandbox-exec</code> so unauthorized reads fail at the syscall layer with <code>EPERM</code>.
-          </p>
-          <p data-reveal>
-            Before mutating files, tokenmaxx takes a zero-copy APFS snapshot that shares unchanged blocks on disk. If an agent breaks a migration or deletes an untracked file, one click restores the repo in 11.4&nbsp;ms while saving a safety checkpoint first.
-          </p>
-          <p data-reveal>
-            Raw API keys stay strictly inside macOS Keychain. Agents receive opaque handles such as <code>airlock_ghost_stripe_9f2a</code>, real values inject inside the child process only, and raw, Base64, or URL-encoded echoes are scrubbed before output returns to any model.
-          </p>
-        </div>
-      </div>
-
-      <!-- Full-width visual triptych of physical airlock mechanisms + live 10s NASA ISS loop -->
-      <div class="archive-band">
-        <figure class="archive-shot archive-shot--wide" data-reveal>
-          <video
-            autoplay
-            muted
-            loop
-            playsinline
-            preload="metadata"
-            poster="assets/nasa-set-to-launch-shoebox-sized-satellite-poster.jpg"
-            width="1280"
-            height="720"
-            aria-hidden="true"
-          >
-            <source src="assets/nasa-set-to-launch-shoebox-sized-satellite.mp4" type="video/mp4" />
-          </video>
-          <figcaption class="small muted">Orbital deployer release outside the International Space Station, NASA public-domain footage.</figcaption>
-        </figure>
-
-        <figure class="archive-shot" data-reveal>
-          <img
-            src="assets/sts132-hatch-closure.jpg"
-            width="1920"
-            height="2675"
-            alt="Open circular mechanical hatch of Space Shuttle Atlantis showing internal locking ring and bolts"
-            loading="lazy"
-            decoding="async"
-          />
-          <figcaption class="small muted">Atlantis orbiter hatch open in Orbiter Processing Facility-1, Kennedy Space Center.</figcaption>
-        </figure>
-
-        <figure class="archive-shot" data-reveal>
-          <img
-            src="assets/sts-134-eva1-andrew-feustel-enters-the.jpg"
-            width="1920"
-            height="1275"
-            alt="Open circular bulkhead door of the Quest airlock module on the International Space Station"
-            loading="lazy"
-            decoding="async"
-          />
-          <figcaption class="small muted">Quest airlock bulkhead door opened during STS-134 orbital servicing.</figcaption>
-        </figure>
-
-        <figure class="archive-shot" data-reveal>
-          <img
-            src="assets/hatch-for-mir-station-mma-2011-1.jpg"
-            width="1920"
-            height="1280"
-            alt="Overhead view of the circular Mir station airlock ring showing perimeter bolts and sealing flange"
-            loading="lazy"
-            decoding="async"
-          />
-          <figcaption class="small muted">Full sealing flange and perimeter lugs of the Mir station airlock bulkhead.</figcaption>
-        </figure>
-      </div>
-
-      <!-- Repo Policy + Universal 8-Agent Coverage (Plain editorial columns, zero cards) -->
-      <div class="policy-band grid">
-        <div class="policy-text" data-reveal>
-          <h3 class="chamber-subhead">Commit one policy to Git</h3>
-          <p>
-            Drop an <code>airlock.toml</code> file into any repository to protect main branches, gate database MCP tools, and require Touch&nbsp;ID on destructive verbs. Repository rules are strictly monotonic: a cloned repo can tighten protection, and can never weaken or pause your local firewall.
-          </p>
-          <p>
-            Every Mac coding agent wires in with one toggle from the menu bar, saving <code>.airlock.bak</code> backups first: Claude Code, Cursor, Antigravity, Codex CLI, Windsurf, and Claude Desktop.
-          </p>
-        </div>
-
-        <div class="policy-code" data-reveal>
-          <pre><code># airlock.toml (monotonic repo policy)
-mode = "strict"
-kernel_sandbox = true
-auto_checkpoint = true
-require_touch_id_critical = true
-
-[guards]
-protected_branches = ["main", "production"]
-deny_commands = ["terraform destroy", "kubectl delete"]
-gate_mcp_tools = ["postgres/execute_sql", "github/merge_pull_request"]</code></pre>
-        </div>
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         SECTION 3 (stats): Figure set by a slider (THE ONE LIVE THING)
-         ==================================================================== -->
-    <section class="payback" id="payback">
-      <div class="payback-inner wrap">
-        <div class="payback-top">
-          <h2 class="payback-question" data-reveal>How fast does $100 come&nbsp;back?</h2>
-
-          <!-- Working payback control at true size (data-ui, 400px wide) -->
-          <div class="payback-control" data-ui data-reveal>
-            <div class="payback-rates" role="radiogroup" aria-label="Token pricing rate" id="rateGroup">
-              <button type="button" class="rate-btn is-on" role="radio" aria-checked="true" data-rate="0.25">Cached $0.25/1M</button>
-              <button type="button" class="rate-btn" role="radio" aria-checked="false" data-rate="1.00">Blended $1/1M</button>
-              <button type="button" class="rate-btn" role="radio" aria-checked="false" data-rate="3.00">Input $3/1M</button>
-            </div>
-
-            <label class="slider-row" for="dailyTokens">
-              <span class="slider-label">Saved tokens per day</span>
-              <strong class="slider-readout nums" id="dailyReadout">5M / day</strong>
-            </label>
-            <input
-              type="range"
-              id="dailyTokens"
-              class="slider-input"
-              min="1"
-              max="20"
-              step="1"
-              value="5"
-              aria-label="Saved tokens per day in millions"
-            />
-          </div>
-        </div>
-
-        <div class="payback-bottom">
-          <div class="payback-figure-block" data-reveal>
-            <div class="payback-figure nums">
-              <span id="breakEvenNum">400M</span><span class="payback-unit" id="breakEvenUnit">tokens</span>
-            </div>
-            <p class="payback-subline nums" id="paybackSummary">
-              Recovers $100 in 80 days. Leaves $356 net saved in year one.
-            </p>
-          </div>
-
-          <p class="payback-formula" id="paybackFormula" data-reveal>
-            tokenmaxx batches multi-step searches into one call, distills web pages under 8.8&nbsp;KB, and caps MCP payloads at 16&nbsp;KB. At $0.25 per million cached tokens, 400&nbsp;million saved tokens pays back your entire $100 license.
-          </p>
-        </div>
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         SECTION 4 (pricing): Two plans, two fields (hard vertical edge, no gap)
-         ==================================================================== -->
-    <section class="pricing" id="pricing" aria-label="Lifetime pricing">
-      <!-- Left Field (Cols 1-5): Team Pack ($390) -->
-      <article class="plan-field plan-field--team">
-        <div class="plan-top" data-reveal>
-          <h2 class="plan-name">Team Pack</h2>
-          <p class="plan-desc">
-            For five engineers sharing production repos. Includes five transferable offline license keys, shared monotonic <code>airlock.toml</code> starters, local JSON audit export, a company VAT invoice, and priority email support. Saves $110 over solo seats.
-          </p>
-        </div>
-
-        <div class="plan-bottom" data-reveal>
-          <div class="plan-price-wrap">
-            <strong class="plan-price nums">$390</strong>
-            <span class="plan-period">once for 5 Macs</span>
-          </div>
-          <a class="button" href="#trial" data-plan-select="team">Buy Team Pack</a>
-        </div>
-      </article>
-
-      <!-- Right Field (Cols 6-12, wider = primary without any badge): Personal Lifetime ($100) -->
-      <article class="plan-field plan-field--personal">
-        <div class="plan-top" data-reveal>
-          <h2 class="plan-name">Personal Lifetime</h2>
-          <p class="plan-desc">
-            For solo builders running Claude Code, Cursor, Antigravity, Codex, Windsurf, or Claude Desktop on Apple Silicon. Covers up to three personal Macs with every v1.x update, Touch&nbsp;ID approvals, Darwin Seatbelt sandboxing, 11.4&nbsp;ms APFS rewind, universal MCP proxy, Keychain Ghost Secrets, and a 30-day full refund. Recovers its entire $100 price in 400&nbsp;million saved tokens.
-          </p>
-        </div>
-
-        <div class="plan-bottom" data-reveal>
-          <div class="plan-price-wrap">
-            <strong class="plan-price nums">$100</strong>
-            <span class="plan-period">once forever</span>
-          </div>
-          <div class="plan-cta-group">
-            <a class="button button--sand" href="#trial" data-plan-select="personal">Buy for $100</a>
-            <a class="link-plain plan-trial-link" href="#trial">Start 14-day trial</a>
-          </div>
-        </div>
-      </article>
-    </section>
-
-    <!-- Honest Direct Trial & Offline License Handoff Band (no fake payment form) -->
-    <section class="handoff wrap section" id="trial">
-      <div class="handoff-grid grid">
-        <div class="handoff-copy" data-reveal>
-          <h2 class="head">Start locally in thirty&nbsp;seconds</h2>
-          <p>
-            Download the signed Apple Silicon disk image and run every protection engine free for 14&nbsp;days with zero account and zero telemetry. When it earns its keep, paste your offline lifetime key directly inside tokenmaxx.
-          </p>
-        </div>
-
-        <div class="handoff-actions" data-reveal>
-          <div class="handoff-box" data-ui>
-            <p class="handoff-file">tokenmaxx-1.0.0-arm64.dmg (7.2&nbsp;MB, macOS 14+ Apple Silicon)</p>
-            <pre><code>open ~/Downloads/tokenmaxx-1.0.0-arm64.dmg</code></pre>
-            <div class="handoff-btns">
-              <a
-                class="button"
-                id="checkoutAction"
-                href="mailto:licenses@airlock.mac?subject=tokenmaxx%20Personal%20Lifetime%20(%24100)&body=Please%20send%20my%20tokenmaxx%20Personal%20Lifetime%20(%24100)%20checkout%20link%20and%20offline%20key."
-              >Order Personal ($100)</a>
-              <a
-                class="link-plain"
-                href="mailto:licenses@airlock.mac?subject=tokenmaxx%20Team%20Lifetime%20Pack%20(%24390)&body=Please%20send%20an%20invoice%20for%20tokenmaxx%20Team%20Pack%20(5%20Macs%2C%20%24390)."
-              >Order Team Pack ($390)</a>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         SECTION 5 (faq): Accordion of filled tiles (sticky left heading, cols 5-12)
-         ==================================================================== -->
-    <section class="faq wrap section" id="questions">
-      <div class="faq-grid grid">
-        <div class="faq-head">
-          <h2 class="faq-title" data-reveal>Common<br />questions</h2>
-        </div>
-
-        <div class="faq-tiles">
-          <details class="faq-tile" name="airlock-faq" open data-reveal>
-            <summary class="faq-summary">
-              <span>How does 400&nbsp;million tokens pay back $100?</span>
-              <span class="faq-plus" aria-hidden="true"></span>
-            </summary>
-            <div class="faq-panel">
-              <div>
-                <p>Coding agents burn most of their token bill replaying noisy build logs, 80&nbsp;KB browser snapshots, and repeated shell lookups on every turn. tokenmaxx combines lookups into one batch call, distills web pages under 8.8&nbsp;KB, and caps third-party MCP responses at 16&nbsp;KB. Even at conservative $0.25 per million cached tokens, cutting 400&nbsp;million wasted tokens recovers your entire $100, and uncached input rates pay it back even faster.</p>
-              </div>
-            </div>
-          </details>
-
-          <details class="faq-tile" name="airlock-faq" data-reveal>
-            <summary class="faq-summary">
-              <span>Why not rely on built-in agent prompts?</span>
-              <span class="faq-plus" aria-hidden="true"></span>
-            </summary>
-            <div class="faq-panel">
-              <div>
-                <p>Built-in confirmations only scan bash command strings inside one app and disappear when you switch tools or allow scripts. tokenmaxx gives you one policy across all eight Mac agents, enforces <code>~/.ssh</code> and Keychain blocks inside the macOS Darwin kernel, captures 11.4&nbsp;ms APFS snapshots before writes, and scrubs leaked secrets before output reaches any model.</p>
-              </div>
-            </div>
-          </details>
-
-          <details class="faq-tile" name="airlock-faq" data-reveal>
-            <summary class="faq-summary">
-              <span>Does tokenmaxx send files or keys to any server?</span>
-              <span class="faq-plus" aria-hidden="true"></span>
-            </summary>
-            <div class="faq-panel">
-              <div>
-                <p>No. tokenmaxx is a native SwiftUI app paired with a single compiled Rust binary that runs completely offline on your Mac. Secrets live strictly inside macOS Keychain, checkpoints live on your local APFS volume, and audit logs stay in <code>~/Library/Application Support/Airlock</code>. There is zero telemetry and no cloud account.</p>
-              </div>
-            </div>
-          </details>
-
-          <details class="faq-tile" name="airlock-faq" data-reveal>
-            <summary class="faq-summary">
-              <span>What does the $100 lifetime license cover?</span>
-              <span class="faq-plus" aria-hidden="true"></span>
-            </summary>
-            <div class="faq-panel">
-              <div>
-                <p>You pay $100 once and own tokenmaxx v1 forever with zero subscription. Your offline key activates on up to three personal Macs and includes every v1.x update, all five security engines, the three-tool MCP runner, and all eight agent integrations, backed by a 30-day no-questions refund.</p>
-              </div>
-            </div>
-          </details>
-
-          <details class="faq-tile" name="airlock-faq" data-reveal>
-            <summary class="faq-summary">
-              <span>Does it work with existing MCP servers?</span>
-              <span class="faq-plus" aria-hidden="true"></span>
-            </summary>
-            <div class="faq-panel">
-              <div>
-                <p>Yes. tokenmaxx discovers configured stdio MCP servers such as Postgres, GitHub, Playwright, Linear, or internal tools and wraps or unwraps them in one click with <code>airlock proxy</code>. Original configs are backed up to <code>.airlock.bak</code> first, and <code>airlock uninstall</code> restores everything cleanly.</p>
-              </div>
-            </div>
-          </details>
-
-          <details class="faq-tile" name="airlock-faq" data-reveal>
-            <summary class="faq-summary">
-              <span>Which Macs and coding tools are supported?</span>
-              <span class="faq-plus" aria-hidden="true"></span>
-            </summary>
-            <div class="faq-panel">
-              <div>
-                <p>tokenmaxx runs natively on Apple Silicon (M1, M2, M3, M4) with macOS 14 Sonoma or newer. Native hooks and MCP integrations cover Claude Code, Cursor, Antigravity, Codex CLI, Windsurf, and Claude Desktop.</p>
-              </div>
-            </div>
-          </details>
-        </div>
-      </div>
-    </section>
-  </main>
-
-  <!-- ====================================================================
-       SECTION 6 (footer): The mark, built large (Constructed block wordmark)
-       ==================================================================== -->
-  <footer class="site-footer">
-    <div class="wrap">
-      <!-- Constructed tokenmaxx block mark spanning full width (varying heights 68%-100%, 4px gaps, bottoms aligned) -->
-      <div class="footer-monument" aria-label="tokenmaxx" data-reveal>
-        <div class="monument-block monument-block--1"><span>t</span></div>
-        <div class="monument-block monument-block--2"><span>o</span></div>
-        <div class="monument-block monument-block--3"><span>k</span></div>
-        <div class="monument-block monument-block--4"><span>e</span></div>
-        <div class="monument-block monument-block--5"><span>n</span></div>
-        <div class="monument-block monument-block--6"><span>m</span></div>
-        <div class="monument-block monument-block--7"><span>a</span></div>
-        <div class="monument-block monument-block--8"><span>x</span></div>
-        <div class="monument-block monument-block--9"><span>x</span></div>
-      </div>
-
-      <div class="footer-links grid">
-        <div class="footer-col">
-          <a class="link" href="#control">Protection modes</a>
-          <a class="link" href="#pipeline">Command pipeline</a>
-          <a class="link" href="#payback">Token payback</a>
-        </div>
-        <div class="footer-col">
-          <a class="link" href="#pricing">Personal ($100)</a>
-          <a class="link" href="#pricing">Team Pack ($390)</a>
-          <a class="link" href="#trial">14-day free trial</a>
-        </div>
-        <div class="footer-col">
-          <a class="link" href="#questions">Common questions</a>
-          <a class="link" href="#pipeline">Repo airlock.toml</a>
-          <a class="link" href="#top">Back to top</a>
-        </div>
-        <div class="footer-col">
-          <span>Apple Silicon macOS 14+</span>
-          <span>100% local Swift &amp; Rust</span>
-          <span>Offline license keys</span>
-        </div>
-        <div class="footer-contact">
-          <a class="link" href="mailto:licenses@airlock.mac">licenses@airlock.mac</a>
-          <p class="footer-addr">Native menu-bar firewall for Claude Code, Cursor, Antigravity, Codex, Windsurf, and Claude Desktop.</p>
-        </div>
-      </div>
-
-      <p class="credits">
-        Pictures and footage:
-        <a class="link" href="https://commons.wikimedia.org/wiki/File:Hatch_for_Mir_station_(MMA_2011)_(2).JPG">“Hatch for Mir station (MMA 2011) (2)”</a> by Armael, <a class="link" href="https://creativecommons.org/publicdomain/zero/1.0/deed.en">CC0</a>, via Wikimedia Commons;
-        <a class="link" href="https://commons.wikimedia.org/wiki/File:Hatch_for_Mir_station_(MMA_2011)_(1).JPG">“Hatch for Mir station (MMA 2011) (1)”</a> by Armael, <a class="link" href="https://creativecommons.org/publicdomain/zero/1.0/deed.en">CC0</a>, via Wikimedia Commons;
-        <a class="link" href="https://commons.wikimedia.org/wiki/File:STS132_Hatch_Closure.jpg">“STS132 Hatch Closure”</a> by NASA/Jim Grossmann, <a class="link" href="https://creativecommons.org/publicdomain/mark/1.0/">public domain</a>, via Wikimedia Commons;
-        <a class="link" href="https://commons.wikimedia.org/wiki/File:STS-134_EVA1_Andrew_Feustel_enters_the_Quest_airlock.jpg">“STS-134 EVA1 Andrew Feustel enters the Quest airlock”</a> by NASA, <a class="link" href="https://creativecommons.org/publicdomain/mark/1.0/">public domain</a>, via Wikimedia Commons;
-        <a class="link" href="https://images.nasa.gov/details/GSFC_20170802_m12602_Dellingr_deploymentphotoseq">“NASA Set To Launch Shoebox-sized Satellite Studying Earth's Upper Atmosphere: B-Roll 1”</a> by NASA GSFC, <a class="link" href="https://www.nasa.gov/nasa-brand-center/images-and-media/">public domain (NASA)</a>, via NASA Image and Video Library.
-      </p>
-
-      <div class="footer-base">
-        <span>tokenmaxx for macOS</span>
-        <a class="button button--sand" href="#pricing">Buy for $100</a>
-      </div>
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tokenmaxx — AI agent firewall for Mac and Windows</title>
+<meta name="description" content="Review agent commands, protect credentials, and track token costs on Mac and Windows with tokenmaxx and Airlock.">
+<link rel="icon" href="mark.svg"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="tour.css">
+<link rel="preload" href="screens/light_overview.webp" as="image" media="(min-width: 761px)">
+<link rel="preload" href="narrow/light_overview.webp" as="image" media="(max-width: 760px)">
+<header>
+<div class="sky" aria-hidden="true"><div class="clouds"></div><div class="birds"><i></i><i></i><i></i></div><div class="birds far"><i></i><i></i></div><div class="hills"></div></div>
+<nav><a class="brand" href="#"><img src="mark.svg" width="33" alt="">tokenmaxx</a><a href="#features">Features</a><a href="#setup">Setup</a><a href="#faq">FAQ</a><button class="get">Download</button></nav>
+<div class="intro"><div class="sprite"><img width="86" height="72" src="mark.svg" alt=""><i></i><i></i><i></i></div>
+<h1>tokenmaxx</h1>
+<p>A local firewall for AI coding agents on Mac and Windows.<br>Review commands, protect secrets, and track savings.</p>
+<div class="actions">
+<button class="get primary">Download tokenmaxx</button>
+<button id="watch"><span class="play"></span>Take a tour</button></div>
+<div class="meta">v1.0.0 &nbsp; · &nbsp; macOS 14+ &nbsp; · &nbsp; Windows 11 x64</div></div>
+<div id="preview" role="region" aria-label="Interactive tokenmaxx preview with example data">
+  <div class="mac">
+    <div class="toolbar">
+      <span class="lights" aria-hidden="true"></span>
+      <button id="sidebar" aria-label="Toggle sidebar" title="Toggle sidebar"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M9 4v16M5 8h1m-1 3h1m-1 3h1"/></svg></button>
+      <button id="back" aria-label="Previous screen" title="Previous screen"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+      <button id="forward" aria-label="Next screen" title="Next screen"><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></svg></button>
+      <span class="demo-name">Interactive preview</span>
+      <button id="theme" aria-label="Toggle dark appearance" title="Toggle appearance"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3v18a9 9 0 0 0 0-18Z"/></svg></button>
+      <button id="zoom" aria-label="Expand preview" title="Expand preview"><svg viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6m0 4v6h-6m-4 0H4v-6"/></svg></button>
     </div>
-  </footer>
-
-  <script src="./app.js" defer></script>
-</body>
-</html>
+    <div class="mobile-tabs"></div>
+    <div id="stage">
+      <div id="rail"></div>
+      <div id="scroll"><div id="bounds"><div id="page"></div></div></div>
+      <div id="overlay" hidden></div>
+      <div id="notice" role="status"></div>
+    </div>
+    <div class="timeline"><i></i></div>
+  </div>
+  <div class="caption"><button id="tour"><span class="play"></span>Play tour</button><span id="caption" aria-live="polite"></span><button id="reset" title="Reset demo" aria-label="Reset demo"><svg viewBox="0 0 24 24"><path d="M4 11a8 8 0 1 1 1.5 6M4 5v6h6"/></svg></button></div>
+  <span class="disclaimer">Native app screens with demo data. Changes stay in this preview.</span>
+</div>
+<dialog id="expanded" aria-label="Expanded product preview"></dialog>
+</header>
+<main>
+<section id="features"><label>POWERED BY AIRLOCK</label><h2>What happens when your agent runs a command?</h2>
+<div class="grid"><div><h3>Review the request</h3><p>Airlock checks shell commands and connected MCP tools against your rules. Allow a risky action once, deny it, or switch the workspace to read-only.</p></div>
+<div><h3>Keep secrets in Keychain</h3><p>Give your agent a reference to a credential. Airlock supplies the value at execution time and masks recognized secrets in returned output.</p></div>
+<div><h3>Save a way back</h3><p>On APFS, checkpoint your workspace before a command changes files. Inspect the changes and restore a previous state from the menu bar.</p></div>
+<div><h3>Trim long results</h3><p>Airlock condenses verbose command output and caches repeated reads. Your agent can request a smaller slice when it needs more detail.</p></div></div></section>
+<section id="setup"><label>GET STARTED</label><h2>Connect your first agent</h2>
+<ol><li>On Mac, drag tokenmaxx to Applications. On Windows, extract the entire ZIP and open tokenmaxx.exe.</li><li>In Agents, enable your coding assistant. tokenmaxx backs up its configuration before making changes.</li><li>Restart your assistant or reload its MCP servers. Check Overview for the first tool call.</li></ol>
+<button class="get primary">Download tokenmaxx</button></section>
+<section id="faq"><h2>Frequently asked questions</h2>
+<details><summary>Which agents can I connect?</summary><p>Claude Code, Codex, Cursor, Claude Desktop, Windsurf, and Antigravity are supported. Only actions routed through Airlock or its configured hooks are covered.</p></details>
+<details><summary>Does everything stay on my computer?</summary><p>Airlock runs locally. Your coding assistant can still send prompts and tool results to its model provider. Review output before sharing sensitive information.</p></details>
+<details><summary>What’s the difference between tokenmaxx and Airlock?</summary><p>tokenmaxx is the menu bar app. Airlock is its Rust engine, CLI, and MCP server. Existing configurations keep the name <code>airlock</code>.</p></details>
+<details><summary>How do I check my installation?</summary><p>On Windows, select Run diagnostic in Overview. On Mac, choose Install CLI in Vault &amp; System under Diagnostics. Then run <code>airlock doctor</code> in Terminal. To remove agent integrations, run <code>airlock uninstall</code>.</p></details></section>
+<footer><a class="brand" href="#"><img width="29" src="mark.svg" alt="">tokenmaxx</a><a href="#preview">App preview</a></footer></main>
+<dialog aria-labelledby="downloads"><form method="dialog"><button aria-label="Close">×</button></form>
+<h2 id="downloads">Get tokenmaxx</h2>
+<h3>macOS 14+ · Apple Silicon</h3>
+<p>Open the disk image and drag tokenmaxx to Applications. This ad hoc signed preview is unnotarized and Gatekeeper may block it.</p>
+<a class="primary" download href="tokenmaxx-1.0.0-arm64.dmg">Download for Mac (.dmg)</a>
+<h3>Windows 11 · x64</h3>
+<p>Extract all files together and run tokenmaxx.exe. This unsigned preview requires the Microsoft Edge WebView2 Runtime.</p>
+<a class="primary" download href="tokenmaxx-Windows-x64.zip">Download for Windows (.zip)</a></dialog>
+<script src="app.js"></script></html>
