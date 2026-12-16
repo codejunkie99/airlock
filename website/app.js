@@ -488,7 +488,7 @@ window.addEventListener('resize',()=>{
  resize()
 })
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
-document.querySelectorAll('.get').forEach(b=>b.onclick=()=>{stop();$('dialog:not(#expanded)').showModal()})
+document.querySelectorAll('.dl-open').forEach(b=>b.onclick=e=>{e.preventDefault();stop();$('dialog:not(#expanded)').showModal()})
 draw()
 const reveal=new IntersectionObserver(entries=>{
  for(const entry of entries)if(entry.isIntersecting){
@@ -513,7 +513,7 @@ const wait=d=>d<1?plural(Math.ceil(d*24),'hour'):d<60?plural(Math.ceil(d),'day')
 on.onchange=()=>document.querySelectorAll('[data-price]').forEach(row=>{
  const p=+row.dataset.price, extra=p*.15
  row.querySelector('.use').innerHTML=on.checked?`${money(p+extra)} <b>+${money(extra)}</b>`:money(p)
- row.querySelector('.back').textContent=on.checked?wait(9.99/(extra/30)):'—'
+ row.querySelector('.back').textContent=on.checked?wait(3.99/(extra/30)):'—'
 })
 on.onchange() // browsers may restore the switch on reload
 // Follow-along Buy button once the hero button has scrolled away.
