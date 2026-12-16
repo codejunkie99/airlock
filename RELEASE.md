@@ -77,7 +77,7 @@ No Polar sandbox token was available in this environment, so a live sandbox purc
 
 | Path | Status |
 | --- | --- |
-| Public `/tokenmaxx-1.0.0-arm64.dmg` and `/tokenmaxx-Windows-x64.zip` | Closed in code. The files are deleted. `vercel.json` redirects those paths, and other `tokenmaxx-*.dmg/zip/exe` paths, to `/`. Homepage and research pages do not link to them. |
+| Public `/tokenmaxx-1.0.0-arm64.dmg` and `/tokenmaxx-Windows-x64.zip` | Closed in code. The files are deleted and are not redirected. After the next deploy they 404. Homepage, research, and success do not link to them. |
 | Shared download link | Closed in code for the gate URL: HMAC, 5-minute TTL, bound to the key hash and device id, re-checked for revocation on use. Residual: after the gate redirects, the Blob URL itself can be replayed until that same 5-minute TTL, including for a few minutes after a refund. |
 | Key sharing | Closed in code once a device is bound: Polar activation limit is 1 and the server rejects a second device. Residual: before the first activation, another person with the key can activate it. |
 | Offline edit or patched app | Closed in code for editing the grace file: the grace token is Ed25519-signed and the app rejects a bad signature or an expired `valid_until` (7 days). Residual: a determined person can patch the binary to skip the check. Hardened runtime, notarization, and server-gated updates raise that cost. They do not make a desktop app uncrackable. The Rust engine in debug builds does not enforce the license so tests can run; release builds are the ones that ship. |
@@ -85,6 +85,22 @@ No Polar sandbox token was available in this environment, so a live sandbox purc
 | Webhook spoofing | Closed in code. The Standard Webhooks signature is required. A bad signature returns 403. |
 | Update feed | Closed in code. `/api/update/appcast.xml` and the JSON feed return 401 without a valid key bound to that device. |
 | API abuse | Closed in code. Activate is limited to 15 requests per 10 minutes per IP, validate to 60. Tests cover the activate limit. |
+
+## Owner acceptance test
+
+Nothing is launched until you buy tokenmaxx yourself and the path below works. Do this only after this pull request is merged, the secrets from `scripts/gen-keys.sh` are saved, a release is in the private Blob store, and you have deployed `main`. Run `./scripts/preflight.sh` first. It must print `preflight passed` and must not print any secret.
+
+1. Open https://tokenmaxx.pro and choose **Buy**. You should land on Polar checkout with a one-time price of **$3.99**.
+2. Pay with your own card. You should return to `https://tokenmaxx.pro/success?checkout_id=...` and see a license key that starts with `TMX-`. Copy it.
+3. Use the Mac download button on that page, then the Windows one. Each should download a file from a short-lived signed URL. You should not see a link to `/tokenmaxx-1.0.0-arm64.dmg` or `/tokenmaxx-Windows-x64.zip`. If no Windows build has been uploaded yet, that button shows an error and does not download a public file.
+4. Install the Mac disk image (drag tokenmaxx to Applications) and the Windows download. Open tokenmaxx. The first screen should be the activation screen, not the main window.
+5. In Settings, the row should read **tokenmaxx License**. Paste the key from the purchase email. The field accepts the key Polar issued, including `TMX-` followed by the rest of the key. Save. You should see **License active on this Mac.**
+6. Install on a second computer and paste the same key. Activation should be refused, and the first Mac should stay activated.
+7. Open `https://tokenmaxx.pro/tokenmaxx-1.0.0-arm64.dmg` and `https://tokenmaxx.pro/tokenmaxx-Windows-x64.zip` directly. Both should be **404**.
+8. On the activated Mac, choose **Check now** in Settings. If the installed build is older than the release in Blob, Sparkle should offer that newer version. If you are already on that version, it should say you are up to date, not offer a file from the website.
+9. In the Polar dashboard, refund that order. Leave the Mac online and open tokenmaxx again, or press Save with the same key. You should see the license rejected as revoked and the app back on the activation screen. The 7-day grace period applies only while the Mac cannot reach the server. An online check after the refund locks immediately.
+
+Do not announce the product, post about it, or start any marketing from this checklist.
 
 ## Windows
 

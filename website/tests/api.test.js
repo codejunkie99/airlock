@@ -234,6 +234,27 @@ test("public installer files are gone and success has no direct download links",
   }
 });
 
+test("health reports missing configuration without echoing secrets", async () => {
+  const bare = await handle({ method: "GET", url: "/api/health", headers: {} }, { env: {}, store: null });
+  assert.equal(bare.status, 503);
+  assert.equal(bare.json.ok, false);
+  assert.equal(JSON.stringify(bare.json).includes("super-secret-value"), false);
+  const ready = await handle({ method: "GET", url: "/api/health", headers: {} }, {
+    env: {
+      POLAR_ACCESS_TOKEN: "super-secret-value",
+      POLAR_WEBHOOK_SECRET: "whsec_not-printed",
+      DOWNLOAD_SIGNING_SECRET: "signing",
+      BLOB_READ_WRITE_TOKEN: "blob",
+      LICENSE_TOKEN_PRIVATE_KEY: SEED,
+    },
+    store: createMemoryStore(),
+  });
+  assert.equal(ready.status, 200);
+  assert.equal(ready.json.ok, true);
+  assert.equal(JSON.stringify(ready.json).includes("super-secret-value"), false);
+  assert.equal(JSON.stringify(ready.json).includes(SEED), false);
+});
+
 test("activate is rate limited", async () => {
   const c = ctx();
   let last;

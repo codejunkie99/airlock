@@ -680,7 +680,38 @@ export async function handle(request, deps = {}) {
     });
   }
 
+  if (pathname === "/api/health" && method === "GET") {
+    return healthReport(env, store);
+  }
+
   return json(404, { error: "not_found" });
+}
+
+function healthReport(env, store) {
+  const checks = [
+    { name: "POLAR_ACCESS_TOKEN", ok: nonempty(env.POLAR_ACCESS_TOKEN) },
+    { name: "POLAR_WEBHOOK_SECRET", ok: nonempty(env.POLAR_WEBHOOK_SECRET) },
+    { name: "DOWNLOAD_SIGNING_SECRET", ok: nonempty(env.DOWNLOAD_SIGNING_SECRET) },
+    { name: "BLOB_READ_WRITE_TOKEN", ok: nonempty(env.BLOB_READ_WRITE_TOKEN) },
+    { name: "redis", ok: Boolean(store) },
+    { name: "LICENSE_TOKEN_PRIVATE_KEY", ok: licenseSeedOk(env.LICENSE_TOKEN_PRIVATE_KEY) },
+  ];
+  const ok = checks.every((item) => item.ok);
+  return json(ok ? 200 : 503, { ok, checks });
+}
+
+function nonempty(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function licenseSeedOk(value) {
+  if (!nonempty(value)) return false;
+  try {
+    edPrivateKey(value.trim());
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function bearer(headers) {
