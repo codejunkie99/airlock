@@ -1,0 +1,53 @@
+*{box-sizing:border-box}
+body{margin:0;color:#101622;font:16px -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif}
+header{isolation:isolate;position:relative;text-align:center;padding:0 5%}
+nav,footer,.row,.brand,.primary{display:flex;align-items:center}
+nav,footer{max-width:1140px;margin:auto;height:84px;gap:34px;font-weight:500;font-size:15px}
+.brand{margin-right:auto;font-size:23px;font-weight:750;letter-spacing:-1.2px;gap:10px}
+a{color:inherit;text-decoration:none}
+a:hover,summary:hover{color:#125cec}
+button,.primary{border:0;cursor:pointer;font:inherit;font-weight:600;border-radius:30px;padding:11px 21px;background:#101622;color:white}
+button:hover,.primary:hover{filter:brightness(1.22);color:white;background:#124ede}
+.intro{margin:34px auto 46px}
+h1{font-size:clamp(56px,8vw,104px);letter-spacing:-.06em;margin:3px 0 18px;line-height:1.05}
+p,li{line-height:1.6;color:#445269}
+.intro p{font-size:clamp(18px,1.6vw,23px);letter-spacing:-.035em;line-height:1.42;color:#29384c;margin:0 auto 26px;max-width:640px}
+.primary{background:#1260f8;display:inline-flex;gap:11px;padding:16px 26px;font-size:17px;letter-spacing:-.4px;box-shadow:inset 0 -2px #0049d2,0 5px 12px #0055cc23}
+.meta{margin-top:15px;color:#364e6a;font-size:14px}
+
+main{max-width:960px;margin:40px auto;padding:0 5%}
+section{padding:74px 0;border-bottom:1px solid #dae3ef}
+label{font:600 14px monospace;letter-spacing:1px;color:#125cec}
+h2{font-size:clamp(34px,4vw,52px);letter-spacing:-.055em;margin:16px 0 34px}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:20px 55px}
+h3{font-size:22px;letter-spacing:-.7px;margin-bottom:0}
+ol{padding-left:21px;margin-bottom:32px}
+li{padding:7px}
+summary{cursor:pointer;font-weight:600;font-size:18px;padding:20px 0}
+details{border-top:1px solid #dae3ef}
+dialog{padding:34px;border:0;border-radius:20px;max-width:min(440px,92vw)}
+dialog h2{font-size:31px;margin-bottom:10px}
+dialog::backdrop{background:#07183288}
+form{float:right}
+form button{padding:4px 11px;font-size:22px}
+
+
+@media(max-width:800px){
+ nav{gap:16px;height:70px;font-size:14px}
+nav .get{display:none}
+.brand{font-size:19px;gap:6px}
+.intro{margin:34px auto 40px}
+.intro img{width:65px;height:auto}
+.grid{display:block}
+section{padding:46px 0}
+h3{margin-top:32px}
+}
+
+@media(max-width:380px){nav{gap:10px}
+.brand img{width:23px}
+}
+
+
+[aria-labelledby="downloads"] h3{margin:24px 0 6px;font-size:17px}
+#downloads~p{font-size:15px;line-height:1.45;margin:0 0 14px}
+#downloads~a{width:100%;font-size:15px;padding-inline:6px}
