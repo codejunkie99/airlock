@@ -2689,7 +2689,7 @@ struct VaultSystemTabView: View {
 
         TrayCard(innerRadius: 10) {
             HStack(spacing: 8) {
-                Text("Terminal CLI & Licensing")
+                Text("Terminal CLI")
                     .airlockType(.cardTitle)
                 Spacer()
             }
@@ -2699,9 +2699,9 @@ struct VaultSystemTabView: View {
         } content: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Install \(Text("airlock").font(.system(size: 11.5, weight: .medium, design: .monospaced))) CLI")
+                    Text("Install \(Text("tokenmaxx").font(.system(size: 11.5, weight: .medium, design: .monospaced))) CLI")
                         .airlockType(.bodyMedium)
-                    Text("Links ~/.local/bin/airlock to the bundled native binary.")
+                    Text("Links ~/.local/bin/tokenmaxx, and keeps airlock as an alias.")
                         .airlockType(.detail)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -2720,19 +2720,20 @@ struct VaultSystemTabView: View {
 
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("tokenmaxx Pro License")
+                    Text("tokenmaxx License")
                         .airlockType(.bodyMedium)
-                    Text(appState.policy.licenseKey != nil ? "License active on this Mac" : "Enter a license key to unlock Pro features")
+                    Text(LicenseModel.shared.isUnlocked ? "License active on this Mac." : "Paste the key from your purchase email to activate on this Mac.")
                         .airlockType(.detail)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                TextField("Enter license key", text: $licenseInput)
+                TextField("TMX-XXXX-XXXX", text: $licenseInput)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundStyle(AirlockTheme.ink)
                     .onSubmit {
-                        appState.saveLicenseKey(licenseInput)
+                        LicenseModel.shared.keyInput = licenseInput
+                        LicenseModel.shared.activate()
                     }
                     .padding(.horizontal, 9)
                     .frame(minWidth: 140, idealWidth: 180, maxWidth: 185)
@@ -2745,7 +2746,10 @@ struct VaultSystemTabView: View {
                                     .strokeBorder(AirlockTheme.border, lineWidth: 0.5)
                             )
                     )
-                Button("Save") { appState.saveLicenseKey(licenseInput) }
+                Button("Save") {
+                    LicenseModel.shared.keyInput = licenseInput
+                    LicenseModel.shared.activate()
+                }
                     .buttonStyle(QuietSecondaryButtonStyle())
                     .fixedSize()
             }

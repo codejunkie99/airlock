@@ -34,9 +34,16 @@ final class EngineBridge: @unchecked Sendable {
         return URL(fileURLWithPath: "/usr/local/bin/airlock")
     }
 
+    var cliDirectory: URL {
+        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".local/bin")
+    }
+
     var cliSymlinkPath: URL {
-        URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent(".local/bin/airlock")
+        cliDirectory.appendingPathComponent("tokenmaxx")
+    }
+
+    var cliAliasPath: URL {
+        cliDirectory.appendingPathComponent("airlock")
     }
 
     var isCliInstalledOnPath: Bool {
@@ -44,13 +51,13 @@ final class EngineBridge: @unchecked Sendable {
     }
 
     func installCliSymlink() throws -> String {
-        let dir = cliSymlinkPath.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if FileManager.default.fileExists(atPath: cliSymlinkPath.path) {
-            try FileManager.default.removeItem(at: cliSymlinkPath)
+        try FileManager.default.createDirectory(at: cliDirectory, withIntermediateDirectories: true)
+        for link in [cliSymlinkPath, cliAliasPath] where FileManager.default.fileExists(atPath: link.path) {
+            try FileManager.default.removeItem(at: link)
         }
         try FileManager.default.createSymbolicLink(at: cliSymlinkPath, withDestinationURL: binaryURL)
-        return "Linked \(cliSymlinkPath.path) -> \(binaryURL.path)"
+        try FileManager.default.createSymbolicLink(at: cliAliasPath, withDestinationURL: cliSymlinkPath)
+        return "Linked \(cliSymlinkPath.path) -> \(binaryURL.path) and \(cliAliasPath.path) -> tokenmaxx"
     }
 
     func run(args: [String], stdinData: Data? = nil, timeoutSeconds: TimeInterval = 30) async throws -> Data {

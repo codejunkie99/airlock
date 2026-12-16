@@ -16,7 +16,8 @@ enum LicenseStore {
     static let account = "license"
     static let apiBase = ProcessInfo.processInfo.environment["AIRLOCK_LICENSE_API"] ?? "https://tokenmaxx.pro"
     /// Ed25519 public key for license grace tokens. Matches LICENSE_TOKEN_PRIVATE_KEY on the server.
-    static let tokenPublicKey = "2rpvdaYq+JZMdh7nitNOtNe93n9os1xzPfBa6FzfOkw="
+    /// Replaced by `scripts/gen-keys.sh`. Until then verification fails closed.
+    static let tokenPublicKey = "PENDING"
 
     static func read() -> LicenseRecord? {
         guard let data = keychainRead(), let record = try? JSONDecoder().decode(LicenseRecord.self, from: data) else { return nil }

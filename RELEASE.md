@@ -40,14 +40,13 @@ Local equivalent, after the app is built:
 
 That script signs with the keychain identity, notarizes, staples, then runs `codesign --verify --strict --deep` and `spctl -a -vv`.
 
-Sparkle keys:
+Keys:
 
 ```bash
-# On a Mac, from the Sparkle 2.10.0 tools:
-./bin/generate_keys
+./scripts/gen-keys.sh
 ```
 
-Put the printed public key in `macos/SUPublicEDKey` (one line, no whitespace). Put the exported private seed in `SPARKLE_ED_PRIVATE_KEY`. The copy checked in matches the seed generated for this rollout; paste that seed into the secret or generate a new pair and replace the public key before tagging.
+That writes the public keys into `licensing/license-token-public.b64`, `macos/SUPublicEDKey`, and `LicenseStore.swift`. Commit those files. It prints the two private seeds on your terminal. Paste `LICENSE_TOKEN_PRIVATE_KEY` into Vercel and `SPARKLE_ED_PRIVATE_KEY` into GitHub Actions. Do not commit the private seeds. The copies in the repo before you run the script are placeholders, not usable keys.
 
 The app is not sandboxed (`com.apple.security.app-sandbox` is not set). `SUEnableInstallerLauncherService` is YES. `SUEnableDownloaderService` is omitted on purpose.
 
@@ -65,7 +64,7 @@ Set these on the Vercel project (Production) unless noted as GitHub Actions.
 | `BLOB_READ_WRITE_TOKEN` | Vercel and GitHub Actions | Download and update URLs return 503. No installer bytes are returned. |
 | `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL` / `KV_REST_API_TOKEN`) | Vercel | License, download, webhook, and update routes return 503. |
 | `DOWNLOAD_SIGNING_SECRET` | Vercel | Signed download URLs are not issued (503). |
-| `LICENSE_TOKEN_PRIVATE_KEY` | Vercel | Activate and validate return 503 after Polar accepts the key. The app will not unlock. Base64 of the 32-byte Ed25519 seed. The matching public key is `2rpvdaYq+JZMdh7nitNOtNe93n9os1xzPfBa6FzfOkw=`. |
+| `LICENSE_TOKEN_PRIVATE_KEY` | Vercel | Activate and validate return 503. Run `scripts/gen-keys.sh` and paste the license seed. Do not commit it. |
 | `SPARKLE_ED_PRIVATE_KEY` | GitHub Actions | `sign_update` cannot sign the dmg, so the appcast has no `sparkle:edSignature` and Sparkle will reject the update. |
 | `MACOS_CERT_P12_BASE64`, `MACOS_CERT_PASSWORD`, `APPLE_TEAM_ID` | GitHub Actions | The tag job cannot sign or notarize. |
 | `APPLE_ID` + `APPLE_APP_SPECIFIC_PASSWORD`, or `ASC_KEY_ID` + `ASC_ISSUER_ID` + `ASC_KEY_P8_BASE64` | GitHub Actions | Notarization does not run. |
