@@ -73,4 +73,14 @@ xcrun stapler validate "$DMG"
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "AIRLOCK_NOTARIZED=1" >> "$GITHUB_ENV"
 fi
+(
+  cd "$ROOT/dist"
+  files=("tokenmaxx-${VERSION}-arm64.dmg")
+  if [[ -f airlock-macos-arm64 ]]; then
+    files+=(airlock-macos-arm64)
+  fi
+  shasum -a 256 "${files[@]}" > SHA256SUMS.txt
+)
+echo "==> SHA256SUMS of the stapled disk image"
+cat "$ROOT/dist/SHA256SUMS.txt"
 echo "Notarized and stapled $DMG"

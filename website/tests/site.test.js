@@ -28,6 +28,8 @@ test("section links scroll again when the hash is already set", async () => {
   assert.match(app, /addEventListener\('popstate',followHash\)/);
   assert.match(app, /location\.hash!==next\)history\.pushState/);
   assert.match(app, /event\.metaKey\|\|event\.ctrlKey\|\|event\.shiftKey\|\|event\.altKey/);
+  assert.match(app, /try\{return decodeURIComponent\(raw\)\}/);
+  assert.match(app, /catch\{return null\}/);
   assert.match(app, /scrollIntoView\(\{block:'start'/);
 });
 
