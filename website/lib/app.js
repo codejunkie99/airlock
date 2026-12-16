@@ -485,7 +485,10 @@ export async function handle(request, deps = {}) {
       return json(err.status || 503, { error: "polar_unconfigured" });
     }
     if (created.status >= 400 || !created.json?.url) return json(502, { error: "checkout_failed" });
-    if (store && deviceId) await store.set(`checkout-device:${created.json.id}`, deviceId);
+    if (store && deviceId) {
+      await store.del(`claim:${deviceId}`);
+      await store.set(`checkout-device:${created.json.id}`, deviceId);
+    }
     if (method === "GET") return { status: 302, redirect: created.json.url, headers: { location: created.json.url } };
     return json(200, { url: created.json.url, id: created.json.id });
   }
@@ -505,19 +508,20 @@ export async function handle(request, deps = {}) {
     if (record?.device_id && record.device_id !== deviceId) return licenseError("device");
     if (record?.device_id === deviceId && record.activation_id) {
       const checked = await polar.validate({ key: licenseKey, deviceId, activationId: record.activation_id });
-      if (checked.status === 404) return licenseError("invalid");
       if (checked.status === 403) return licenseError("revoked");
-      if (checked.status >= 400) return json(502, { error: "polar_error" });
-      const sameBenefit = await benefitAllowed(polar, env, { ...checked.json, license_key_id: checked.json?.license_key_id || record.polar_key_id });
-      if (sameBenefit.error) return json(502, { error: "polar_error" });
-      if (!sameBenefit.ok) return licenseError("invalid");
-      const again = await readRecord(store, licenseKey);
-      if (!again || again.status === "revoked") return licenseError("revoked");
-      again.last_ok = nowSec;
-      await writeRecord(store, licenseKey, again);
-      const sameDevice = grantBody(env, licenseKey, deviceId, again.activation_id, nowSec);
-      if (!sameDevice.token) return json(503, { error: "license_signer_unconfigured" });
-      return json(200, sameDevice);
+      if (checked.status >= 400 && checked.status !== 404) return json(502, { error: "polar_error" });
+      if (checked.status !== 404) {
+        const sameBenefit = await benefitAllowed(polar, env, { ...checked.json, license_key_id: checked.json?.license_key_id || record.polar_key_id });
+        if (sameBenefit.error) return json(502, { error: "polar_error" });
+        if (!sameBenefit.ok) return licenseError("invalid");
+        const again = await readRecord(store, licenseKey);
+        if (!again || again.status === "revoked") return licenseError("revoked");
+        again.last_ok = nowSec;
+        await writeRecord(store, licenseKey, again);
+        const sameDevice = grantBody(env, licenseKey, deviceId, again.activation_id, nowSec);
+        if (!sameDevice.token) return json(503, { error: "license_signer_unconfigured" });
+        return json(200, sameDevice);
+      }
     }
     const activated = await polar.activate({ key: licenseKey, deviceId, label: body.label || "tokenmaxx" });
     if (activated.status === 404) return licenseError("invalid");
@@ -592,10 +596,12 @@ export async function handle(request, deps = {}) {
       const result = await polar.deactivate({ key: licenseKey, activationId });
       if (result.status >= 400 && result.status !== 404) return json(502, { error: "polar_error" });
     }
-    record.device_id = null;
-    record.activation_id = null;
-    record.status = "active";
-    await writeRecord(store, licenseKey, record);
+    const latest = await readRecord(store, licenseKey);
+    if (!latest || latest.status === "revoked") return licenseError("revoked");
+    latest.device_id = null;
+    latest.activation_id = null;
+    latest.status = "active";
+    await writeRecord(store, licenseKey, latest);
     return json(200, { ok: true, status: "deactivated" });
   }
 
@@ -606,7 +612,13 @@ export async function handle(request, deps = {}) {
     if (!deviceId) return json(401, { error: "missing_device" });
     const raw = await store.get(`claim:${deviceId}`);
     if (!raw) return json(404, { error: "pending" });
-    return json(200, JSON.parse(raw));
+    const claim = JSON.parse(raw);
+    const claimed = claim.key ? await readRecord(store, claim.key) : null;
+    if (!claimed || claimed.status === "revoked") {
+      await store.del(`claim:${deviceId}`);
+      return json(404, { error: "pending" });
+    }
+    return json(200, claim);
   }
 
   if (pathname === "/api/polar/webhook" && method === "POST") {
@@ -924,7 +936,10 @@ async function licenseSecret(polar, env, props) {
 async function publishGrant(store, order, key, polarKeyId) {
   if (!order || !key) return;
   if (order.checkout_id) await store.set(`checkout-key:${order.checkout_id}`, JSON.stringify({ key, polar_key_id: polarKeyId }));
-  if (order.device_id) await store.set(`claim:${order.device_id}`, JSON.stringify({ key, status: "ready" }));
+  if (order.device_id) {
+    await store.set(`claim:${order.device_id}`, JSON.stringify({ key, status: "ready", checkout_id: order.checkout_id || null }));
+    await store.set(`claim-device:${keyHash(key)}`, order.device_id);
+  }
 }
 
 async function publishPendingGrant(store, orderId, order) {
@@ -958,6 +973,11 @@ async function revokeStored(store, polar, key, reason) {
   record.status = "revoked";
   record.revoked_reason = reason;
   await writeRecord(store, key, record);
+  const claimedDevice = await store.get(`claim-device:${keyHash(key)}`);
+  if (claimedDevice) {
+    const rawClaim = await store.get(`claim:${claimedDevice}`);
+    if (rawClaim && JSON.parse(rawClaim).key === key) await store.del(`claim:${claimedDevice}`);
+  }
   if (record.polar_key_id) {
     try { await polar.revokeKey(record.polar_key_id); } catch { /* Polar revoke is best-effort; local revoke still locks. */ }
   }

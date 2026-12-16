@@ -193,6 +193,51 @@ test("signed webhook refund revokes the key and the next validate locks", async 
   assert.equal(validated.json.error, "revoked");
 });
 
+test("a refund during deactivate stays revoked", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const hash = createHash("sha256").update("GOOD-KEY").digest("hex");
+  c.polar.deactivate = async () => {
+    const current = JSON.parse(await c.store.get(`lic:${hash}`));
+    current.status = "revoked";
+    await c.store.set(`lic:${hash}`, JSON.stringify(current));
+    return { status: 204, json: null };
+  };
+  const deactivated = await call(c, "POST", "/api/license/deactivate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(deactivated.status, 403);
+  const validated = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(validated.status, 403);
+});
+
+test("a new checkout drops the previous claim, and a revoked claim is not returned", async () => {
+  const c = ctx();
+  await c.store.set("claim:dev-a", JSON.stringify({ key: "OLD-KEY", status: "ready" }));
+  const started = await call(c, "POST", "/api/checkout", { body: { device_id: "dev-a" } });
+  assert.equal(started.status, 200);
+  assert.equal(await c.store.get("claim:dev-a"), null);
+  await c.store.set("claim:dev-b", JSON.stringify({ key: "GOOD-KEY", status: "ready" }));
+  const hash = createHash("sha256").update("GOOD-KEY").digest("hex");
+  await c.store.set(`lic:${hash}`, JSON.stringify({ key: "GOOD-KEY", status: "revoked" }));
+  const claimed = await call(c, "GET", "/api/license/claim", { query: { device_id: "dev-b" } });
+  assert.equal(claimed.status, 404);
+});
+
+test("a stale activation is replaced", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  c.polar.validate = async () => ({ status: 404, json: {} });
+  let called = 0;
+  const activate = c.polar.activate.bind(c.polar);
+  c.polar.activate = async (input) => {
+    called += 1;
+    return activate(input);
+  };
+  const again = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(again.status, 200);
+  assert.equal(called, 1);
+  assert.equal(again.json.token.split("\n").length, 5);
+});
+
 test("a device id with a newline is not signed", async () => {
   const c = ctx();
   const rejected = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev\n\n9999999999" } });
