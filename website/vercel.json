@@ -2,14 +2,31 @@
   "headers": [
     {
       "source": "/tokenmaxx-1.0.0-arm64.dmg",
-      "headers": [{ "key": "Content-Disposition", "value": "attachment; filename=tokenmaxx-1.0.0-arm64.dmg" }]
+      "headers": [
+        {
+          "key": "Content-Disposition",
+          "value": "attachment; filename=tokenmaxx-1.0.0-arm64.dmg"
+        }
+      ]
     },
     {
       "source": "/tokenmaxx-Windows-x64.zip",
       "headers": [
-        { "key": "Content-Disposition", "value": "attachment; filename=tokenmaxx-Windows-x64.zip" },
-        { "key": "Cache-Control", "value": "public, max-age=0, must-revalidate" }
+        {
+          "key": "Content-Disposition",
+          "value": "attachment; filename=tokenmaxx-Windows-x64.zip"
+        },
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
       ]
+    }
+  ],
+  "rewrites": [
+    {
+      "source": "/success",
+      "destination": "/success.html"
     }
   ]
 }
