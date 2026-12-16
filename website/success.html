@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Thanks for buying tokenmaxx</title>
+<meta name="description" content="Your tokenmaxx purchase is complete. Download tokenmaxx for Mac or Windows.">
+<link rel="icon" href="mark.svg"><link rel="stylesheet" href="style.css">
+<style>
+.dl-main{display:flex;flex-direction:column;align-items:flex-start;gap:10px;margin:8px 0 6px}
+.dl-main .primary{font-size:20px;padding:18px 34px}
+.dl-alt{font-size:15px;color:#445269;text-decoration:underline;text-underline-offset:2px}
+.guide{list-style:none;padding:0;margin:26px 0 0;display:grid;gap:12px;counter-reset:step}
+.guide li{display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border:1px solid #dae3ef;border-radius:16px;background:#fff}
+.guide li::before{counter-increment:step;content:counter(step);flex:none;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:#1260f8;color:#fff;font-weight:700}
+.guide b{display:block;color:#101622}
+.guide .warn b{display:inline}
+.guide span{color:#445269;font-size:15px}
+.guides[hidden]{display:none}
+.guide .warn{margin-top:6px;padding:8px 10px;border-radius:10px;background:#fff7d6;color:#3d3414;font-size:14px}
+</style>
+<header><nav><a class="brand" href="./"><img src="mark.svg" width="33" alt="">tokenmaxx</a><a href="./#setup">Setup</a><a href="./#faq">FAQ</a></nav></header>
+<main class="research">
+<section><h1>Thanks for buying tokenmaxx</h1>
+<p class="lead">Your payment went through Polar, our checkout provider. Keep the receipt email from Polar for your records. Download tokenmaxx below.</p>
+<div class="dl-main">
+<a class="primary" id="dl-primary" download href="tokenmaxx-1.0.0-arm64.dmg">Download for Mac (.dmg)</a>
+<a class="dl-alt" id="dl-alt" download href="tokenmaxx-Windows-x64.zip">On Windows? Download for Windows (.zip)</a>
+</div>
+<div class="guides" id="guide-mac"><ol class="guide">
+<li><div><b>Open the downloaded .dmg</b><span>Double-click <code>tokenmaxx-1.0.0-arm64.dmg</code> in Downloads. Requires macOS 14+ on Apple Silicon (M1 or newer).</span></div></li>
+<li><div><b>Drag tokenmaxx to Applications</b><span>Drag the tokenmaxx icon onto the Applications folder in the window that opens.</span></div></li>
+<li><div><b>Open tokenmaxx</b><span>Launch it from Applications. It lives in your menu bar.</span><div class="warn">First launch only: this build is not notarized yet, so macOS may say it can't be opened. Right-click (or Control-click) tokenmaxx in Applications, choose <b>Open</b>, then <b>Open</b> again.</div></div></li>
+</ol></div>
+<div class="guides" id="guide-win" hidden><ol class="guide">
+<li><div><b>Extract the downloaded .zip</b><span>Right-click <code>tokenmaxx-Windows-x64.zip</code>, choose <b>Extract All</b>, and keep every file together in the extracted folder.</span></div></li>
+<li><div><b>Run tokenmaxx.exe</b><span>Open the extracted folder and double-click <code>tokenmaxx.exe</code>. No administrator rights needed. Requires Windows 11 x64 with the Microsoft Edge WebView2 Runtime.</span><div class="warn">This build is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC". Click <b>More info</b>, then <b>Run anyway</b>.</div></div></li>
+<li><div><b>Done</b><span>tokenmaxx opens. Choose Run diagnostic on Overview to check it works.</span></div></li>
+</ol></div>
+<p class="note">Next: follow <a href="./#setup">Connect your first agent</a>.</p></section>
+<footer><a class="brand" href="./"><img width="29" src="mark.svg" alt="">tokenmaxx</a><a href="./#savings">Savings</a></footer></main>
+<script>
+(function(){
+  var ua=navigator.userAgentData&&navigator.userAgentData.platform||navigator.platform||navigator.userAgent;
+  var win=/win/i.test(ua)||/Windows/i.test(navigator.userAgent);
+  if(!win)return;
+  var p=document.getElementById('dl-primary'),a=document.getElementById('dl-alt');
+  p.href='tokenmaxx-Windows-x64.zip';p.textContent='Download for Windows (.zip)';
+  a.href='tokenmaxx-1.0.0-arm64.dmg';a.textContent='On a Mac? Download for Mac (.dmg)';
+  document.getElementById('guide-mac').hidden=true;
+  document.getElementById('guide-win').hidden=false;
+})();
+</script>
+</html>
