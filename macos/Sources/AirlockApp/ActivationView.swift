@@ -48,7 +48,7 @@ final class LicenseModel: ObservableObject {
         Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(4 * 60 * 60))
-                await self?.refresh()
+                self?.refresh()
             }
         }
     }
@@ -72,7 +72,7 @@ final class LicenseModel: ObservableObject {
         expiryTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(delay))
             guard !Task.isCancelled else { return }
-            await self?.refresh()
+            self?.refresh()
         }
     }
 
@@ -161,6 +161,7 @@ final class LicenseModel: ObservableObject {
                    statusCode != 429 {
                     LicenseStore.clearKey()
                     isUnlocked = false
+                    Updates.shared.refreshLicenseHeaders()
                 }
                 return
             }
@@ -168,6 +169,7 @@ final class LicenseModel: ObservableObject {
                 LicenseStore.clearKey()
                 isUnlocked = false
                 errorMessage = nil
+                Updates.shared.refreshLicenseHeaders()
                 return
             }
             guard let token = json["token"] as? String, let signature = json["signature"] as? String,
@@ -187,6 +189,7 @@ final class LicenseModel: ObservableObject {
             isUnlocked = LicenseStore.isUnlocked()
             scheduleExpiry()
             errorMessage = nil
+            Updates.shared.refreshLicenseHeaders()
             Updates.shared.start()
         } catch {
             if LicenseStore.isUnlocked() {
@@ -201,7 +204,7 @@ final class LicenseModel: ObservableObject {
     private func pollClaim(device: String) async {
         for _ in 0..<40 {
             try? await Task.sleep(for: .seconds(3))
-            var request = URLRequest(url: URL(string: "\(LicenseStore.apiBase)/api/license/claim?device_id=\(device)")!)
+            let request = URLRequest(url: URL(string: "\(LicenseStore.apiBase)/api/license/claim?device_id=\(device)")!)
             guard let (data, response) = try? await URLSession.shared.data(for: request),
                   let http = response as? HTTPURLResponse, http.statusCode == 200,
                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],

@@ -41,7 +41,7 @@ jobs:
 
   macos-arm64-ci:
     name: macOS arm64 Rust, SwiftUI & MCP Schema
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 
