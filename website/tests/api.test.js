@@ -289,6 +289,23 @@ test("a validate that overlaps a refund does not restore the key", async () => {
   assert.equal(validated.json.error, "revoked");
 });
 
+test("the published blob manifest is what the update feed serves", async () => {
+  const c = ctx();
+  c.readBlob = async (pathname) => {
+    assert.equal(pathname, "releases/latest.json");
+    return JSON.stringify({
+      version: "1.2.0",
+      mac: { blob_path: "releases/1.2.0/app.dmg", sha256: "aa", size: 4, ed_signature: "from-blob", filename: "app.dmg" },
+    });
+  };
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const feed = await call(c, "GET", "/api/update/appcast.xml", {
+    headers: { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "dev-a" },
+  });
+  assert.equal(feed.status, 200);
+  assert.match(feed.text, /sparkle:edSignature="from-blob"/);
+});
+
 test("the update route uses the version in the path", async () => {
   const c = ctx();
   await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });

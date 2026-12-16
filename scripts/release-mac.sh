@@ -20,7 +20,7 @@ APP="$ROOT/dist/tokenmaxx.app"
 IDENTITY="${AIRLOCK_SIGNING_IDENTITY:-Developer ID Application: Arnav Das (Z4TS3CNN32)}"
 ./scripts/sign-mac-app.sh "$APP" "$IDENTITY"
 
-DMG="$(echo "$ROOT"/dist/tokenmaxx-*.dmg)"
+DMG="$ROOT/dist/tokenmaxx-${AIRLOCK_VERSION}-arm64.dmg"
 if [[ -n "${APPLE_ID:-}" && -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]]; then
   xcrun notarytool submit "$DMG" --apple-id "$APPLE_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD" --team-id "${APPLE_TEAM_ID:-Z4TS3CNN32}" --wait
   xcrun stapler staple "$DMG"

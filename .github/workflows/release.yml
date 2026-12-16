@@ -106,6 +106,31 @@ jobs:
           )
           cat dist/SHA256SUMS.txt
 
+      - name: Sign the disk image for Sparkle
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+          AIRLOCK_VERSION: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${AIRLOCK_VERSION#v}"
+          dmg="dist/tokenmaxx-${version}-arm64.dmg"
+          test -f "$dmg"
+          if [ -z "${SPARKLE_ED_PRIVATE_KEY:-}" ]; then
+            echo "SPARKLE_ED_PRIVATE_KEY is not set. Refusing to publish an unsigned update."
+            exit 1
+          fi
+          keyfile="$(mktemp)"
+          trap 'rm -f "$keyfile"' EXIT
+          chmod 600 "$keyfile"
+          printf '%s\n' "$SPARKLE_ED_PRIVATE_KEY" > "$keyfile"
+          tool="$(find macos/.build -type f -name sign_update | head -1)"
+          test -n "$tool"
+          signed="$("$tool" --ed-key-file "$keyfile" "$dmg")"
+          sig="$(printf '%s\n' "$signed" | sed -n 's/.*edSignature="\([^"]*\)".*/\1/p')"
+          test -n "$sig"
+          echo "SPARKLE_ED_SIGNATURE=$sig" >> "$GITHUB_ENV"
+
       - name: Upload installers to private Blob
         if: startsWith(github.ref, 'refs/tags/v')
         working-directory: website
@@ -113,5 +138,5 @@ jobs:
           BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
           AIRLOCK_VERSION: ${{ github.ref_name }}
           RELEASE_DIST: ${{ github.workspace }}/dist
-          NODE_PATH: ${{ github.workspace }}/website/node_modules
-        run: npm ci && node ../scripts/upload-release.mjs
+          SPARKLE_ED_SIGNATURE: ${{ env.SPARKLE_ED_SIGNATURE }}
+        run: npm ci && node scripts/upload-release.mjs

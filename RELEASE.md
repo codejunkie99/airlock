@@ -15,7 +15,7 @@ Until that connection exists, deploy by hand from `main` with the Vercel CLI, ro
 
 1. Set the secrets below. A tag build without them does not publish an installer.
 2. Tag `vX.Y.Z` (semver, greater than the last tag). `CFBundleVersion` and `CFBundleShortVersionString` are that version with the leading `v` removed, so they increase when tags do.
-3. The macOS release job signs with Developer ID, notarizes, staples, runs Sparkle `sign_update`, uploads the dmg to the private Blob store `tokenmaxx-releases`, and writes `releases/latest.json`. Installed copies that already have a license pick it up from `https://tokenmaxx.pro/api/update/appcast.xml`.
+3. The macOS release job signs with Developer ID, notarizes, staples, runs Sparkle `sign_update`, and `website/scripts/upload-release.mjs` uploads the dmg plus `releases/latest.json` to the private Blob store `tokenmaxx-releases`. The API reads that manifest from Blob. Installed copies that already have a license pick it up from `https://tokenmaxx.pro/api/update/appcast.xml`.
 
 People on the old ad-hoc 1.0.0 build cannot Sparkle-update. They download once from the success page after buying, then later builds update themselves.
 

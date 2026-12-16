@@ -141,9 +141,11 @@ final class LicenseModel: ObservableObject {
                 errorMessage = "License server did not respond."
                 return
             }
-            if http?.statusCode == 503 {
-                errorMessage = "License signing is not configured yet."
-                isUnlocked = false
+            if let status = http?.statusCode, status == 429 || status >= 500 {
+                errorMessage = status == 503
+                    ? "License signing is not configured yet."
+                    : ((json["error"] as? String) ?? "License server is temporarily unavailable.")
+                isUnlocked = LicenseStore.isUnlocked()
                 return
             }
             if http?.statusCode != 200 {

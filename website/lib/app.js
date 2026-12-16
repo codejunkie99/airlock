@@ -310,7 +310,25 @@ async function loadManifest(env, store, deps) {
     if (raw) return JSON.parse(raw);
   }
   if (env.RELEASE_MANIFEST_JSON) return JSON.parse(env.RELEASE_MANIFEST_JSON);
-  return null;
+  if (typeof deps.readBlob === "function") {
+    const raw = await deps.readBlob("releases/latest.json");
+    if (raw) return JSON.parse(raw);
+  }
+  if (!env.BLOB_READ_WRITE_TOKEN) return null;
+  const raw = await readPrivateBlob(env, "releases/latest.json");
+  return raw ? JSON.parse(raw) : null;
+}
+
+async function readPrivateBlob(env, pathname) {
+  const { get } = await import("@vercel/blob");
+  const result = await get(pathname, {
+    access: "private",
+    token: env.BLOB_READ_WRITE_TOKEN,
+    useCache: false,
+  });
+  if (!result || result.statusCode === 404 || !result.stream) return null;
+  if (result.statusCode !== 200) throw new Error(`blob read failed (${result.statusCode})`);
+  return await new Response(result.stream).text();
 }
 
 function semverParts(v) {

@@ -14,14 +14,34 @@ if (!version) {
   console.error("Set AIRLOCK_VERSION to the release tag, without a leading v.");
   process.exit(1);
 }
-
-const dist = path.resolve(process.env.RELEASE_DIST || "dist");
-const names = await readdir(dist);
-const dmg = names.find((name) => name.endsWith(".dmg"));
-if (!dmg) {
-  console.error("No .dmg in the release directory.");
+if (!process.env.SPARKLE_ED_SIGNATURE) {
+  console.error("SPARKLE_ED_SIGNATURE is empty. Refusing to publish an update Sparkle would reject.");
   process.exit(1);
 }
+
+const dist = path.resolve(process.env.RELEASE_DIST || path.join("..", "dist"));
+const names = await readdir(dist);
+
+function pick(kind, candidates) {
+  const matched = candidates.filter((name) => name.includes(version));
+  if (matched.length === 1) return matched[0];
+  if (matched.length > 1) {
+    console.error(`More than one ${kind} for ${version}: ${matched.join(", ")}`);
+    process.exit(1);
+  }
+  if (candidates.length > 0) {
+    console.error(`No ${kind} named for ${version}. Found: ${candidates.join(", ")}`);
+    process.exit(1);
+  }
+  return null;
+}
+
+const dmg = pick("disk image", names.filter((name) => name.endsWith(".dmg")));
+if (!dmg) {
+  console.error(`No disk image for ${version}.`);
+  process.exit(1);
+}
+const windowsName = pick("Windows installer", names.filter((name) => name.endsWith(".exe") || name.endsWith(".zip")));
 
 async function upload(filename) {
   const file = path.join(dist, filename);
@@ -42,8 +62,7 @@ async function upload(filename) {
 const mac = await upload(dmg);
 mac.signed = true;
 mac.notarized = process.env.AIRLOCK_NOTARIZED === "1";
-mac.ed_signature = process.env.SPARKLE_ED_SIGNATURE || "";
-const windowsName = names.find((name) => name.endsWith(".exe") || name.endsWith(".zip"));
+mac.ed_signature = process.env.SPARKLE_ED_SIGNATURE;
 const windows = windowsName ? await upload(windowsName) : null;
 if (windows) windows.signed = process.env.WINDOWS_SIGNED === "1";
 
