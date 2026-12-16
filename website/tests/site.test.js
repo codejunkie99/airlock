@@ -1,0 +1,22 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+
+test("public installer files are gone and the site calls the API host", async () => {
+  const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
+  const blob = JSON.stringify(vercel);
+  assert.equal(blob.includes("tokenmaxx-1.0.0-arm64.dmg"), false);
+  assert.equal(blob.includes("tokenmaxx-Windows-x64.zip"), false);
+  assert.match(blob, /https:\/\/api\.tokenmaxx\.pro\/api\/:path\*/);
+  const { access } = await import("node:fs/promises");
+  await assert.rejects(access(new URL("../tokenmaxx-1.0.0-arm64.dmg", import.meta.url)));
+  await assert.rejects(access(new URL("../tokenmaxx-Windows-x64.zip", import.meta.url)));
+  const success = await readFile(new URL("../success.html", import.meta.url), "utf8");
+  const index = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  for (const html of [success, index]) {
+    assert.equal(html.includes("tokenmaxx-1.0.0-arm64.dmg"), false);
+    assert.equal(html.includes("tokenmaxx-Windows-x64.zip"), false);
+    assert.equal(html.includes('href="tokenmaxx-'), false);
+  }
+  assert.match(success, /https:\/\/api\.tokenmaxx\.pro/);
+});

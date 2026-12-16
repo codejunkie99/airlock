@@ -1,6 +1,7 @@
 import { createHmac, createHash, createPrivateKey, createPublicKey, sign, verify, timingSafeEqual, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
+import Redis from "ioredis";
 
 export const PRICE_USD = "3.99";
 export const PRICE_CENTS = 399;
@@ -11,6 +12,7 @@ export const PRODUCT_ID = "46a832d9-3ecd-4ae8-835b-13d0c5a636f2";
 export const BENEFIT_ID = "20d437c6-27d9-4327-af4a-84b6bd449698";
 export const SANDBOX_PRODUCT_ID = "7dc5f009-57be-4f19-b237-2a1c0ca4bd76";
 export const SITE = "https://tokenmaxx.pro";
+export const API_ORIGIN = "https://api.tokenmaxx.pro";
 export const APPCAST_PATH = "/api/update/appcast.xml";
 
 const RATE = {
@@ -52,39 +54,40 @@ export function createMemoryStore() {
   };
 }
 
+export function apiOrigin(env = {}, host = "") {
+  const configured = String(env.API_BASE_URL || "").trim().replace(/\/$/, "");
+  if (configured) return configured;
+  const name = String(host || "").split(",")[0].trim().replace(/:\d+$/, "");
+  if (name.endsWith(".up.railway.app") || name.endsWith(".railway.app")) return `https://${name}`;
+  return API_ORIGIN;
+}
+
 export function openStore(env) {
-  const base = env.UPSTASH_REDIS_REST_URL || env.KV_REST_API_URL;
-  const token = env.UPSTASH_REDIS_REST_TOKEN || env.KV_REST_API_TOKEN;
-  if (!base || !token) return null;
+  const url = String(env.REDIS_URL || "").trim();
+  if (!url) return null;
+  const redis = new Redis(url, { maxRetriesPerRequest: 2, enableReadyCheck: true, lazyConnect: true });
+  redis.on("error", () => {});
   return {
     async get(key) {
-      const result = await redis(base, token, ["GET", key]);
-      return result ?? null;
+      const value = await redis.get(key);
+      return value ?? null;
     },
     async set(key, value, ttlSec) {
-      const cmd = ttlSec ? ["SET", key, value, "EX", String(ttlSec)] : ["SET", key, value];
-      await redis(base, token, cmd);
+      if (ttlSec) await redis.set(key, value, "EX", ttlSec);
+      else await redis.set(key, value);
     },
     async incr(key, ttlSec) {
-      const count = Number(await redis(base, token, ["INCR", key]));
-      if (count === 1) await redis(base, token, ["EXPIRE", key, String(ttlSec)]);
+      const count = await redis.incr(key);
+      if (count === 1) await redis.expire(key, ttlSec);
       return count;
     },
     async del(key) {
-      await redis(base, token, ["DEL", key]);
+      await redis.del(key);
+    },
+    async ping() {
+      await redis.ping();
     },
   };
-}
-
-async function redis(base, token, command) {
-  const res = await fetch(base, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify(command),
-  });
-  const json = await res.json().catch(() => ({}));
-  if (!res.ok || json.error) throw new Error(json.error || `Redis request failed (${res.status})`);
-  return json.result;
 }
 
 export function keyHash(key) {
@@ -360,13 +363,13 @@ function signingSecret(env) {
   return env.DOWNLOAD_SIGNING_SECRET || "";
 }
 
-function signDownload(env, { platform, pathname, exp, key, device }) {
+function signDownload(env, { platform, pathname, exp, key, device, host }) {
   const secret = signingSecret(env);
   const hash = keyHash(key);
   const payload = `${platform}.${pathname}.${exp}.${hash}.${device || ""}`;
   const sig = hmac(secret, payload);
   const q = new URLSearchParams({ platform, path: pathname, exp: String(exp), kh: hash, device: device || "", sig });
-  return `${env.SITE_URL || SITE}/api/download/file?${q}`;
+  return `${apiOrigin(env, host)}/api/download/file?${q}`;
 }
 
 function downloadOk(env, query, nowSec) {
@@ -421,7 +424,7 @@ function escapeXml(s) {
   return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 }
 
-function appcastXml({ version, build, notes, url, signature, size }) {
+function appcastXml({ version, build, notes, url, signature, size, feed }) {
   const ver = build || version;
   const sig = signature ? ` sparkle:edSignature="${escapeXml(signature)}"` : "";
   const item = url
@@ -438,7 +441,7 @@ function appcastXml({ version, build, notes, url, signature, size }) {
 <rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
   <channel>
     <title>tokenmaxx</title>
-    <link>${SITE}${APPCAST_PATH}</link>
+    <link>${escapeXml(feed || `${API_ORIGIN}${APPCAST_PATH}`)}</link>
     ${item}
   </channel>
 </rss>`;
@@ -454,7 +457,7 @@ function wantsAppcast(pathname, headers, query) {
 
 export async function handle(request, deps = {}) {
   const env = { ...process.env, ...(deps.env || {}) };
-  const store = deps.store || openStore(env);
+  const store = Object.hasOwn(deps, "store") ? deps.store : openStore(env);
   const polar = deps.polar || createPolar(env, deps.fetchImpl);
   const nowSec = deps.now ? deps.now() : Math.floor(Date.now() / 1000);
   const method = (request.method || "GET").toUpperCase();
@@ -462,6 +465,7 @@ export async function handle(request, deps = {}) {
   const pathname = url.pathname.replace(/\/$/, "") || "/";
   const query = { ...Object.fromEntries(url.searchParams), ...(request.query || {}) };
   const headers = request.headers || {};
+  const requestHost = header(headers, "x-forwarded-host") || header(headers, "host");
   const ip = clientIp(headers, request.ip);
   let body = request.body;
   if (typeof body === "string" && body) {
@@ -683,7 +687,7 @@ export async function handle(request, deps = {}) {
     if (!file?.blob_path) return json(404, { error: "no_release" });
     if (!signingSecret(env)) return json(503, { error: "signing_unconfigured" });
     const exp = nowSec + DOWNLOAD_TTL_SEC;
-    const urlOut = signDownload(env, { platform, pathname: file.blob_path, exp, key: licenseKey, device: deviceId });
+    const urlOut = signDownload(env, { platform, pathname: file.blob_path, exp, key: licenseKey, device: deviceId, host: requestHost });
     return json(200, {
       url: urlOut,
       expires_at: new Date(exp * 1000).toISOString(),
@@ -728,13 +732,13 @@ export async function handle(request, deps = {}) {
     const file = artifact(manifest, platform === "windows" ? "windows" : "mac");
     const newer = file && manifest?.version && isNewer(manifest.version, current);
     if (!file || !newer) {
-      if (appcast) return text(200, appcastXml({ version: manifest?.version || current }), "application/rss+xml");
+      if (appcast) return text(200, appcastXml({ version: manifest?.version || current, feed: `${apiOrigin(env, requestHost)}${APPCAST_PATH}` }), "application/rss+xml");
       return json(200, { update_available: false, version: manifest?.version || null, current });
     }
     if (!signingSecret(env)) return json(503, { error: "signing_unconfigured" });
     const exp = nowSec + DOWNLOAD_TTL_SEC;
     const plat = platform === "windows" ? "windows" : "mac";
-    const urlOut = signDownload(env, { platform: plat, pathname: file.blob_path, exp, key: licenseKey, device: deviceId });
+    const urlOut = signDownload(env, { platform: plat, pathname: file.blob_path, exp, key: licenseKey, device: deviceId, host: requestHost });
     if (appcast || plat === "mac" && pathname.includes("appcast")) {
       return text(200, appcastXml({
         version: manifest.version,
@@ -743,6 +747,7 @@ export async function handle(request, deps = {}) {
         url: urlOut,
         signature: file.ed_signature || "",
         size: file.size || 0,
+        feed: `${apiOrigin(env, requestHost)}${APPCAST_PATH}`,
       }), "application/rss+xml");
     }
     return json(200, {
@@ -759,19 +764,28 @@ export async function handle(request, deps = {}) {
   }
 
   if (pathname === "/api/health" && method === "GET") {
-    return healthReport(env, store);
+    return await healthReport(env, store);
   }
 
   return json(404, { error: "not_found" });
 }
 
-function healthReport(env, store) {
+async function healthReport(env, store) {
+  let redisOk = Boolean(store);
+  if (store && typeof store.ping === "function") {
+    try {
+      await store.ping();
+      redisOk = true;
+    } catch {
+      redisOk = false;
+    }
+  }
   const checks = [
     { name: "POLAR_ACCESS_TOKEN", ok: nonempty(env.POLAR_ACCESS_TOKEN) },
     { name: "POLAR_WEBHOOK_SECRET", ok: nonempty(env.POLAR_WEBHOOK_SECRET) },
     { name: "DOWNLOAD_SIGNING_SECRET", ok: nonempty(env.DOWNLOAD_SIGNING_SECRET) },
     { name: "BLOB_READ_WRITE_TOKEN", ok: nonempty(env.BLOB_READ_WRITE_TOKEN) },
-    { name: "redis", ok: Boolean(store) },
+    { name: "REDIS_URL", ok: redisOk },
     { name: "LICENSE_TOKEN_PRIVATE_KEY", ok: licenseSeedOk(env.LICENSE_TOKEN_PRIVATE_KEY) },
   ];
   const ok = checks.every((item) => item.ok);

@@ -14,10 +14,10 @@ struct LicenseRecord: Codable {
 enum LicenseStore {
     static let service = "com.airlock.mac.license"
     static let account = "license"
-    static let apiBase = ProcessInfo.processInfo.environment["AIRLOCK_LICENSE_API"] ?? "https://tokenmaxx.pro"
-    /// Ed25519 public key for license grace tokens. Matches LICENSE_TOKEN_PRIVATE_KEY on the server.
-    /// Replaced by `scripts/gen-keys.sh`. Until then verification fails closed.
-    static let tokenPublicKey = "PENDING"
+    static let apiBase = ProcessInfo.processInfo.environment["AIRLOCK_LICENSE_API"] ?? "https://api.tokenmaxx.pro"
+    /// Ed25519 public key for license grace tokens. Matches LICENSE_TOKEN_PRIVATE_KEY on Railway.
+    /// scripts/gen-keys.sh is for a future rotation only. Running it now would mismatch the secret already set.
+    static let tokenPublicKey = "8ByZUC/I6bOW1tHdV1wdB/c5RGrKHGn2xt4Spf+39g0="
 
     static func read() -> LicenseRecord? {
         guard let data = keychainRead(), let record = try? JSONDecoder().decode(LicenseRecord.self, from: data) else { return nil }

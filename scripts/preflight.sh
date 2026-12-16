@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# Confirm tokenmaxx.pro is ready for the owner purchase.
+# Confirm the site and the API are ready for the owner purchase.
 # Prints pass/fail and HTTP status only. Never prints secret values.
 set -euo pipefail
 
-BASE="${1:-https://tokenmaxx.pro}"
-BASE="${BASE%/}"
+SITE="${1:-https://tokenmaxx.pro}"
+API="${2:-${TOKENMAXX_API:-https://api.tokenmaxx.pro}}"
+SITE="${SITE%/}"
+API="${API%/}"
 fail=0
 BODY="$(mktemp)"
 trap 'rm -f "$BODY"' EXIT
@@ -27,7 +29,7 @@ code() {
   curl -s -o "$BODY" -w '%{http_code}' "$@" || echo 000
 }
 
-health_code="$(code "$BASE/api/health")"
+health_code="$(code "$API/api/health")"
 need "GET /api/health" "$health_code" "200"
 if [[ "$health_code" == "200" || "$health_code" == "503" ]]; then
   BODY="$BODY" node -e '
@@ -48,12 +50,13 @@ if [[ "$health_code" == "200" || "$health_code" == "503" ]]; then
   ' || fail=1
 fi
 
-need "GET /api/download/mac without a key" "$(code "$BASE/api/download/mac")" "401"
-need "GET /api/update/appcast.xml without a key" "$(code "$BASE/api/update/appcast.xml")" "401"
-need "GET /tokenmaxx-1.0.0-arm64.dmg" "$(code -o /dev/null "$BASE/tokenmaxx-1.0.0-arm64.dmg")" "404"
-need "GET /tokenmaxx-Windows-x64.zip" "$(code -o /dev/null "$BASE/tokenmaxx-Windows-x64.zip")" "404"
+need "GET /api/download/mac without a key" "$(code "$API/api/download/mac")" "401"
+need "GET /api/update/appcast.xml without a key" "$(code "$API/api/update/appcast.xml")" "401"
+need "POST /api/polar/webhook without a signature" "$(code -X POST "$API/api/polar/webhook")" "403"
+need "GET /tokenmaxx-1.0.0-arm64.dmg" "$(code -o /dev/null "$SITE/tokenmaxx-1.0.0-arm64.dmg")" "404"
+need "GET /tokenmaxx-Windows-x64.zip" "$(code -o /dev/null "$SITE/tokenmaxx-Windows-x64.zip")" "404"
 
-success_code="$(code "$BASE/success")"
+success_code="$(code "$SITE/success")"
 need "GET /success" "$success_code" "200"
 if [[ "$success_code" == "200" ]]; then
   if grep -q 'tokenmaxx-1.0.0-arm64.dmg\|tokenmaxx-Windows-x64.zip\|href="tokenmaxx-' "$BODY"; then

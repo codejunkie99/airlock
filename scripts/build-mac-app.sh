@@ -101,7 +101,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundleVersion</key>
     <string>${VERSION}</string>
     <key>SUFeedURL</key>
-    <string>https://tokenmaxx.pro/api/update/appcast.xml</string>
+    <string>${AIRLOCK_LICENSE_API:-https://api.tokenmaxx.pro}/api/update/appcast.xml</string>
     <key>SUPublicEDKey</key>
     <string>$(tr -d '[:space:]' < "$ROOT_DIR/macos/SUPublicEDKey")</string>
     <key>SUEnableAutomaticChecks</key>

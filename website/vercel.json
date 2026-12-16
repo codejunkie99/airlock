@@ -1,7 +1,13 @@
 {
   "rewrites": [
     { "source": "/success", "destination": "/success.html" },
-    { "source": "/download", "destination": "/download.html" },
-    { "source": "/api/update/appcast.xml", "destination": "/api/update/appcast" }
+    { "source": "/download", "destination": "/download.html" }
+  ],
+  "redirects": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://api.tokenmaxx.pro/api/:path*",
+      "permanent": false
+    }
   ]
 }

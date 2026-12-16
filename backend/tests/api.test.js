@@ -1,17 +1,18 @@
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  apiOrigin,
   createMemoryStore,
   handle,
   publicKeyFromSeed,
   signLicenseToken,
   verifyLicenseToken,
   verifyWebhook,
-} from "../lib/app.js";
+} from "../src/app.js";
 
 const SEED = Buffer.alloc(32, 7).toString("base64");
 const SECRET = "whsec_" + Buffer.from("test-webhook-secret-32b-pad!!").toString("base64");
@@ -437,21 +438,10 @@ test("webhook verifier rejects a swapped body", () => {
   assert.equal(verifyWebhook(raw + " ", headers, SECRET, 1700000000), false);
 });
 
-test("public installer files are gone and success has no direct download links", async () => {
-  const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
-  const blob = JSON.stringify(vercel);
-  assert.equal(blob.includes("tokenmaxx-1.0.0-arm64.dmg"), false);
-  assert.equal(blob.includes("tokenmaxx-Windows-x64.zip"), false);
-  const { access } = await import("node:fs/promises");
-  await assert.rejects(access(new URL("../tokenmaxx-1.0.0-arm64.dmg", import.meta.url)));
-  await assert.rejects(access(new URL("../tokenmaxx-Windows-x64.zip", import.meta.url)));
-  const success = await readFile(new URL("../success.html", import.meta.url), "utf8");
-  const index = await readFile(new URL("../index.html", import.meta.url), "utf8");
-  for (const html of [success, index]) {
-    assert.equal(html.includes("tokenmaxx-1.0.0-arm64.dmg"), false);
-    assert.equal(html.includes("tokenmaxx-Windows-x64.zip"), false);
-    assert.equal(html.includes('href="tokenmaxx-'), false);
-  }
+test("the public API host defaults to api.tokenmaxx.pro", () => {
+  assert.equal(apiOrigin({}), "https://api.tokenmaxx.pro");
+  assert.equal(apiOrigin({ API_BASE_URL: "https://example.test/" }), "https://example.test");
+  assert.equal(apiOrigin({}, "service.up.railway.app"), "https://service.up.railway.app");
 });
 
 test("health reports missing configuration without echoing secrets", async () => {

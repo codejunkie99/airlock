@@ -23,7 +23,7 @@ struct ActivationView: View {
                 Button("Buy for $3.99") { model.buy() }
                     .disabled(model.isBusy)
             }
-            Link("Lost your key?", destination: URL(string: "https://tokenmaxx.pro/api/portal")!)
+            Link("Lost your key?", destination: URL(string: "https://api.tokenmaxx.pro/api/portal")!)
             if model.isUnlocked {
                 Text("License active on this Mac.")
                 Button("Deactivate") { model.deactivate() }

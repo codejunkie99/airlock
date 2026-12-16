@@ -48,7 +48,7 @@ import Sparkle
         if let override = ProcessInfo.processInfo.environment["AIRLOCK_FEED_URL"], !override.isEmpty {
             return override
         }
-        return "https://tokenmaxx.pro/api/update/appcast.xml"
+        return "https://api.tokenmaxx.pro/api/update/appcast.xml"
     }
 
     var checksAutomatically: Bool {

@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Generate the two Ed25519 keypairs tokenmaxx uses.
-# Writes only public keys into the repo. Prints private keys on this terminal
-# so they can be pasted into Vercel and GitHub secrets. Do not commit that output.
+# Future key rotation only. Do not run this while the published public keys
+# match the private keys already stored in Railway and GitHub Actions.
+# A new pair will not verify tokens or Sparkle updates signed by the current secrets.
+# Writes only public keys into the repo. Prints private keys on this terminal.
+# Do not commit that output.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -54,7 +56,7 @@ console.log("Sparkle public key:");
 console.log(sparkle.pub);
 console.log("");
 console.log("Paste the private keys into secrets. Do not commit them.");
-console.log("Vercel LICENSE_TOKEN_PRIVATE_KEY=");
+console.log("Railway LICENSE_TOKEN_PRIVATE_KEY=");
 console.log(license.seed);
 console.log("GitHub Actions SPARKLE_ED_PRIVATE_KEY=");
 console.log(sparkle.seed);
