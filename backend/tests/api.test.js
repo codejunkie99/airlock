@@ -410,6 +410,16 @@ test("the update route uses the version in the path", async () => {
   });
   assert.equal(current.json.update_available, false);
   assert.equal(current.json.current, "1.0.1");
+  c.manifest = {
+    version: "1.2.0",
+    mac: { blob_path: "releases/new.dmg", sha256: "ff", size: 1, ed_signature: "sig" },
+    windows: { blob_path: "releases/old.exe", sha256: "ff", size: 1, version: "1.0.0" },
+  };
+  const held = await call(c, "GET", "/api/update/windows/x64/1.0.0", {
+    headers: { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "dev-a" },
+  });
+  assert.equal(held.json.update_available, false);
+  assert.equal(held.json.version, "1.0.0");
 });
 
 test("installer download stays available from a browser after the Mac activates", async () => {

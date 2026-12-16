@@ -739,10 +739,11 @@ export async function handle(request, deps = {}) {
     const platform = parts[2] === "appcast.xml" || parts[2] === "appcast" ? "mac" : parts[2];
     const current = parts[4] || query.version || "0.0.0";
     const file = artifact(manifest, platform === "windows" ? "windows" : "mac");
-    const newer = file && manifest?.version && isNewer(manifest.version, current);
+    const offered = platform === "windows" ? (file?.version || manifest?.version) : manifest?.version;
+    const newer = file && offered && isNewer(offered, current);
     if (!file || !newer) {
       if (appcast) return text(200, appcastXml({ version: manifest?.version || current, feed: `${apiOrigin(env, requestHost)}${APPCAST_PATH}` }), "application/rss+xml");
-      return json(200, { update_available: false, version: manifest?.version || null, current });
+      return json(200, { update_available: false, version: offered || null, current });
     }
     if (!signingSecret(env)) return json(503, { error: "signing_unconfigured" });
     const exp = nowSec + DOWNLOAD_TTL_SEC;
@@ -761,7 +762,7 @@ export async function handle(request, deps = {}) {
     }
     return json(200, {
       update_available: true,
-      version: manifest.version,
+      version: offered,
       notes: manifest.notes || "",
       sha256: file.sha256,
       size: file.size || 0,

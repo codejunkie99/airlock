@@ -26,6 +26,8 @@ test("a Mac-only publish keeps the Windows installer already in the manifest", (
   const previous = { version: "1.0.0", windows: { blob_path: "releases/1.0.0/tokenmaxx.exe", sha256: "abc", size: 9 } };
   const next = withPreviousWindows({ version: "1.0.1", mac: { blob_path: "releases/1.0.1/app.dmg" }, windows: null }, previous);
   assert.equal(next.windows.blob_path, "releases/1.0.0/tokenmaxx.exe");
+  assert.equal(next.windows.version, "1.0.0");
+  assert.equal(next.version, "1.0.1");
   const replaced = withPreviousWindows({ version: "1.0.1", windows: { blob_path: "releases/1.0.1/new.exe" } }, previous);
   assert.equal(replaced.windows.blob_path, "releases/1.0.1/new.exe");
 });

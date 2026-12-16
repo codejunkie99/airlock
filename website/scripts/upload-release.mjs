@@ -5,8 +5,15 @@ import { pathToFileURL } from "node:url";
 import { get, put } from "@vercel/blob";
 
 export function withPreviousWindows(manifest, previous) {
-  if (!manifest.windows && previous?.windows) return { ...manifest, windows: previous.windows };
-  return manifest;
+  if (manifest.windows) {
+    const windows = { ...manifest.windows };
+    if (!windows.version) windows.version = manifest.version;
+    return { ...manifest, windows };
+  }
+  if (!previous?.windows) return manifest;
+  const windows = { ...previous.windows };
+  if (!windows.version) windows.version = previous.version || previous.build || null;
+  return { ...manifest, windows };
 }
 
 async function previousManifest(blobToken) {
