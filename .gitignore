@@ -26,4 +26,6 @@ Thumbs.db
 
 # Website local tooling and unused draft footage
 /website/.taste-skill/
+/website/node_modules/
+/backend/node_modules/
 /website/assets/servicing-mission-4-atlantis-cargo-bay-carrier*

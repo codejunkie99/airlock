@@ -5,6 +5,8 @@ struct SettingsTabView: View {
     @ObservedObject var appState: AppState
     var initialSection: SettingsSection = .general
     @Environment(\.airlockContentWidth) private var contentWidth
+    @ObservedObject private var updates = Updates.shared
+    @ObservedObject private var license = LicenseModel.shared
 
     @State private var section: SettingsSection
     @State private var licenseInput: String = ""
@@ -89,6 +91,8 @@ struct SettingsTabView: View {
             hudSection
         case .protection:
             protectionSection
+        case .license:
+            licenseSection
         case .system:
             systemSection
         }
@@ -106,7 +110,7 @@ struct SettingsTabView: View {
         }
         .buttonStyle(QuietSecondaryButtonStyle(controlHeight: 29, cornerRadius: 7))
         .fixedSize()
-        .help("Reveal ~/Library/Application Support/Airlock in Finder")
+        .help("Reveal tokenmaxx data in Finder")
     }
 
     // MARK: - General
@@ -242,6 +246,60 @@ struct SettingsTabView: View {
                 }
                 .buttonStyle(QuietSecondaryButtonStyle())
                 .fixedSize()
+            }
+
+            GroupDivider(leadingInset: 42)
+
+            settingsRow(
+                icon: "arrow.down.circle",
+                title: "Updates",
+                subtitle: updates.isAvailable
+                    ? "tokenmaxx \(Updates.version)" + (updates.pending.map { ". \($0) is available." } ?? "")
+                    : "tokenmaxx \(Updates.version). This build updates manually."
+            ) {
+                Button("Check now") {
+                    updates.check()
+                }
+                .buttonStyle(QuietSecondaryButtonStyle())
+                .fixedSize()
+                .disabled(!updates.isAvailable)
+            }
+
+            if updates.isAvailable {
+                GroupDivider(leadingInset: 42)
+
+                settingsRow(
+                    icon: "clock.arrow.circlepath",
+                    title: "Check for updates automatically",
+                    subtitle: "Look for a newer tokenmaxx in the background."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { updates.checksAutomatically },
+                        set: { updates.checksAutomatically = $0 }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(AirlockTheme.accent)
+                }
+
+                GroupDivider(leadingInset: 42)
+
+                settingsRow(
+                    icon: "square.and.arrow.down",
+                    title: "Install updates automatically",
+                    subtitle: "Download and install new versions without asking."
+                ) {
+                    Toggle("", isOn: Binding(
+                        get: { updates.installsAutomatically },
+                        set: { updates.installsAutomatically = $0 }
+                    ))
+                    .labelsHidden()
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .tint(AirlockTheme.accent)
+                    .disabled(!updates.checksAutomatically)
+                }
             }
         }
         .onAppear {
@@ -630,17 +688,39 @@ struct SettingsTabView: View {
         }
     }
 
+    // MARK: - License
+
+    @ViewBuilder
+    private var licenseSection: some View {
+        TrayCard(innerRadius: 12) {
+            Text(license.isUnlocked ? "License active on this Mac." : "No license on this Mac.")
+                .airlockType(.cardTitle)
+                .padding(10)
+        } content: {
+            settingsRow(
+                icon: "key.horizontal",
+                title: "This Mac",
+                subtitle: license.isUnlocked ? "Revalidated against the signed license token." : "Activate from the lock screen."
+            ) {
+                if license.isUnlocked {
+                    Button("Deactivate") { license.deactivate() }
+                        .buttonStyle(QuietSecondaryButtonStyle())
+                }
+            }
+        }
+    }
+
     // MARK: - CLI & Data
 
     @ViewBuilder
     private var systemSection: some View {
         TrayCard(innerRadius: 12) {
             HStack(spacing: 8) {
-                Text("Terminal CLI & License")
+                Text("Terminal CLI")
                     .airlockType(.cardTitle)
                 Spacer()
-                if appState.policy.licenseKey != nil {
-                    SoftBadge("Pro Active", tone: .success, leadingDot: true)
+                if license.isUnlocked {
+                    SoftBadge("Active", tone: .success, leadingDot: true)
                 }
             }
             .padding(.horizontal, 10)
@@ -649,8 +729,8 @@ struct SettingsTabView: View {
         } content: {
             settingsRow(
                 icon: "terminal",
-                title: "Install airlock CLI",
-                subtitle: "Links ~/.local/bin/airlock to the bundled Apple Silicon binary."
+                title: "Install tokenmaxx CLI",
+                subtitle: "Links ~/.local/bin/tokenmaxx to the app, and ~/.local/bin/airlock as an alias."
             ) {
                 HStack(spacing: 8) {
                     if appState.cliInstalledOnPath {
@@ -677,9 +757,9 @@ struct SettingsTabView: View {
                                 .frame(width: 18)
 
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("tokenmaxx Pro License")
+                                Text("tokenmaxx License")
                                     .airlockType(.bodyMedium)
-                                Text(appState.policy.licenseKey != nil ? "Lifetime license active on this Mac." : "Enter your license key to activate Pro on this Mac.")
+                                Text(license.isUnlocked ? "License active on this Mac." : "Paste the key from your purchase email to activate on this Mac.")
                                     .airlockType(.detail)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -688,7 +768,8 @@ struct SettingsTabView: View {
                         HStack(spacing: 8) {
                             licenseTextField
                             Button("Save") {
-                                appState.saveLicenseKey(licenseInput)
+                                license.keyInput = licenseInput
+                                license.activate()
                             }
                             .buttonStyle(QuietSecondaryButtonStyle())
                             .fixedSize()
@@ -703,9 +784,9 @@ struct SettingsTabView: View {
                             .frame(width: 18)
 
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("tokenmaxx Pro License")
+                            Text("tokenmaxx License")
                                 .airlockType(.bodyMedium)
-                            Text(appState.policy.licenseKey != nil ? "Lifetime license active on this Mac." : "Enter your license key to activate Pro on this Mac.")
+                            Text(license.isUnlocked ? "License active on this Mac." : "Paste the key from your purchase email to activate on this Mac.")
                                 .airlockType(.detail)
                                 .fixedSize(horizontal: false, vertical: true)
                         }
@@ -715,7 +796,8 @@ struct SettingsTabView: View {
                             .frame(minWidth: 145, idealWidth: 180, maxWidth: 190)
 
                         Button("Save") {
-                            appState.saveLicenseKey(licenseInput)
+                            license.keyInput = licenseInput
+                            license.activate()
                         }
                         .buttonStyle(QuietSecondaryButtonStyle())
                         .fixedSize()
@@ -725,7 +807,7 @@ struct SettingsTabView: View {
             .tactileRow()
         }
         .onAppear {
-            licenseInput = appState.policy.licenseKey ?? ""
+            licenseInput = LicenseStore.readKey() ?? ""
         }
 
         TrayCard(innerRadius: 12) {
@@ -845,12 +927,13 @@ struct SettingsTabView: View {
     // MARK: - Helpers
 
     private var licenseTextField: some View {
-        TextField("Enter license key", text: $licenseInput)
+        TextField("TMX-XXXX-XXXX", text: $licenseInput)
             .textFieldStyle(.plain)
             .font(.system(size: 11.5, design: .monospaced))
             .foregroundStyle(AirlockTheme.ink)
             .onSubmit {
-                appState.saveLicenseKey(licenseInput)
+                license.keyInput = licenseInput
+                license.activate()
             }
             .padding(.horizontal, 9)
             .frame(height: 25)

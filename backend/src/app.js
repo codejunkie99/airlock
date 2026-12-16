@@ -1,0 +1,1205 @@
+import { createHmac, createHash, createPrivateKey, createPublicKey, sign, verify, timingSafeEqual, randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import Redis from "ioredis";
+
+export const PRICE_USD = "3.99";
+export const PRICE_CENTS = 399;
+export const DOWNLOAD_TTL_SEC = 300;
+export const GRACE_SEC = 7 * 24 * 60 * 60;
+export const ORG_ID = "9966c546-d05b-4d81-9173-fcf8bc053220";
+export const PRODUCT_ID = "46a832d9-3ecd-4ae8-835b-13d0c5a636f2";
+export const BENEFIT_ID = "20d437c6-27d9-4327-af4a-84b6bd449698";
+export const SANDBOX_PRODUCT_ID = "7dc5f009-57be-4f19-b237-2a1c0ca4bd76";
+export const SITE = "https://tokenmaxx.pro";
+export const API_ORIGIN = "https://api.tokenmaxx.pro";
+export const APPCAST_PATH = "/api/update/appcast.xml";
+
+const RATE = {
+  activate: { limit: 15, window: 600 },
+  validate: { limit: 60, window: 600 },
+  download: { limit: 30, window: 600 },
+  claim: { limit: 120, window: 600 },
+};
+
+export function createMemoryStore() {
+  const data = new Map();
+  return {
+    async get(key) {
+      const row = data.get(key);
+      if (!row) return null;
+      if (row.exp && row.exp <= Date.now()) {
+        data.delete(key);
+        return null;
+      }
+      return row.value;
+    },
+    async set(key, value, ttlSec) {
+      data.set(key, { value, exp: ttlSec ? Date.now() + ttlSec * 1000 : 0 });
+    },
+    async incr(key, ttlSec) {
+      const now = Date.now();
+      const row = data.get(key);
+      if (!row || (row.exp && row.exp <= now)) {
+        data.set(key, { value: "1", exp: now + ttlSec * 1000 });
+        return 1;
+      }
+      const next = Number(row.value) + 1;
+      data.set(key, { value: String(next), exp: row.exp });
+      return next;
+    },
+    async del(key) {
+      data.delete(key);
+    },
+    async replaceIf(key, expect, value) {
+      const row = data.get(key);
+      if (!row || (row.exp && row.exp <= Date.now())) return false;
+      let current;
+      try { current = JSON.parse(row.value); } catch { return false; }
+      if (!sameBinding(current, expect)) return false;
+      data.set(key, { value, exp: row.exp });
+      return true;
+    },
+    async createIfAbsent(key, value) {
+      const row = data.get(key);
+      if (row && !(row.exp && row.exp <= Date.now())) return false;
+      data.set(key, { value, exp: 0 });
+      return true;
+    },
+    async mergeGrant(key, patch) {
+      const row = data.get(key);
+      let current = null;
+      if (row && !(row.exp && row.exp <= Date.now())) {
+        try { current = JSON.parse(row.value); } catch { current = null; }
+      }
+      const next = current || { key: patch.key, status: "active", device_id: null, activation_id: null };
+      if (patch.polar_key_id) next.polar_key_id = patch.polar_key_id;
+      if (patch.customer_id) next.customer_id = patch.customer_id;
+      next.status = next.status === "revoked" || patch.revoked ? "revoked" : "active";
+      data.set(key, { value: JSON.stringify(next), exp: row && !(row.exp && row.exp <= Date.now()) ? row.exp : 0 });
+      return next;
+    },
+  };
+}
+
+function sameBinding(record, expect) {
+  if (!record || record.status === "revoked") return false;
+  return (record.device_id || "") === (expect.device_id || "")
+    && (record.activation_id || "") === (expect.activation_id || "");
+}
+
+export function apiOrigin(env = {}, host = "") {
+  const configured = String(env.API_BASE_URL || "").trim().replace(/\/$/, "");
+  if (configured) return configured;
+  const name = String(host || "").split(",")[0].trim().replace(/:\d+$/, "");
+  if (name.endsWith(".up.railway.app") || name.endsWith(".railway.app")) return `https://${name}`;
+  return API_ORIGIN;
+}
+
+const stores = new Map();
+
+export function openStore(env) {
+  const url = String(env.REDIS_URL || "").trim();
+  if (!url) return null;
+  const existing = stores.get(url);
+  if (existing) return existing;
+  const redis = new Redis(url, { maxRetriesPerRequest: 2, enableReadyCheck: true, lazyConnect: true });
+  redis.on("error", () => {});
+  const store = {
+    async get(key) {
+      const value = await redis.get(key);
+      return value ?? null;
+    },
+    async set(key, value, ttlSec) {
+      if (ttlSec) await redis.set(key, value, "EX", ttlSec);
+      else await redis.set(key, value);
+    },
+    async incr(key, ttlSec) {
+      const count = await redis.incr(key);
+      if (count === 1) await redis.expire(key, ttlSec);
+      return count;
+    },
+    async del(key) {
+      await redis.del(key);
+    },
+    async createIfAbsent(key, value) {
+      const result = await redis.set(key, value, "NX");
+      return result === "OK";
+    },
+    async mergeGrant(key, patch) {
+      const script = `
+        local raw = redis.call("GET", KEYS[1])
+        local current = nil
+        if raw then
+          local ok, decoded = pcall(cjson.decode, raw)
+          if ok and type(decoded) == "table" then current = decoded end
+        end
+        if not current then
+          current = { key = ARGV[1], status = "active" }
+        end
+        if ARGV[2] ~= "" then current.polar_key_id = ARGV[2] end
+        if ARGV[3] ~= "" then current.customer_id = ARGV[3] end
+        if current.status == "revoked" or ARGV[4] == "1" then current.status = "revoked"
+        else current.status = "active" end
+        local encoded = cjson.encode(current)
+        redis.call("SET", KEYS[1], encoded)
+        return encoded
+      `;
+      const raw = await redis.eval(
+        script,
+        1,
+        key,
+        patch.key || "",
+        patch.polar_key_id || "",
+        patch.customer_id || "",
+        patch.revoked ? "1" : "0",
+      );
+      return JSON.parse(raw);
+    },
+    async ping() {
+      await redis.ping();
+    },
+    async replaceIf(key, expect, value) {
+      const script = `
+        local raw = redis.call("GET", KEYS[1])
+        if not raw then return 0 end
+        local ok, current = pcall(cjson.decode, raw)
+        if not ok or type(current) ~= "table" then return 0 end
+        local function field(v)
+          if v == nil or v == cjson.null then return "" end
+          return tostring(v)
+        end
+        if field(current.status) == "revoked" then return 0 end
+        if field(current.device_id) ~= ARGV[1] then return 0 end
+        if field(current.activation_id) ~= ARGV[2] then return 0 end
+        redis.call("SET", KEYS[1], ARGV[3])
+        return 1
+      `;
+      const result = await redis.eval(script, 1, key, expect.device_id || "", expect.activation_id || "", value);
+      return Number(result) === 1;
+    },
+    disconnect() {
+      stores.delete(url);
+      redis.disconnect();
+    },
+  };
+  stores.set(url, store);
+  return store;
+}
+
+export function keyHash(key) {
+  return createHash("sha256").update(String(key)).digest("hex");
+}
+
+function hmac(secret, payload) {
+  return createHmac("sha256", secret).update(payload).digest("hex");
+}
+
+function safeEqual(a, b) {
+  const left = Buffer.from(String(a));
+  const right = Buffer.from(String(b));
+  if (left.length !== right.length) return false;
+  return timingSafeEqual(left, right);
+}
+
+function edPrivateKey(seedB64) {
+  const seed = Buffer.from(seedB64, "base64");
+  if (seed.length !== 32) throw new Error("LICENSE_TOKEN_PRIVATE_KEY must be a 32-byte base64 seed");
+  const prefix = Buffer.from("302e020100300506032b657004220420", "hex");
+  return createPrivateKey({ key: Buffer.concat([prefix, seed]), format: "der", type: "pkcs8" });
+}
+
+export function signLicenseToken(seedB64, { deviceId, key, validUntil }) {
+  if (!singleLine(key)) return null;
+  const body = tokenBody({ deviceId, keyHash: keyHash(key), validUntil });
+  if (!body) return null;
+  const signature = sign(null, Buffer.from(body), edPrivateKey(seedB64)).toString("base64");
+  return { token: body, signature, valid_until: validUntil };
+}
+
+export function verifyLicenseToken(publicB64, token, signature) {
+  const raw = Buffer.from(publicB64, "base64");
+  const prefix = Buffer.from("302a300506032b6570032100", "hex");
+  const key = createPublicKey({ key: Buffer.concat([prefix, raw]), format: "der", type: "spki" });
+  return verify(null, Buffer.from(token), key, Buffer.from(signature, "base64"));
+}
+
+export function publicKeyFromSeed(seedB64) {
+  const seed = Buffer.from(seedB64, "base64");
+  const prefix = Buffer.from("302e020100300506032b657004220420", "hex");
+  const priv = createPrivateKey({ key: Buffer.concat([prefix, seed]), format: "der", type: "pkcs8" });
+  const spki = createPublicKey(priv).export({ format: "der", type: "spki" });
+  return spki.subarray(-32).toString("base64");
+}
+
+function singleLine(value, max = 200) {
+  const text = String(value ?? "");
+  if (!text || text.length > max || /[\u0000-\u001f\u007f]/.test(text)) return null;
+  return text;
+}
+
+export function tokenBody({ deviceId, keyHash: hash, validUntil }) {
+  if (!singleLine(deviceId) || !/^[a-f0-9]{64}$/.test(String(hash)) || !/^\d+$/.test(String(validUntil))) return null;
+  return `v1\n${deviceId}\n${hash}\n${validUntil}\ngranted`;
+}
+
+function header(headers, name) {
+  const wanted = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers || {})) {
+    if (k.toLowerCase() === wanted) return Array.isArray(v) ? v[0] : v;
+  }
+  return "";
+}
+
+function clientIp(headers, fallback) {
+  const fwd = header(headers, "x-forwarded-for");
+  if (fwd) return fwd.split(",")[0].trim();
+  return fallback || "0.0.0.0";
+}
+
+export function verifyWebhook(raw, headers, secret, nowSec = Math.floor(Date.now() / 1000)) {
+  const id = header(headers, "webhook-id");
+  const ts = header(headers, "webhook-timestamp");
+  const sigHeader = header(headers, "webhook-signature");
+  if (!id || !ts || !sigHeader || !secret) return false;
+  const tsNum = Number(ts);
+  if (!Number.isFinite(tsNum) || Math.abs(nowSec - tsNum) > 300) return false;
+  const keys = secret.startsWith("whsec_")
+    ? [Buffer.from(secret.slice(6), "base64"), Buffer.from(secret)]
+    : [Buffer.from(secret)];
+  const parts = sigHeader.split(" ").map((p) => p.trim()).filter(Boolean);
+  return parts.some((part) => {
+    const value = part.startsWith("v1,") ? part.slice(3) : part;
+    return keys.some((key) => safeEqual(value, createHmac("sha256", key).update(`${id}.${ts}.${raw}`).digest("base64")));
+  });
+}
+
+function polarBase(env) {
+  return env.POLAR_ENVIRONMENT === "sandbox" ? "https://sandbox-api.polar.sh" : "https://api.polar.sh";
+}
+
+function productId(env) {
+  if (env.POLAR_PRODUCT_ID) return env.POLAR_PRODUCT_ID;
+  return env.POLAR_ENVIRONMENT === "sandbox" ? SANDBOX_PRODUCT_ID : PRODUCT_ID;
+}
+
+export function createPolar(env, fetchImpl = fetch) {
+  async function call(pathname, { method = "GET", body, auth = false } = {}) {
+    const headers = { "Content-Type": "application/json", "Polar-Version": "2026-10" };
+    if (auth) {
+      if (!env.POLAR_ACCESS_TOKEN) {
+        const err = new Error("POLAR_ACCESS_TOKEN is not set");
+        err.status = 503;
+        throw err;
+      }
+      headers.Authorization = `Bearer ${env.POLAR_ACCESS_TOKEN}`;
+    }
+    const res = await fetchImpl(`${polarBase(env)}${pathname}`, {
+      method,
+      headers,
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch { json = { raw: text }; }
+    return { status: res.status, json };
+  }
+  const org = env.POLAR_ORG_ID || ORG_ID;
+  return {
+    org,
+    async activate({ key, deviceId, label }) {
+      return call("/v1/customer-portal/license-keys/activate", {
+        method: "POST",
+        body: { key, organization_id: org, label: label || "tokenmaxx", conditions: { device_id: deviceId } },
+      });
+    },
+    async validate({ key, deviceId, activationId }) {
+      return call("/v1/customer-portal/license-keys/validate", {
+        method: "POST",
+        body: {
+          key,
+          organization_id: org,
+          activation_id: activationId || undefined,
+          conditions: deviceId ? { device_id: deviceId } : undefined,
+        },
+      });
+    },
+    async deactivate({ key, activationId }) {
+      return call("/v1/customer-portal/license-keys/deactivate", {
+        method: "POST",
+        body: { key, organization_id: org, activation_id: activationId },
+      });
+    },
+    async createCheckout({ deviceId, successUrl }) {
+      return call("/v1/checkouts/", {
+        method: "POST",
+        auth: true,
+        body: {
+          products: [productId(env)],
+          success_url: successUrl,
+          metadata: deviceId ? { device_id: deviceId } : {},
+        },
+      });
+    },
+    async getCheckout(id) {
+      return call(`/v1/checkouts/${id}`, { auth: true });
+    },
+    async listKeys(customerId) {
+      return call(`/v1/license-keys/?customer_id=${encodeURIComponent(customerId)}`, { auth: true });
+    },
+    async revokeKey(id) {
+      return call(`/v1/license-keys/${id}`, { method: "PATCH", auth: true, body: { status: "revoked" } });
+    },
+    async getLicenseKey(id) {
+      return call(`/v1/license-keys/${id}`, { auth: true });
+    },
+  };
+}
+
+function json(status, body, extraHeaders) {
+  return { status, json: body, headers: { "cache-control": "no-store", ...(extraHeaders || {}) } };
+}
+
+function text(status, body, contentType, extraHeaders) {
+  return {
+    status,
+    text: body,
+    headers: { "content-type": contentType, "cache-control": "no-store", ...(extraHeaders || {}) },
+  };
+}
+
+async function rateLimit(store, bucket, ip) {
+  const rule = RATE[bucket];
+  if (!rule) return null;
+  const key = `rl:${bucket}:${ip}`;
+  const current = await store.incr(key, rule.window);
+  if (current > rule.limit) return json(429, { error: "rate_limited" }, { "retry-after": String(rule.window) });
+  return null;
+}
+
+async function readRecord(store, key) {
+  const raw = await store.get(`lic:${keyHash(key)}`);
+  return raw ? JSON.parse(raw) : null;
+}
+
+async function writeRecord(store, key, record) {
+  await store.set(`lic:${keyHash(key)}`, JSON.stringify(record));
+}
+
+async function createRecord(store, key, record) {
+  const redisKey = `lic:${keyHash(key)}`;
+  const payload = JSON.stringify(record);
+  if (typeof store.createIfAbsent === "function") return store.createIfAbsent(redisKey, payload);
+  if (await readRecord(store, key)) return false;
+  await store.set(redisKey, payload);
+  return true;
+}
+
+async function mergeGrantRecord(store, key, patch) {
+  const redisKey = `lic:${keyHash(key)}`;
+  if (typeof store.mergeGrant === "function") return store.mergeGrant(redisKey, patch);
+  const current = (await readRecord(store, key)) || { key: patch.key, status: "active", device_id: null, activation_id: null };
+  if (patch.polar_key_id) current.polar_key_id = patch.polar_key_id;
+  if (patch.customer_id) current.customer_id = patch.customer_id;
+  current.status = current.status === "revoked" || patch.revoked ? "revoked" : "active";
+  await writeRecord(store, key, current);
+  return current;
+}
+
+async function replaceRecord(store, key, expect, record) {
+  const redisKey = `lic:${keyHash(key)}`;
+  const payload = JSON.stringify(record);
+  if (typeof store.replaceIf === "function") return store.replaceIf(redisKey, expect, payload);
+  const current = await readRecord(store, key);
+  if (!sameBinding(current, expect)) return false;
+  await store.set(redisKey, payload);
+  return true;
+}
+
+function licenseError(kind) {
+  if (kind === "missing" || kind === "invalid") return json(401, { error: kind === "missing" ? "missing_key" : "invalid_key" });
+  if (kind === "revoked") return json(403, { error: "revoked" });
+  if (kind === "device") return json(403, { error: "device_mismatch" });
+  return json(403, { error: kind });
+}
+
+function issueToken(env, key, deviceId, nowSec) {
+  if (!env.LICENSE_TOKEN_PRIVATE_KEY) return null;
+  const validUntil = nowSec + GRACE_SEC;
+  return signLicenseToken(env.LICENSE_TOKEN_PRIVATE_KEY, { deviceId, key, validUntil });
+}
+
+function grantBody(env, key, deviceId, activationId, nowSec) {
+  const token = issueToken(env, key, deviceId, nowSec);
+  return {
+    ok: true,
+    activation_id: activationId || null,
+    device_id: deviceId,
+    status: "granted",
+    grace_seconds: GRACE_SEC,
+    ...(token || {}),
+  };
+}
+
+async function loadManifest(env, store, deps) {
+  if (deps.manifest) return deps.manifest;
+  if (store) {
+    const raw = await store.get("release:latest");
+    if (raw) return JSON.parse(raw);
+  }
+  if (env.RELEASE_MANIFEST_JSON) return JSON.parse(env.RELEASE_MANIFEST_JSON);
+  if (typeof deps.readBlob === "function") {
+    const raw = await deps.readBlob("releases/latest.json");
+    if (raw) return JSON.parse(raw);
+  }
+  if (!env.BLOB_READ_WRITE_TOKEN) return null;
+  const raw = await readPrivateBlob(env, "releases/latest.json");
+  return raw ? JSON.parse(raw) : null;
+}
+
+async function readPrivateBlob(env, pathname) {
+  const { get } = await import("@vercel/blob");
+  const result = await get(pathname, {
+    access: "private",
+    token: env.BLOB_READ_WRITE_TOKEN,
+    useCache: false,
+  });
+  if (!result || result.statusCode === 404 || !result.stream) return null;
+  if (result.statusCode !== 200) throw new Error(`blob read failed (${result.statusCode})`);
+  return await new Response(result.stream).text();
+}
+
+function semverParts(v) {
+  return String(v || "0.0.0").replace(/^v/, "").split(".").map((n) => parseInt(n, 10) || 0);
+}
+
+export function isNewer(latest, current) {
+  const a = semverParts(latest);
+  const b = semverParts(current);
+  const n = Math.max(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    const d = (a[i] || 0) - (b[i] || 0);
+    if (d > 0) return true;
+    if (d < 0) return false;
+  }
+  return false;
+}
+
+function signingSecret(env) {
+  return env.DOWNLOAD_SIGNING_SECRET || "";
+}
+
+function signDownload(env, { platform, pathname, exp, key, device, host }) {
+  const secret = signingSecret(env);
+  const hash = keyHash(key);
+  const payload = `${platform}.${pathname}.${exp}.${hash}.${device || ""}`;
+  const sig = hmac(secret, payload);
+  const q = new URLSearchParams({ platform, path: pathname, exp: String(exp), kh: hash, device: device || "", sig });
+  return `${apiOrigin(env, host)}/api/download/file?${q}`;
+}
+
+function downloadOk(env, query, nowSec) {
+  const secret = signingSecret(env);
+  if (!secret) return "unconfigured";
+  const exp = Number(query.exp || 0);
+  if (!exp || exp < nowSec) return "expired";
+  const payload = `${query.platform}.${query.path}.${query.exp}.${query.kh}.${query.device || ""}`;
+  const expected = hmac(secret, payload);
+  if (!safeEqual(query.sig || "", expected)) return "bad_sig";
+  return "ok";
+}
+
+async function presignOrLocal(env, pathname) {
+  if (env.LOCAL_RELEASE_DIR) {
+    const file = path.join(env.LOCAL_RELEASE_DIR, path.basename(pathname));
+    const buf = await readFile(file);
+    return { kind: "file", body: buf, filename: path.basename(pathname) };
+  }
+  if (!env.BLOB_READ_WRITE_TOKEN) return { kind: "missing" };
+  const { issueSignedToken, presignUrl } = await import("@vercel/blob");
+  const validUntil = Date.now() + DOWNLOAD_TTL_SEC * 1000;
+  const issued = await issueSignedToken({
+    pathname,
+    operations: ["get"],
+    validUntil,
+    token: env.BLOB_READ_WRITE_TOKEN,
+  });
+  const signed = await presignUrl(
+    { clientSigningToken: issued.clientSigningToken, delegationToken: issued.delegationToken },
+    { operation: "get", pathname, access: "private", validUntil, useCache: false },
+  );
+  return { kind: "redirect", url: signed.presignedUrl };
+}
+
+function artifact(manifest, platform) {
+  if (!manifest) return null;
+  if (platform === "windows") return manifest.windows || null;
+  return manifest.mac || null;
+}
+
+function feedAuth(record, deviceId) {
+  if (!record) return "invalid";
+  if (record.status === "revoked") return "revoked";
+  if (!deviceId) return "device";
+  if (record.device_id && record.device_id !== deviceId) return "device";
+  if (!record.device_id) return "device";
+  return "ok";
+}
+
+function escapeXml(s) {
+  return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+}
+
+function appcastXml({ version, build, notes, url, signature, size, feed }) {
+  const ver = build || version;
+  const sig = signature ? ` sparkle:edSignature="${escapeXml(signature)}"` : "";
+  const item = url
+    ? `<item>
+      <title>Version ${escapeXml(version)}</title>
+      <sparkle:version>${escapeXml(ver)}</sparkle:version>
+      <sparkle:shortVersionString>${escapeXml(version)}</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>14.0</sparkle:minimumSystemVersion>
+      <description><![CDATA[${notes || ""}]]></description>
+      <enclosure url="${escapeXml(url)}" length="${Number(size) || 0}" type="application/octet-stream" sparkle:os="macos"${sig}/>
+    </item>`
+    : "";
+  return `<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>tokenmaxx</title>
+    <link>${escapeXml(feed || `${API_ORIGIN}${APPCAST_PATH}`)}</link>
+    ${item}
+  </channel>
+</rss>`;
+}
+
+function wantsAppcast(pathname, headers, query) {
+  if (pathname.endsWith("appcast.xml") || pathname.endsWith("/appcast")) return true;
+  if (query.format === "appcast") return true;
+  const accept = header(headers, "accept");
+  if (accept.includes("application/rss+xml") || accept.includes("application/xml")) return true;
+  return header(headers, "user-agent").includes("Sparkle/");
+}
+
+export async function handle(request, deps = {}) {
+  const env = { ...process.env, ...(deps.env || {}) };
+  const store = Object.hasOwn(deps, "store") ? deps.store : openStore(env);
+  const polar = deps.polar || createPolar(env, deps.fetchImpl);
+  const nowSec = deps.now ? deps.now() : Math.floor(Date.now() / 1000);
+  const method = (request.method || "GET").toUpperCase();
+  const url = new URL(request.url || request.path || "/", "https://tokenmaxx.pro");
+  const pathname = url.pathname.replace(/\/$/, "") || "/";
+  const query = { ...Object.fromEntries(url.searchParams), ...(request.query || {}) };
+  const headers = request.headers || {};
+  const requestHost = header(headers, "x-forwarded-host") || header(headers, "host");
+  const ip = clientIp(headers, request.ip);
+  let body = request.body;
+  if (typeof body === "string" && body) {
+    try { body = JSON.parse(body); } catch { body = {}; }
+  }
+  body = body || {};
+  const licenseKey = body.key || header(headers, "x-license-key") || query.license_key || query.key || bearer(headers);
+  const deviceId = body.device_id || header(headers, "x-airlock-device-id") || query.device_id || "";
+
+  if (pathname === "/api/checkout" && method === "GET" && query.checkout_id) {
+    return checkoutStatus(polar, store, env, query.checkout_id);
+  }
+
+  if (pathname === "/api/checkout" && (method === "POST" || method === "GET")) {
+    if (!store && deviceId) return json(503, { error: "store_unconfigured" });
+    const success = `${env.SITE_URL || SITE}/success?checkout_id={CHECKOUT_ID}`;
+    let created;
+    try {
+      created = await polar.createCheckout({ deviceId, successUrl: success });
+    } catch (err) {
+      return json(err.status || 503, { error: "polar_unconfigured" });
+    }
+    if (created.status >= 400 || !created.json?.url) return json(502, { error: "checkout_failed" });
+    if (store && deviceId) {
+      await store.del(`claim:${deviceId}`);
+      await store.set(`checkout-device:${created.json.id}`, deviceId);
+    }
+    if (method === "GET") return { status: 302, redirect: created.json.url, headers: { location: created.json.url } };
+    return json(200, { url: created.json.url, id: created.json.id });
+  }
+
+  if (pathname === "/api/checkout/session" && method === "GET") {
+    return checkoutStatus(polar, store, env, query.checkout_id);
+  }
+
+  if (pathname === "/api/license/activate" && method === "POST") {
+    if (!store) return json(503, { error: "store_unconfigured" });
+    const limited = await rateLimit(store, "activate", ip);
+    if (limited) return limited;
+    if (!licenseKey) return licenseError("missing");
+    if (!singleLine(deviceId)) return json(400, { error: "bad_device" });
+    const record = await readRecord(store, licenseKey);
+    if (record?.status === "revoked") return licenseError("revoked");
+    if (record?.device_id && record.device_id !== deviceId) return licenseError("device");
+    if (record?.device_id === deviceId && record.activation_id) {
+      const checked = await polar.validate({ key: licenseKey, deviceId, activationId: record.activation_id });
+      if (checked.status === 403) return licenseError("revoked");
+      if (checked.status >= 400 && checked.status !== 404) return json(502, { error: "polar_error" });
+      if (checked.status !== 404) {
+        const sameBenefit = await benefitAllowed(polar, env, { ...checked.json, license_key_id: checked.json?.license_key_id || record.polar_key_id });
+        if (sameBenefit.error) return json(502, { error: "polar_error" });
+        if (!sameBenefit.ok) return licenseError("invalid");
+        const again = await readRecord(store, licenseKey);
+        if (!again || again.status === "revoked") return licenseError("revoked");
+        if (again.device_id !== deviceId || again.activation_id !== record.activation_id) return licenseError("device");
+        again.last_ok = nowSec;
+        const kept = await replaceRecord(store, licenseKey, { device_id: deviceId, activation_id: record.activation_id }, again);
+        if (!kept) return licenseError("device");
+        const sameDevice = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec);
+        if (!sameDevice.token) return json(503, { error: "license_signer_unconfigured" });
+        return json(200, sameDevice);
+      }
+    }
+    const activated = await polar.activate({ key: licenseKey, deviceId, label: body.label || "tokenmaxx" });
+    if (activated.status === 404) return licenseError("invalid");
+    if (activated.status === 403) return licenseError("device");
+    if (activated.status >= 400) return json(502, { error: "polar_error" });
+    const activationId = activated.json?.id || null;
+    const polarKeyId = activated.json?.license_key_id || activated.json?.license_key?.id || record?.polar_key_id || null;
+    const allowed = await benefitAllowed(polar, env, activated.json);
+    if (allowed.error) return json(502, { error: "polar_error" });
+    if (!allowed.ok) return licenseError("invalid");
+    const duringActivate = await readRecord(store, licenseKey);
+    if (duringActivate?.status === "revoked") return licenseError("revoked");
+    if (duringActivate?.device_id && duringActivate.device_id !== deviceId) return licenseError("device");
+    const nextRecord = {
+      key: licenseKey,
+      device_id: deviceId,
+      activation_id: activationId,
+      polar_key_id: polarKeyId,
+      status: "active",
+      last_ok: nowSec,
+    };
+    if (duringActivate) {
+      const kept = await replaceRecord(store, licenseKey, {
+        device_id: duringActivate.device_id,
+        activation_id: duringActivate.activation_id,
+      }, nextRecord);
+      if (!kept) return licenseError("device");
+    } else {
+      const created = await createRecord(store, licenseKey, nextRecord);
+      if (!created) {
+        const winner = await readRecord(store, licenseKey);
+        if (!winner || winner.status === "revoked" || winner.device_id !== deviceId || winner.activation_id !== activationId) {
+          return licenseError("device");
+        }
+      }
+    }
+    const winner = await readRecord(store, licenseKey);
+    if (!winner || winner.status === "revoked" || winner.device_id !== deviceId || winner.activation_id !== activationId) {
+      return licenseError("device");
+    }
+    const granted = grantBody(env, licenseKey, deviceId, winner.activation_id, nowSec);
+    if (!granted.token) return json(503, { error: "license_signer_unconfigured" });
+    return json(200, granted);
+  }
+
+  if (pathname === "/api/license/validate" && method === "POST") {
+    if (!store) return json(503, { error: "store_unconfigured" });
+    const limited = await rateLimit(store, "validate", ip);
+    if (limited) return limited;
+    if (!licenseKey) return licenseError("missing");
+    if (!singleLine(deviceId)) return json(400, { error: "bad_device" });
+    const record = await readRecord(store, licenseKey);
+    if (!record) return licenseError("invalid");
+    if (record.status === "revoked") return licenseError("revoked");
+    if (!deviceId || record.device_id !== deviceId) return licenseError("device");
+    const checked = await polar.validate({
+      key: licenseKey,
+      deviceId,
+      activationId: record.activation_id,
+    });
+    if (checked.status === 404) {
+      const still = await keyStillGranted(polar, env, record);
+      if (still.error) return json(502, { error: "polar_error" });
+      const latest = (await readRecord(store, licenseKey)) || record;
+      if (!still.ok || latest.status === "revoked") {
+        latest.status = "revoked";
+        await writeRecord(store, licenseKey, latest);
+        return licenseError("revoked");
+      }
+      latest.activation_id = null;
+      await writeRecord(store, licenseKey, latest);
+      return json(409, { error: "activation_missing" });
+    }
+    if (checked.status === 403) {
+      const latest = (await readRecord(store, licenseKey)) || record;
+      latest.status = "revoked";
+      await writeRecord(store, licenseKey, latest);
+      return licenseError("revoked");
+    }
+    if (checked.status >= 400) return json(502, { error: "polar_error" });
+    const allowed = await benefitAllowed(polar, env, { ...checked.json, license_key_id: checked.json?.license_key_id || record.polar_key_id });
+    if (allowed.error) return json(502, { error: "polar_error" });
+    if (!allowed.ok) return licenseError("invalid");
+    const latest = await readRecord(store, licenseKey);
+    if (!latest || latest.status === "revoked") return licenseError("revoked");
+    if (latest.device_id !== deviceId || latest.activation_id !== record.activation_id) return licenseError("device");
+    latest.last_ok = nowSec;
+    const kept = await replaceRecord(store, licenseKey, { device_id: deviceId, activation_id: record.activation_id }, latest);
+    if (!kept) return licenseError("device");
+    const granted = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec);
+    if (!granted.token) return json(503, { error: "license_signer_unconfigured" });
+    return json(200, granted);
+  }
+
+  if (pathname === "/api/license/deactivate" && method === "POST") {
+    if (!store) return json(503, { error: "store_unconfigured" });
+    const limited = await rateLimit(store, "activate", ip);
+    if (limited) return limited;
+    if (!licenseKey) return licenseError("missing");
+    const record = await readRecord(store, licenseKey);
+    if (!record) return licenseError("invalid");
+    if (record.status === "revoked") return licenseError("revoked");
+    if (!deviceId || record.device_id !== deviceId) return licenseError("device");
+    const activationId = body.activation_id || record.activation_id;
+    if (activationId) {
+      const result = await polar.deactivate({ key: licenseKey, activationId });
+      if (result.status >= 400 && result.status !== 404) return json(502, { error: "polar_error" });
+    }
+    const latest = await readRecord(store, licenseKey);
+    if (!latest || latest.status === "revoked") return licenseError("revoked");
+    const cleared = { ...latest, device_id: null, activation_id: null, status: "active" };
+    const kept = await replaceRecord(store, licenseKey, {
+      device_id: latest.device_id,
+      activation_id: latest.activation_id,
+    }, cleared);
+    if (!kept) {
+      const after = await readRecord(store, licenseKey);
+      if (after?.status === "revoked") return licenseError("revoked");
+      return json(409, { error: "conflict" });
+    }
+    return json(200, { ok: true, status: "deactivated" });
+  }
+
+  if (pathname === "/api/license/claim" && method === "GET") {
+    if (!store) return json(503, { error: "store_unconfigured" });
+    const limited = await rateLimit(store, "claim", ip);
+    if (limited) return limited;
+    if (!deviceId) return json(401, { error: "missing_device" });
+    const raw = await store.get(`claim:${deviceId}`);
+    if (!raw) return json(404, { error: "pending" });
+    const claim = JSON.parse(raw);
+    const claimed = claim.key ? await readRecord(store, claim.key) : null;
+    if (!claimed || claimed.status === "revoked") {
+      await store.del(`claim:${deviceId}`);
+      return json(404, { error: "pending" });
+    }
+    return json(200, claim);
+  }
+
+  if (pathname === "/api/polar/webhook" && method === "POST") {
+    const raw = request.rawBody ?? (typeof request.body === "string" ? request.body : JSON.stringify(request.body || {}));
+    if (!env.POLAR_WEBHOOK_SECRET) return json(503, { error: "webhook_unconfigured" });
+    if (!verifyWebhook(raw, headers, env.POLAR_WEBHOOK_SECRET, nowSec)) return json(403, { received: false });
+    if (!store) return json(503, { error: "store_unconfigured" });
+    const wid = header(headers, "webhook-id");
+    if (wid && (await store.get(`wh:${wid}`))) return json(202, { received: true, duplicate: true });
+    let event;
+    try { event = JSON.parse(raw); } catch { return json(400, { received: false }); }
+    try {
+      await applyWebhook(store, polar, env, event);
+    } catch {
+      return json(503, { received: false });
+    }
+    if (wid) await store.set(`wh:${wid}`, "1", 7 * 24 * 3600);
+    return json(202, { received: true });
+  }
+
+  if (pathname === "/api/download/file" && method === "GET") {
+    if (!store) return json(503, { error: "store_unconfigured" });
+    const verdict = downloadOk(env, query, nowSec);
+    if (verdict === "unconfigured") return json(503, { error: "signing_unconfigured" });
+    if (verdict === "expired") return json(403, { error: "expired_url" });
+    if (verdict !== "ok") return json(403, { error: "bad_signature" });
+    const raw = await store.get(`lic:${query.kh}`);
+    if (!raw) return json(401, { error: "invalid_key" });
+    const record = JSON.parse(raw);
+    if (record.status === "revoked") return json(403, { error: "revoked" });
+    let located;
+    try {
+      located = await presignOrLocal(env, query.path);
+    } catch {
+      return json(502, { error: "blob_error" });
+    }
+    if (located.kind === "missing") return json(503, { error: "blob_unconfigured" });
+    if (located.kind === "redirect") return { status: 302, redirect: located.url, headers: { location: located.url, "cache-control": "no-store" } };
+    return {
+      status: 200,
+      raw: located.body,
+      headers: {
+        "content-type": "application/octet-stream",
+        "content-disposition": `attachment; filename="${located.filename}"`,
+        "cache-control": "no-store",
+      },
+    };
+  }
+
+  const downloadMatch = pathname.match(/^\/api\/download\/(mac|windows)$/);
+  if (downloadMatch && method === "GET") {
+    if (!store) return json(503, { error: "store_unconfigured" });
+    const limited = await rateLimit(store, "download", ip);
+    if (limited) return limited;
+    if (!licenseKey) return licenseError("missing");
+    const record = await readRecord(store, licenseKey);
+    if (!record) return licenseError("invalid");
+    if (record.status === "revoked") return licenseError("revoked");
+    const manifest = await loadManifest(env, store, deps);
+    const platform = downloadMatch[1];
+    const file = artifact(manifest, platform);
+    if (!file?.blob_path) return json(404, { error: "no_release" });
+    if (!signingSecret(env)) return json(503, { error: "signing_unconfigured" });
+    const exp = nowSec + DOWNLOAD_TTL_SEC;
+    const urlOut = signDownload(env, { platform, pathname: file.blob_path, exp, key: licenseKey, device: deviceId, host: requestHost });
+    return json(200, {
+      url: urlOut,
+      expires_at: new Date(exp * 1000).toISOString(),
+      sha256: file.sha256 || null,
+      size: file.size || null,
+      filename: file.filename || null,
+      signed: Boolean(file.signed),
+      notarized: Boolean(file.notarized),
+    });
+  }
+
+  if (pathname === "/api/release" && method === "GET") {
+    const manifest = await loadManifest(env, store, deps);
+    return json(200, {
+      price: PRICE_USD,
+      version: manifest?.version || null,
+      macos_signed: Boolean(manifest?.mac?.signed),
+      macos_notarized: Boolean(manifest?.mac?.notarized),
+      windows_signed: Boolean(manifest?.windows?.signed),
+      portal_url: env.POLAR_CUSTOMER_PORTAL_URL || "https://polar.sh/serein/portal",
+    });
+  }
+
+  if (pathname === "/api/portal" && method === "GET") {
+    const dest = env.POLAR_CUSTOMER_PORTAL_URL || "https://polar.sh/serein/portal";
+    return { status: 302, redirect: dest, headers: { location: dest } };
+  }
+
+  if (pathname.startsWith("/api/update/") && method === "GET") {
+    if (!store) return json(503, { error: "store_unconfigured" });
+    const limited = await rateLimit(store, "download", ip);
+    if (limited) return limited;
+    if (!licenseKey) return json(401, { error: "missing_key" });
+    const record = await readRecord(store, licenseKey);
+    const auth = feedAuth(record, deviceId);
+    if (auth !== "ok") return json(401, { error: auth === "invalid" ? "invalid_key" : auth === "revoked" ? "revoked" : "device_mismatch" });
+    const parts = pathname.split("/").filter(Boolean);
+    const manifest = await loadManifest(env, store, deps);
+    const appcast = wantsAppcast(pathname, headers, query);
+    const platform = parts[2] === "appcast.xml" || parts[2] === "appcast" ? "mac" : parts[2];
+    const current = parts[4] || query.version || "0.0.0";
+    const file = artifact(manifest, platform === "windows" ? "windows" : "mac");
+    const offered = platform === "windows" ? (file?.version || manifest?.version) : manifest?.version;
+    const newer = file && offered && isNewer(offered, current);
+    if (!file || !newer) {
+      if (appcast) return text(200, appcastXml({ version: manifest?.version || current, feed: `${apiOrigin(env, requestHost)}${APPCAST_PATH}` }), "application/rss+xml");
+      return json(200, { update_available: false, version: offered || null, current });
+    }
+    if (!signingSecret(env)) return json(503, { error: "signing_unconfigured" });
+    const exp = nowSec + DOWNLOAD_TTL_SEC;
+    const plat = platform === "windows" ? "windows" : "mac";
+    const urlOut = signDownload(env, { platform: plat, pathname: file.blob_path, exp, key: licenseKey, device: deviceId, host: requestHost });
+    if (appcast || plat === "mac" && pathname.includes("appcast")) {
+      return text(200, appcastXml({
+        version: manifest.version,
+        build: manifest.build || manifest.version,
+        notes: manifest.notes || "",
+        url: urlOut,
+        signature: file.ed_signature || "",
+        size: file.size || 0,
+        feed: `${apiOrigin(env, requestHost)}${APPCAST_PATH}`,
+      }), "application/rss+xml");
+    }
+    return json(200, {
+      update_available: true,
+      version: offered,
+      notes: manifest.notes || "",
+      sha256: file.sha256,
+      size: file.size || 0,
+      url: urlOut,
+      ed_signature: file.ed_signature || null,
+      filename: file.filename || null,
+      signed: Boolean(file.signed),
+    });
+  }
+
+  if (pathname === "/api/health" && method === "GET") {
+    return await healthReport(env, store);
+  }
+
+  return json(404, { error: "not_found" });
+}
+
+async function healthReport(env, store) {
+  let redisOk = Boolean(store);
+  if (store && typeof store.ping === "function") {
+    try {
+      await store.ping();
+      redisOk = true;
+    } catch {
+      redisOk = false;
+    }
+  }
+  const checks = [
+    { name: "POLAR_ACCESS_TOKEN", ok: nonempty(env.POLAR_ACCESS_TOKEN) },
+    { name: "POLAR_WEBHOOK_SECRET", ok: nonempty(env.POLAR_WEBHOOK_SECRET) },
+    { name: "DOWNLOAD_SIGNING_SECRET", ok: nonempty(env.DOWNLOAD_SIGNING_SECRET) },
+    { name: "BLOB_READ_WRITE_TOKEN", ok: nonempty(env.BLOB_READ_WRITE_TOKEN) },
+    { name: "REDIS_URL", ok: redisOk },
+    { name: "LICENSE_TOKEN_PRIVATE_KEY", ok: licenseSeedOk(env.LICENSE_TOKEN_PRIVATE_KEY) },
+  ];
+  const ok = checks.every((item) => item.ok);
+  return json(ok ? 200 : 503, { ok, checks });
+}
+
+function nonempty(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function licenseSeedOk(value) {
+  if (!nonempty(value)) return false;
+  try {
+    edPrivateKey(value.trim());
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function bearer(headers) {
+  const value = header(headers, "authorization");
+  if (value.toLowerCase().startsWith("bearer ")) return value.slice(7).trim();
+  return "";
+}
+
+async function checkoutStatus(polar, store, env, checkoutId) {
+  if (!checkoutId) return json(400, { error: "missing_checkout" });
+  let session;
+  try {
+    session = await polar.getCheckout(checkoutId);
+  } catch (err) {
+    return json(err.status || 503, { error: "polar_unconfigured" });
+  }
+  if (session.status === 404) return json(404, { error: "unknown_checkout" });
+  if (session.status >= 400) return json(502, { error: "polar_error" });
+  const status = session.json?.status;
+  const paid = status === "succeeded";
+  if (!paid) return json(200, { status: status || "pending" });
+  let key = null;
+  if (store) {
+    const stored = await store.get(`checkout-key:${checkoutId}`);
+    if (stored) key = JSON.parse(stored).key;
+  }
+  if (store && (await store.get(`checkout-revoke:${checkoutId}`))) {
+    return json(200, { status: "revoked", key: null, price: PRICE_USD });
+  }
+  if (!key && session.json?.customer_id) {
+    const listed = await polar.listKeys(session.json.customer_id);
+    const items = listed.json?.items || [];
+    let resolved = null;
+    for (const item of items) {
+      if (item.status !== "granted") continue;
+      const candidate = await licenseSecret(polar, env, { license_key_id: item.id, license_key: item.key, benefit_id: item.benefit_id });
+      if (candidate?.key && candidate.status === "granted") {
+        resolved = candidate;
+        break;
+      }
+    }
+    if (!resolved?.key || resolved.status !== "granted") {
+      return json(200, { status: "pending", key: null, price: PRICE_USD });
+    }
+    key = resolved.key;
+    if (store) {
+      const existing = await readRecord(store, key);
+      if (existing?.status === "revoked") return json(200, { status: "revoked", key: null, price: PRICE_USD });
+      await store.set(`checkout-key:${checkoutId}`, JSON.stringify({ key, polar_key_id: resolved.id }));
+      if (!existing) {
+        await writeRecord(store, key, { key, device_id: null, activation_id: null, polar_key_id: resolved.id, status: "active" });
+      }
+    }
+  }
+  if (store && key) {
+    const record = await readRecord(store, key);
+    if (record?.status === "revoked") return json(200, { status: "revoked", key: null, price: PRICE_USD });
+  }
+  return json(200, { status: key ? "succeeded" : "pending", key, price: PRICE_USD });
+}
+
+async function applyWebhook(store, polar, env, event) {
+  const type = event.type;
+  const data = event.data || {};
+  if (type === "order.paid" || type === "order.updated") {
+    const device = data.metadata?.device_id || (data.checkout_id ? await store.get(`checkout-device:${data.checkout_id}`) : null);
+    await store.set(`order:${data.id}`, JSON.stringify({
+      checkout_id: data.checkout_id,
+      customer_id: data.customer_id,
+      device_id: device,
+      paid: Boolean(data.paid),
+    }));
+    if (device && data.checkout_id) await store.set(`checkout-device:${data.checkout_id}`, device);
+    const saved = { checkout_id: data.checkout_id, customer_id: data.customer_id, device_id: device, paid: Boolean(data.paid) };
+    const refunding = data.status === "refunded" || Number(data.refunded_amount) > 0;
+    if (!refunding) await publishPendingGrant(store, data.id, saved);
+  }
+  if (type === "benefit_grant.created") {
+    const props = data.properties || {};
+    const resolved = await licenseSecret(polar, env, { ...props, benefit_id: props.benefit_id || data.benefit_id });
+    if (resolved?.key) {
+      const orderRaw = data.order_id ? await store.get(`order:${data.order_id}`) : null;
+      const order = orderRaw ? JSON.parse(orderRaw) : {};
+      const orderRevoked = data.order_id && (await store.get(`order-revoke:${data.order_id}`));
+      const checkoutRevoked = order.checkout_id && (await store.get(`checkout-revoke:${order.checkout_id}`));
+      const revoked = resolved.status !== "granted" || orderRevoked || checkoutRevoked;
+      const saved = await mergeGrantRecord(store, resolved.key, {
+        key: resolved.key,
+        polar_key_id: resolved.id,
+        customer_id: data.customer_id,
+        revoked: Boolean(revoked),
+      });
+      if (data.order_id) {
+        await rememberOrderKey(store, data.order_id, resolved.key);
+        await store.set(`grant-pending:${data.order_id}`, JSON.stringify({
+          key: resolved.key,
+          polar_key_id: resolved.id,
+          revoked: saved.status === "revoked",
+        }));
+      }
+      const revokedAfter = (data.order_id && await store.get(`order-revoke:${data.order_id}`))
+        || (order.checkout_id && await store.get(`checkout-revoke:${order.checkout_id}`));
+      if (saved.status !== "revoked" && revokedAfter) {
+        await revokeStored(store, polar, resolved.key, "refund");
+        if (data.order_id) {
+          await store.set(`grant-pending:${data.order_id}`, JSON.stringify({
+            key: resolved.key,
+            polar_key_id: resolved.id,
+            revoked: true,
+          }));
+        }
+      } else if (saved.status !== "revoked") {
+        await publishGrant(store, order, resolved.key, resolved.id);
+      }
+    }
+  }
+  const refunded = type === "order.refunded"
+    || (type === "benefit_grant.revoked" && (data.properties?.benefit_id || data.benefit_id) === expectedBenefit(env))
+    || (type === "refund.created" && data.status === "succeeded")
+    || (type === "refund.updated" && data.status === "succeeded")
+    || (type === "order.updated" && (data.status === "refunded" || Number(data.refunded_amount) > 0));
+  if (refunded) {
+    const orderId = type === "order.refunded" || type === "order.updated" ? data.id : data.order_id;
+    if (orderId) await revokeOrder(store, polar, orderId, data.checkout_id);
+    if (type === "benefit_grant.revoked") {
+      const resolved = await licenseSecret(polar, env, { ...(data.properties || {}), benefit_id: data.properties?.benefit_id || data.benefit_id });
+      if (resolved?.key) await revokeStored(store, polar, resolved.key, "refund");
+    }
+  }
+}
+
+function expectedBenefit(env) {
+  return env.POLAR_LICENSE_BENEFIT_ID || BENEFIT_ID;
+}
+
+async function keyStillGranted(polar, env, record) {
+  if (record.polar_key_id && polar.getLicenseKey) {
+    const full = await polar.getLicenseKey(record.polar_key_id);
+    if (full.status === 404) return { ok: false };
+    if (full.status === 408 || full.status === 429 || full.status >= 500) return { error: full.status };
+    if (full.status !== 200) return { error: full.status };
+    if (full.json?.benefit_id && full.json.benefit_id !== expectedBenefit(env)) return { ok: false };
+    return { ok: full.json?.status === "granted" };
+  }
+  const again = await polar.validate({ key: record.key, deviceId: record.device_id });
+  if (again.status === 404 || again.status === 403) return { ok: false };
+  if (again.status >= 400) return { error: again.status };
+  return { ok: true };
+}
+
+async function benefitAllowed(polar, env, payload) {
+  const direct = payload?.license_key?.benefit_id || payload?.benefit_id;
+  if (direct) return { ok: direct === expectedBenefit(env) };
+  const id = payload?.license_key_id || payload?.license_key?.id;
+  if (!id || !polar.getLicenseKey) return { ok: false };
+  const full = await polar.getLicenseKey(id);
+  if (full.status >= 400) return { ok: false, error: full.status };
+  return { ok: full.json?.benefit_id === expectedBenefit(env) };
+}
+
+async function licenseSecret(polar, env, props) {
+  if (props.benefit_id && props.benefit_id !== expectedBenefit(env)) return null;
+  const id = props.license_key_id || null;
+  if (id && polar.getLicenseKey) {
+    const full = await polar.getLicenseKey(id);
+    if (full.status === 408 || full.status === 429 || full.status >= 500) {
+      throw new Error(`Polar license key lookup failed: ${full.status}`);
+    }
+    if (full.status === 200 && full.json?.key && full.json.benefit_id === expectedBenefit(env)) {
+      return { key: full.json.key, id, status: full.json.status || "granted" };
+    }
+    return null;
+  }
+  if (props.license_key && props.benefit_id === expectedBenefit(env) && !String(props.license_key).includes("*")) {
+    return { key: props.license_key, id, status: "granted" };
+  }
+  return null;
+}
+
+async function publishGrant(store, order, key, polarKeyId) {
+  if (!order || !key) return;
+  if (order.checkout_id) await store.set(`checkout-key:${order.checkout_id}`, JSON.stringify({ key, polar_key_id: polarKeyId }));
+  if (order.device_id) {
+    await store.set(`claim:${order.device_id}`, JSON.stringify({ key, status: "ready", checkout_id: order.checkout_id || null }));
+    await store.set(`claim-device:${keyHash(key)}`, order.device_id);
+  }
+}
+
+async function publishPendingGrant(store, orderId, order) {
+  const raw = orderId ? await store.get(`grant-pending:${orderId}`) : null;
+  if (!raw) return;
+  const pending = JSON.parse(raw);
+  if (pending.revoked) return;
+  await publishGrant(store, order, pending.key, pending.polar_key_id);
+}
+
+async function rememberOrderKey(store, orderId, key) {
+  const raw = await store.get(`order-keys:${orderId}`);
+  const list = raw ? JSON.parse(raw) : [];
+  if (!list.includes(key)) list.push(key);
+  await store.set(`order-keys:${orderId}`, JSON.stringify(list));
+}
+
+async function revokeOrder(store, polar, orderId, checkoutId) {
+  await store.set(`order-revoke:${orderId}`, "1");
+  const orderRaw = await store.get(`order:${orderId}`);
+  const order = orderRaw ? JSON.parse(orderRaw) : {};
+  const checkout = checkoutId || order.checkout_id;
+  if (checkout) await store.set(`checkout-revoke:${checkout}`, "1");
+  const raw = await store.get(`order-keys:${orderId}`);
+  const keys = raw ? JSON.parse(raw) : [];
+  for (const key of keys) await revokeStored(store, polar, key, "refund");
+}
+
+async function revokeStored(store, polar, key, reason) {
+  const record = (await readRecord(store, key)) || { key, status: "revoked" };
+  record.status = "revoked";
+  record.revoked_reason = reason;
+  await writeRecord(store, key, record);
+  const claimedDevice = await store.get(`claim-device:${keyHash(key)}`);
+  if (claimedDevice) {
+    const rawClaim = await store.get(`claim:${claimedDevice}`);
+    if (rawClaim && JSON.parse(rawClaim).key === key) await store.del(`claim:${claimedDevice}`);
+  }
+  if (record.polar_key_id) {
+    try { await polar.revokeKey(record.polar_key_id); } catch { /* Polar revoke is best-effort; local revoke still locks. */ }
+  }
+}
+
+export { randomUUID };

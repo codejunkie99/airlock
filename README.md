@@ -33,7 +33,7 @@ open dist/tokenmaxx.app
 
 1. Open `tokenmaxx.app` (it runs in the macOS menu bar).
 2. Open the **Agents** tab and toggle on any detected coding agent (tokenmaxx saves `.airlock.bak` backups before editing configs).
-3. In **Vault & System > Diagnostics**, click **Install CLI** to link `~/.local/bin/airlock`, or run `airlock` directly from Terminal.
+3. In **Settings**, click **Install CLI**. That links `~/.local/bin/tokenmaxx` and keeps `~/.local/bin/airlock` as an alias.
 
 ### Build and Configure via CLI
 

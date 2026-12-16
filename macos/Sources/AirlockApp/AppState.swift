@@ -140,7 +140,7 @@ final class AppState: ObservableObject {
     var onApprovalDismissed: (() -> Void)?
     var onOpenCommandCenter: (() -> Void)?
 
-    private let servicesEnabled: Bool
+    let servicesEnabled: Bool
     private var pollTask: Task<Void, Never>?
     private var initialLoadTask: Task<Void, Never>?
     private var windowRefreshTask: Task<Void, Never>?

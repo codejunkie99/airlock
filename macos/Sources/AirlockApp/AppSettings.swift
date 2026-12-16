@@ -133,6 +133,7 @@ enum SettingsSection: String, CaseIterable, Identifiable, Sendable {
     case general = "General"
     case hud = "HUD & Alerts"
     case protection = "Protection"
+    case license = "License"
     case system = "CLI & Data"
 
     var id: String { rawValue }

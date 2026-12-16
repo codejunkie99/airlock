@@ -7,7 +7,7 @@
 <style>
 .dl-main{display:flex;flex-direction:column;align-items:flex-start;gap:10px;margin:8px 0 6px}
 .dl-main .primary{font-size:20px;padding:18px 34px}
-.dl-alt{font-size:15px;color:#445269;text-decoration:underline;text-underline-offset:2px}
+.dl-alt{font-size:15px;color:#445269;text-decoration:underline;text-underline-offset:2px;background:transparent}
 .guide{list-style:none;padding:0;margin:26px 0 0;display:grid;gap:12px;counter-reset:step}
 .guide li{display:flex;gap:14px;align-items:flex-start;padding:14px 16px;border:1px solid #dae3ef;border-radius:16px;background:#fff}
 .guide li::before{counter-increment:step;content:counter(step);flex:none;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:#1260f8;color:#fff;font-weight:700}
@@ -16,37 +16,98 @@
 .guide span{color:#445269;font-size:15px}
 .guides[hidden]{display:none}
 .guide .warn{margin-top:6px;padding:8px 10px;border-radius:10px;background:#fff7d6;color:#3d3414;font-size:14px}
+.err{color:#9a2b2b}
+#license-key{font-family:ui-monospace,Menlo,monospace}
 </style>
 <header><nav><a class="brand" href="./"><img src="mark.svg" width="33" alt="">tokenmaxx</a><a href="./#setup">Setup</a><a href="./#faq">FAQ</a></nav></header>
 <main class="research">
 <section><h1>Thanks for buying tokenmaxx</h1>
 <p class="lead">Your payment went through Polar, our checkout provider. Keep the receipt email from Polar for your records. Download tokenmaxx below.</p>
+<p id="key-line" hidden>License key <code id="license-key"></code> <button type="button" id="copy-key">Copy</button></p>
+<p class="err" id="err" hidden></p>
 <div class="dl-main">
-<a class="primary" id="dl-primary" download href="tokenmaxx-1.0.0-arm64.dmg">Download for Mac (.dmg)</a>
-<a class="dl-alt" id="dl-alt" download href="tokenmaxx-Windows-x64.zip">On Windows? Download for Windows (.zip)</a>
+<button class="primary" id="dl-primary" type="button">Download for Mac</button>
+<button class="dl-alt" id="dl-alt" type="button">On Windows? Download for Windows</button>
 </div>
 <div class="guides" id="guide-mac"><ol class="guide">
-<li><div><b>Open the downloaded .dmg</b><span>Double-click <code>tokenmaxx-1.0.0-arm64.dmg</code> in Downloads. Requires macOS 14+ on Apple Silicon (M1 or newer).</span></div></li>
+<li><div><b>Open the downloaded disk image</b><span>Double-click the file in Downloads. Requires macOS 14 or later.</span></div></li>
 <li><div><b>Drag tokenmaxx to Applications</b><span>Drag the tokenmaxx icon onto the Applications folder in the window that opens.</span></div></li>
-<li><div><b>Open tokenmaxx</b><span>Launch it from Applications. It lives in your menu bar.</span><div class="warn">First launch only: this build is not notarized yet, so macOS may say it can't be opened. Right-click (or Control-click) tokenmaxx in Applications, choose <b>Open</b>, then <b>Open</b> again.</div></div></li>
+<li><div><b>Open tokenmaxx</b><span>Launch it from Applications. It lives in your menu bar.</span><div class="warn">First launch only, and only while this build is still unsigned: macOS may block it. On macOS 15 or later, open System Settings, then Privacy &amp; Security, and choose <b>Open Anyway</b>. On earlier macOS versions, Control-click tokenmaxx in Applications, choose <b>Open</b>, then <b>Open</b> again.</div></div></li>
 </ol></div>
 <div class="guides" id="guide-win" hidden><ol class="guide">
-<li><div><b>Extract the downloaded .zip</b><span>Right-click <code>tokenmaxx-Windows-x64.zip</code>, choose <b>Extract All</b>, and keep every file together in the extracted folder.</span></div></li>
-<li><div><b>Run tokenmaxx.exe</b><span>Open the extracted folder and double-click <code>tokenmaxx.exe</code>. No administrator rights needed. Requires Windows 11 x64 with the Microsoft Edge WebView2 Runtime.</span><div class="warn">This build is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC". Click <b>More info</b>, then <b>Run anyway</b>.</div></div></li>
+<li><div><b>Open the download</b><span>If it is a zip, choose Extract All and keep every file together. If it is an installer, run it. Requires Windows 11, 64-bit.</span></div></li>
+<li><div><b>Start tokenmaxx</b><span>Open the app. No administrator rights needed. Windows needs the Microsoft Edge WebView2 Runtime.</span><div class="warn">This build is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC". Click <b>More info</b>, then <b>Run anyway</b>.</div></div></li>
 <li><div><b>Done</b><span>tokenmaxx opens. Choose Run diagnostic on Overview to check it works.</span></div></li>
 </ol></div>
 <p class="note">Next: follow <a href="./#setup">Connect your first agent</a>.</p></section>
 <footer><a class="brand" href="./"><img width="29" src="mark.svg" alt="">tokenmaxx</a><a href="./#savings">Savings</a></footer></main>
 <script>
 (function(){
-  var ua=navigator.userAgentData&&navigator.userAgentData.platform||navigator.platform||navigator.userAgent;
-  var win=/win/i.test(ua)||/Windows/i.test(navigator.userAgent);
-  if(!win)return;
-  var p=document.getElementById('dl-primary'),a=document.getElementById('dl-alt');
-  p.href='tokenmaxx-Windows-x64.zip';p.textContent='Download for Windows (.zip)';
-  a.href='tokenmaxx-1.0.0-arm64.dmg';a.textContent='On a Mac? Download for Mac (.dmg)';
-  document.getElementById('guide-mac').hidden=true;
-  document.getElementById('guide-win').hidden=false;
+  var win=/win/i.test((navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||'');
+  var device;
+  try{device=localStorage.getItem('tokenmaxx.browser-device')}catch(e){}
+  if(!device){device=crypto.randomUUID();try{localStorage.setItem('tokenmaxx.browser-device',device)}catch(e){}}
+  var primary=document.getElementById('dl-primary'), alt=document.getElementById('dl-alt');
+  var keyEl=document.getElementById('license-key'), err=document.getElementById('err');
+  if(win){
+    primary.textContent='Download for Windows';
+    alt.textContent='On a Mac? Download for Mac';
+    document.getElementById('guide-mac').hidden=true;
+    document.getElementById('guide-win').hidden=false;
+  }
+  var API='https://api.tokenmaxx.pro';
+  var params=new URLSearchParams(location.search);
+  var checkout=params.get('checkout_id');
+  var tries=0;
+  async function loadKey(){
+    if(!checkout){err.hidden=false;err.textContent='This page needs the checkout id from Polar.';return}
+    var data={}, res;
+    try{
+      res=await fetch(API+'/api/checkout?checkout_id='+encodeURIComponent(checkout));
+      data=await res.json().catch(function(){return{}});
+    }catch(e){
+      tries+=1;
+      if(tries<30){setTimeout(loadKey,2000);return}
+      err.hidden=false;err.textContent='The license server is not reachable. Refresh this page.';
+      return;
+    }
+    if(data.status==='succeeded'&&data.key){
+      err.hidden=true;
+      keyEl.textContent=data.key;
+      document.getElementById('key-line').hidden=false;
+      if(location.protocol!=='file:'){var open=document.createElement('a');open.href='airlock://activate?key='+encodeURIComponent(data.key);open.textContent=' Open tokenmaxx';keyEl.after(open)}
+      return;
+    }
+    if(data.status==='revoked'){err.hidden=false;err.textContent='This purchase was refunded.';return}
+    if(!res.ok||data.status==='succeeded'||data.status){
+      tries+=1;
+      if(tries<30){setTimeout(loadKey,2000);return}
+    }
+    err.hidden=false;err.textContent=!res.ok?'The license server is not reachable. Refresh this page.':data.status==='succeeded'?'The license key is not ready yet. Refresh this page.':'Payment is not confirmed yet.';
+  }
+  document.getElementById('copy-key').onclick=function(){navigator.clipboard.writeText(keyEl.textContent)};
+  async function download(platform){
+    err.hidden=true;
+    var key=(keyEl.textContent||'').trim();
+    if(!key){err.hidden=false;err.textContent='The license key is not ready yet.';return}
+    var res, data;
+    try{
+      res=await fetch(API+'/api/download/'+platform,{headers:{'X-License-Key':key,'X-Airlock-Device-Id':device}});
+      data=await res.json().catch(function(){return{}});
+    }catch(e){
+      err.hidden=false;err.textContent='The license server is not reachable.';
+      return;
+    }
+    if(!res.ok||!data.url){err.hidden=false;err.textContent=res.status===503?'Downloads are not configured yet.':res.status===401?'That key is not valid.':'This key cannot download on this device.';return}
+    location.href=data.url;
+  }
+  primary.onclick=function(){download(win?'windows':'mac')};
+  alt.onclick=function(e){e.preventDefault();download(win?'mac':'windows')};
+  fetch(API+'/api/release').then(function(r){return r.json()}).then(function(meta){
+    if(meta.macos_notarized){var w=document.querySelector('#guide-mac .warn');if(w)w.hidden=true}
+    if(meta.windows_signed){var s=document.querySelector('#guide-win .warn');if(s)s.hidden=true}
+  }).catch(function(){});
+  loadKey();
 })();
 </script>
 </html>

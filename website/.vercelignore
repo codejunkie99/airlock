@@ -1,0 +1,5 @@
+tokenmaxx-*.dmg
+tokenmaxx-*.zip
+tokenmaxx-*.exe
+node_modules
+tests
