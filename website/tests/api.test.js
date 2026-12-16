@@ -24,13 +24,13 @@ function polarMock(state) {
       if (state.activations >= 1 && state.device !== deviceId) return { status: 403, json: { error: "NotPermitted" } };
       state.activations += 1;
       state.device = deviceId;
-      return { status: 200, json: { id: "act-1", license_key_id: "lk-1", license_key: { status: "granted" } } };
+      return { status: 200, json: { id: "act-1", license_key_id: "lk-1", license_key: { id: "lk-1", status: "granted", benefit_id: "20d437c6-27d9-4327-af4a-84b6bd449698" } } };
     },
     async validate({ key, deviceId }) {
       if (state.revoked) return { status: 403, json: { error: "NotPermitted" } };
       if (key === "missing-key") return { status: 404, json: {} };
       if (state.device && deviceId && state.device !== deviceId) return { status: 404, json: {} };
-      return { status: 200, json: { status: "granted" } };
+      return { status: 200, json: { status: "granted", license_key_id: "lk-1", license_key: { id: "lk-1", benefit_id: "20d437c6-27d9-4327-af4a-84b6bd449698", status: "granted" } } };
     },
     async deactivate() {
       state.activations = 0;
@@ -39,7 +39,7 @@ function polarMock(state) {
     },
     async getLicenseKey(id) {
       if (state.revoked || id === "lk-revoked") return { status: 200, json: { id, key: "REVOKED-KEY", status: "revoked" } };
-      return { status: 200, json: { id, key: "GOOD-KEY", status: "granted" } };
+      return { status: 200, json: { id, key: "GOOD-KEY", status: "granted", benefit_id: "20d437c6-27d9-4327-af4a-84b6bd449698" } };
     },
     async createCheckout() {
       return { status: 200, json: { id: "chk_1", url: "https://buy.polar.sh/test" } };
@@ -191,6 +191,26 @@ test("signed webhook refund revokes the key and the next validate locks", async 
   const validated = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
   assert.equal(validated.status, 403);
   assert.equal(validated.json.error, "revoked");
+});
+
+test("a key for another Polar product does not unlock tokenmaxx", async () => {
+  const c = ctx();
+  c.polar.activate = async () => ({
+    status: 200,
+    json: { id: "act-x", license_key_id: "lk-other", license_key: { id: "lk-other", benefit_id: "other-product", status: "granted" } },
+  });
+  const rejected = await call(c, "POST", "/api/license/activate", { body: { key: "OTHER-KEY", device_id: "dev-a" } });
+  assert.equal(rejected.status, 401);
+  const hash = createHash("sha256").update("OTHER-KEY").digest("hex");
+  assert.equal(await c.store.get(`lic:${hash}`), null);
+});
+
+test("a confirmed checkout is not treated as paid", async () => {
+  const c = ctx();
+  c.polar.getCheckout = async () => ({ status: 200, json: { status: "confirmed", customer_id: "cus_1", paid: true } });
+  const session = await call(c, "GET", "/api/checkout", { query: { checkout_id: "chk_1" } });
+  assert.equal(session.json.status, "confirmed");
+  assert.equal(session.json.key, undefined);
 });
 
 test("a missing activation does not revoke the stored license", async () => {

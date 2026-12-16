@@ -8,6 +8,7 @@ export const DOWNLOAD_TTL_SEC = 300;
 export const GRACE_SEC = 7 * 24 * 60 * 60;
 export const ORG_ID = "9966c546-d05b-4d81-9173-fcf8bc053220";
 export const PRODUCT_ID = "46a832d9-3ecd-4ae8-835b-13d0c5a636f2";
+export const BENEFIT_ID = "20d437c6-27d9-4327-af4a-84b6bd449698";
 export const SANDBOX_PRODUCT_ID = "7dc5f009-57be-4f19-b237-2a1c0ca4bd76";
 export const SITE = "https://tokenmaxx.pro";
 export const APPCAST_PATH = "/api/update/appcast.xml";
@@ -480,6 +481,9 @@ export async function handle(request, deps = {}) {
       if (checked.status === 404) return licenseError("invalid");
       if (checked.status === 403) return licenseError("revoked");
       if (checked.status >= 400) return json(502, { error: "polar_error" });
+      const sameBenefit = await benefitAllowed(polar, env, { ...checked.json, license_key_id: checked.json?.license_key_id || record.polar_key_id });
+      if (sameBenefit.error) return json(502, { error: "polar_error" });
+      if (!sameBenefit.ok) return licenseError("invalid");
       const again = await readRecord(store, licenseKey);
       if (!again || again.status === "revoked") return licenseError("revoked");
       again.last_ok = nowSec;
@@ -494,6 +498,9 @@ export async function handle(request, deps = {}) {
     if (activated.status >= 400) return json(502, { error: "polar_error" });
     const activationId = activated.json?.id || null;
     const polarKeyId = activated.json?.license_key_id || activated.json?.license_key?.id || record?.polar_key_id || null;
+    const allowed = await benefitAllowed(polar, env, activated.json);
+    if (allowed.error) return json(502, { error: "polar_error" });
+    if (!allowed.ok) return licenseError("invalid");
     const duringActivate = await readRecord(store, licenseKey);
     if (duringActivate?.status === "revoked") return licenseError("revoked");
     await writeRecord(store, licenseKey, {
@@ -531,6 +538,9 @@ export async function handle(request, deps = {}) {
       return licenseError("revoked");
     }
     if (checked.status >= 400) return json(502, { error: "polar_error" });
+    const allowed = await benefitAllowed(polar, env, { ...checked.json, license_key_id: checked.json?.license_key_id || record.polar_key_id });
+    if (allowed.error) return json(502, { error: "polar_error" });
+    if (!allowed.ok) return licenseError("invalid");
     const latest = await readRecord(store, licenseKey);
     if (!latest || latest.status === "revoked") return licenseError("revoked");
     latest.last_ok = nowSec;
@@ -580,7 +590,7 @@ export async function handle(request, deps = {}) {
     if (wid && (await store.get(`wh:${wid}`))) return json(202, { received: true, duplicate: true });
     let event;
     try { event = JSON.parse(raw); } catch { return json(400, { received: false }); }
-    await applyWebhook(store, polar, event);
+    await applyWebhook(store, polar, env, event);
     if (wid) await store.set(`wh:${wid}`, "1", 7 * 24 * 3600);
     return json(202, { received: true });
   }
@@ -755,7 +765,7 @@ async function checkoutStatus(polar, store, env, checkoutId) {
   if (session.status === 404) return json(404, { error: "unknown_checkout" });
   if (session.status >= 400) return json(502, { error: "polar_error" });
   const status = session.json?.status;
-  const paid = status === "succeeded" || status === "confirmed" || session.json?.paid === true;
+  const paid = status === "succeeded";
   if (!paid) return json(200, { status: status || "pending" });
   let key = null;
   if (store) {
@@ -769,7 +779,7 @@ async function checkoutStatus(polar, store, env, checkoutId) {
     const listed = await polar.listKeys(session.json.customer_id);
     const items = listed.json?.items || [];
     const found = items.find((item) => item.status === "granted");
-    const resolved = found ? await licenseSecret(polar, { license_key_id: found.id, license_key: found.key }) : null;
+    const resolved = found ? await licenseSecret(polar, env, { license_key_id: found.id, license_key: found.key, benefit_id: found.benefit_id }) : null;
     if (!resolved?.key || resolved.status !== "granted") {
       return json(200, { status: "pending", key: null, price: PRICE_USD });
     }
@@ -790,7 +800,7 @@ async function checkoutStatus(polar, store, env, checkoutId) {
   return json(200, { status: key ? "succeeded" : "pending", key, price: PRICE_USD });
 }
 
-async function applyWebhook(store, polar, event) {
+async function applyWebhook(store, polar, env, event) {
   const type = event.type;
   const data = event.data || {};
   if (type === "order.paid" || type === "order.updated") {
@@ -808,7 +818,7 @@ async function applyWebhook(store, polar, event) {
   }
   if (type === "benefit_grant.created") {
     const props = data.properties || {};
-    const resolved = await licenseSecret(polar, props);
+    const resolved = await licenseSecret(polar, env, { ...props, benefit_id: props.benefit_id || data.benefit_id });
     if (resolved?.key) {
       const orderRaw = data.order_id ? await store.get(`order:${data.order_id}`) : null;
       const order = orderRaw ? JSON.parse(orderRaw) : {};
@@ -840,21 +850,37 @@ async function applyWebhook(store, polar, event) {
     const orderId = type === "order.refunded" || type === "order.updated" ? data.id : data.order_id;
     if (orderId) await revokeOrder(store, polar, orderId, data.checkout_id);
     if (type === "benefit_grant.revoked") {
-      const resolved = await licenseSecret(polar, data.properties || {});
+      const resolved = await licenseSecret(polar, env, { ...(data.properties || {}), benefit_id: data.properties?.benefit_id || data.benefit_id });
       if (resolved?.key) await revokeStored(store, polar, resolved.key, "refund");
     }
   }
 }
 
-async function licenseSecret(polar, props) {
+function expectedBenefit(env) {
+  return env.POLAR_LICENSE_BENEFIT_ID || BENEFIT_ID;
+}
+
+async function benefitAllowed(polar, env, payload) {
+  const direct = payload?.license_key?.benefit_id || payload?.benefit_id;
+  if (direct) return { ok: direct === expectedBenefit(env) };
+  const id = payload?.license_key_id || payload?.license_key?.id;
+  if (!id || !polar.getLicenseKey) return { ok: false };
+  const full = await polar.getLicenseKey(id);
+  if (full.status >= 400) return { ok: false, error: full.status };
+  return { ok: full.json?.benefit_id === expectedBenefit(env) };
+}
+
+async function licenseSecret(polar, env, props) {
+  if (props.benefit_id && props.benefit_id !== expectedBenefit(env)) return null;
   const id = props.license_key_id || null;
   if (id && polar.getLicenseKey) {
     const full = await polar.getLicenseKey(id);
-    if (full.status === 200 && full.json?.key) {
+    if (full.status === 200 && full.json?.key && full.json.benefit_id === expectedBenefit(env)) {
       return { key: full.json.key, id, status: full.json.status || "granted" };
     }
+    return null;
   }
-  if (props.license_key && !String(props.license_key).includes("*")) {
+  if (props.license_key && props.benefit_id === expectedBenefit(env) && !String(props.license_key).includes("*")) {
     return { key: props.license_key, id, status: "granted" };
   }
   return null;

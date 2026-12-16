@@ -60,6 +60,7 @@ Set these on the Vercel project (Production) unless noted as GitHub Actions.
 | `POLAR_WEBHOOK_SECRET` | Vercel | `POST /api/polar/webhook` returns 503. Refunds are not applied until this is set. |
 | `POLAR_ORG_ID` | Vercel | Defaults to Serein `9966c546-d05b-4d81-9173-fcf8bc053220`. |
 | `POLAR_PRODUCT_ID` | Vercel | Defaults to production `46a832d9-3ecd-4ae8-835b-13d0c5a636f2` ($3.99). Sandbox product is `7dc5f009-57be-4f19-b237-2a1c0ca4bd76`. |
+| `POLAR_LICENSE_BENEFIT_ID` | Vercel | Defaults to the tokenmaxx license benefit `20d437c6-27d9-4327-af4a-84b6bd449698`. A key for another product in the same org is rejected. Sandbox benefit is `854a08a2-0d0d-4316-83d6-4744287724bd`. |
 | `POLAR_ENVIRONMENT` | Vercel | `sandbox` or omit for production. |
 | `BLOB_READ_WRITE_TOKEN` | Vercel and GitHub Actions | Download and update URLs return 503. No installer bytes are returned. |
 | `UPSTASH_REDIS_REST_URL` and `UPSTASH_REDIS_REST_TOKEN` (or `KV_REST_API_URL` / `KV_REST_API_TOKEN`) | Vercel | License, download, webhook, and update routes return 503. |
@@ -71,7 +72,7 @@ Set these on the Vercel project (Production) unless noted as GitHub Actions.
 | `POLAR_CUSTOMER_PORTAL_URL` | Vercel | Defaults to `https://polar.sh/serein/portal`. |
 | Windows code-signing cert | GitHub Actions, optional | Windows artifacts stay unsigned. SmartScreen steps stay on the success page. |
 
-No Polar sandbox token was available in this environment, so a live sandbox purchase was not run. With `POLAR_ENVIRONMENT=sandbox`, `POLAR_ACCESS_TOKEN` from the sandbox org, and `POLAR_PRODUCT_ID=7dc5f009-57be-4f19-b237-2a1c0ca4bd76`, card `4242 4242 4242 4242` completes a sandbox checkout.
+No Polar sandbox token was available in this environment, so a live sandbox purchase was not run. With `POLAR_ENVIRONMENT=sandbox`, `POLAR_ACCESS_TOKEN` from the sandbox org, `POLAR_PRODUCT_ID=7dc5f009-57be-4f19-b237-2a1c0ca4bd76`, and `POLAR_LICENSE_BENEFIT_ID=854a08a2-0d0d-4316-83d6-4744287724bd`, card `4242 4242 4242 4242` completes a sandbox checkout.
 
 ## Bypass audit
 
