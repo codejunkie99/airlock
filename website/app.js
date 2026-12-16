@@ -532,7 +532,7 @@ function followHash(){
 }
 document.addEventListener('click',event=>{
  const link=event.target.closest('a[href^="#"]')
- if(!link)return
+ if(!link||event.button!==0||event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return
  const href=link.getAttribute('href')
  const id=href==='#'?'':decodeURIComponent(href.slice(1))
  if(id&&!document.getElementById(id))return
