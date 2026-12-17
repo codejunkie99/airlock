@@ -12,12 +12,12 @@
 <script src="currency.js"></script>
 <header>
 <div class="sky" aria-hidden="true"><div class="clouds"></div><div class="birds"><i></i><i></i><i></i></div><div class="birds far"><i></i><i></i></div><div class="hills"></div></div>
-<nav><a class="brand" href="#"><img src="mark.svg" width="33" alt="">tokenmaxx</a><a href="#savings">Savings</a><a href="#setup">Setup</a><a href="#faq">FAQ</a><a class="get buy" href="https://buy.polar.sh/polar_cl_mp0d8xmEStHqyY2kuHPxne66hO40xNQJDKguG1DlGPQ">Buy</a></nav>
+<nav><a class="brand" href="#"><img src="mark.svg" width="33" alt="">tokenmaxx</a><a href="#tray">Menu bar</a><a href="#savings">Savings</a><a href="#setup">Setup</a><a href="#faq">FAQ</a><a class="get buy" href="https://buy.polar.sh/polar_cl_mp0d8xmEStHqyY2kuHPxne66hO40xNQJDKguG1DlGPQ">Buy</a></nav>
 <div class="intro"><div class="sprite"><img width="86" height="72" src="mark.svg" alt=""><i></i><i></i><i></i></div>
 <h1>tokenmaxx</h1>
 <p>Get <mark>15% more</mark><a class="star" href="research.html" aria-label="Where does 15% come from?">*</a> out of any AI plan you already pay for.</p>
 <div class="works">Works with
-<span class="stack" role="img" aria-label="Claude Code, Codex, Cursor, Antigravity and Claude Desktop"><i title="Claude Code"><img src="agents/claude-code.svg" alt=""></i><i title="Codex"><img src="agents/codex.svg" alt=""></i><i class="mono" title="Cursor"><img src="agents/cursor.svg" alt=""></i><i title="Antigravity"><img src="agents/antigravity.svg" alt=""></i><i title="Claude Desktop"><img src="agents/claude-desktop.svg" alt=""></i></span></div>
+<span class="stack" role="img" aria-label="Claude Code, Codex, Cursor, Antigravity, Windsurf and Claude Desktop"><i title="Claude Code"><img src="agents/claude-code.svg" alt=""></i><i title="Codex"><img src="agents/codex.svg" alt=""></i><i class="mono" title="Cursor"><img src="agents/cursor.svg" alt=""></i><i title="Antigravity"><img src="agents/antigravity.svg" alt=""></i><i title="Windsurf"><img src="agents/windsurf.svg" alt=""></i><i title="Claude Desktop"><img src="agents/claude-desktop.svg" alt=""></i></span></div>
 <div class="actions"><a class="get primary buy" href="https://buy.polar.sh/polar_cl_mp0d8xmEStHqyY2kuHPxne66hO40xNQJDKguG1DlGPQ">Buy tokenmaxx · <span class="price-usd"><s>$20</s> $3.99</span><span class="price-inr">₹400</span></a></div>
 <div class="meta checks"><span>One-time payment</span><span>Secure checkout</span><span>Runs on your computer</span><span>Mac &amp; Windows</span></div></div>
 <div id="preview" role="region" aria-label="Interactive tokenmaxx preview with example data">
@@ -46,6 +46,17 @@
 <dialog id="expanded" aria-label="Expanded product preview"></dialog>
 </header>
 <main>
+<section id="tray"><h2>Lives in your menu bar</h2>
+<p>Click the icon. Switch modes, flip the guards, or test the approval HUD, just like the real tray.</p>
+<div class="desk" role="region" aria-label="Interactive tokenmaxx menu bar tray with example data">
+ <div class="menubar"><span class="app-menu"><b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span></span>
+  <span class="status"><button id="tray-icon" aria-label="tokenmaxx menu bar icon" aria-expanded="true" aria-controls="tray-pop"><img src="mark.svg" alt="" width="19"></button>
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 9a15 15 0 0 1 20 0M5.5 12.5a10 10 0 0 1 13 0M9 16a5 5 0 0 1 6 0"/><circle cx="12" cy="19.3" r=".9"/></svg>
+  <svg viewBox="0 0 28 24" aria-hidden="true"><rect x="2" y="7" width="21" height="10" rx="3"/><path d="M25 10.5v3"/><rect x="4" y="9" width="14" height="6" rx="1.5" class="fill"/></svg>
+  <span id="clock">Tue 9:41 AM</span></span></div>
+ <div id="tray-pop" role="dialog" aria-label="tokenmaxx tray"><div id="tray-box"></div><div id="tray-notice" role="status"></div></div>
+</div>
+<p class="note">Native tray screens with demo data. Changes stay in this page and sync with the app preview above.</p></section>
 <section id="savings"><h2>What 15% more* is worth on your plan</h2>
 <p><span class="price-usd"><span class="deal">80% off</span> <s>$20</s> $3.99, one-time payment.</span><span class="price-inr">₹400, one-time. UPI works.</span> Flip the switch.</p>
 <div class="calc">
@@ -64,11 +75,11 @@
 </tbody></table></div>
 <p class="note">*15% more usage on average. <a href="research.html">Where does 15% come from?</a> US list prices as of December 2026.</p></section>
 <section id="setup"><h2>Connect your first agent</h2>
-<ul class="agents" aria-label="Supported agents"><li><img src="agents/claude-code.svg" alt="">Claude Code</li><li><img src="agents/codex.svg" alt="">Codex</li><li><img src="agents/cursor.svg" alt="">Cursor</li><li><img src="agents/antigravity.svg" alt="">Antigravity</li><li><img src="agents/claude-desktop.svg" alt="">Claude Desktop</li></ul>
+<ul class="agents" aria-label="Supported agents"><li><img src="agents/claude-code.svg" alt="">Claude Code</li><li><img src="agents/codex.svg" alt="">Codex</li><li><img src="agents/cursor.svg" alt="">Cursor</li><li><img src="agents/antigravity.svg" alt="">Antigravity</li><li><img src="agents/windsurf.svg" alt="">Windsurf</li><li><img src="agents/claude-desktop.svg" alt="">Claude Desktop</li></ul>
 <p>Install tokenmaxx, then paste this into your agent.</p>
 <div class="prompt"><button id="copy">Copy</button><pre id="setup-prompt">Set up tokenmaxx so you spend fewer tokens.
 1. Run `airlock agent list` and find yourself in it.
-2. Run `airlock agent enable &lt;id&gt;` with your id: claude-code, codex, cursor, antigravity or claude-desktop.
+2. Run `airlock agent enable &lt;id&gt;` with your id: claude-code, codex, cursor, antigravity, windsurf or claude-desktop.
 3. Run `airlock doctor` and tell me if anything fails.
 If `airlock` is not found, ask me to open tokenmaxx and click Install CLI in Vault &amp; System › Diagnostics.
 When it works, tell me to restart you so tokenmaxx loads.</pre></div>

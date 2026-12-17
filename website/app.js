@@ -5,7 +5,7 @@ const pane = $('#scroll'), popup = $('#overlay'), expanded = $('#expanded')
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const compact = matchMedia('(max-width:760px)')
 const tabs = ['Overview','Agents','Firewall','Rewind & MCP','Vault & System','Settings']
-const agentNames = ['Antigravity','Claude Code','Cursor','Codex CLI','Claude Desktop']
+const agentNames = ['Antigravity','Claude Code','Cursor','Codex CLI','Claude Desktop','Windsurf']
 const projects = ['All workspaces','Airlock Mac','Billing Api','Web App']
 const modes = ['read_only','strict','active','paused']
 const labels = ['Read-Only','Strict','Active','Paused']
@@ -13,7 +13,7 @@ const vault = ['all','scrubber','ghost','diagnostics']
 const settings = ['general','alerts','protection','system']
 const captions = [
  'Explore the activity chart or open a workspace.',
- 'Turn protection on or off for any of the five agents.',
+ 'Turn protection on or off for any of the six agents.',
  'Switch protection modes to see which actions need approval.',
  'Check a file diff or inspect traffic from MCP servers.',
  'Filter the audit log or try the secret scrubber.',
@@ -22,7 +22,7 @@ const captions = [
 const defaults = () => ({
  tab:0, dark:false, collapsed:false, period:'overview', preset:'overview',
  mode:2, rewind:'rewind', vault:'all', settings:'general',
- agents:[true,true,true,false,false,true,true,true,true,false,false]
+ agents:[true,true,true,false,false,false,true,true,true,true,false,false]
 })
 let state = defaults()
 let stack=[0], index=0, small=false, scale=1, lastFocus=null, noticeTimer
@@ -115,17 +115,18 @@ function options(title,items,height,search=false) {
  })
 }
 function workspace(i){
- const box=sheet('project'+i,416,i?277:339,projects[i])
+ const box=sheet('project'+i,416,i?286:368,projects[i])
  if(!i){
-   for(let j=1;j<=3;j++)hit(box,projects[j],[17,107+(j-1)*48,381,46],()=>workspace(j))
-   hit(box,'Search workspaces',[17,77,381,25],searchProjects)
-   hit(box,'Workspace history',[209,46,190,24],()=>notice('All three example workspaces are connected.'))
+   for(let j=1;j<=3;j++)hit(box,projects[j],[17,130+(j-1)*47,381,46],()=>workspace(j))
+   hit(box,'Search workspaces',[17,89,381,30],searchProjects)
+   hit(box,'Workspace history',[207,48,190,28],()=>notice('All three example workspaces are connected.'))
+   hit(box,'Add folder',[221,320,116,36],()=>notice('Add Folder opens a folder picker in the app.'))
  }
- hit(box,'Manage Workspace Fence',[12,i?236:295,183,35],()=>{
+ hit(box,'Manage Workspace Fence',[12,i?238:320,160,36],()=>{
   go(2)
   pane.scrollTop=1200*scale
  })
- hit(box,'Done',[350,i?234:295,56,36],closeSheet)
+ hit(box,'Done',[344,i?238:320,56,36],closeSheet)
  box.tabIndex=-1
  box.focus({preventScroll:true})
 }
@@ -145,8 +146,9 @@ function side(name,height) {
   piece(rail,name,0,0,208,620)
   piece(rail,name,0,620,208,45,height-80)
   piece(rail,state.mode===2?name:modes[state.mode],0,665,208,35,state.mode===2?height-35:1285)
-  hit(rail,'Find project',[174,5,30,32],searchProjects)
-  hit(rail,'Browse workspaces',[145,5,29,32],()=>workspace(0))
+  hit(rail,'Find project',[150,5,26,32],searchProjects)
+  hit(rail,'Browse workspaces',[124,5,26,32],()=>workspace(0))
+  hit(rail,'Add workspace',[176,5,28,32],()=>notice('Add workspace opens a folder picker in the app.'))
   tabs.forEach((t,i)=>hit(rail,t,[6,i===5?635:42+i*29,196,28],()=>go(i),i===state.tab))
   projects.slice(1).forEach((p,i)=>hit(rail,p,[6,225+25*i,196,25],()=>workspace(i+1)))
   hit(rail,'Protection mode',[6,668,196,30],()=>go(2))
@@ -203,11 +205,12 @@ function overview(animate){
   const wipe=el(plot,'div','hint')
   wipe.animate([{transform:'scaleX(1)'},{transform:'scaleX(0)'}],{duration:780,easing:'ease-out'}).finished.then(()=>wipe.remove())
  }
- area('All workspaces',[528,311,85,36],[453,338,88,36],()=>workspace(0))
+ area('All workspaces',[538,311,70,36],[466,338,70,36],()=>workspace(0))
+ area('Add workspace',[487,311,46,36],[415,338,46,36],()=>notice('Add opens a folder picker in the app.'))
  for(let j=1;j<=3;j++)area(projects[j],[238,346+(j-1)*48,370,47],[22,374+(j-1)*48,516,47],()=>workspace(j))
  area('Audit Log',[924,310,85,36],[450,544,90,37],()=>audit('all'))
- area('View all firewall events',[904,664,103,36],[445,898,92,37],()=>audit('all'))
- ;['blocked','blocked','redacted','redacted'].forEach((id,i)=>area('Inspect '+id+' events',[235,704+48*i,770,47],[21,938+48*i,516,47],()=>audit(id)))
+ area('View all firewall events',[904,518,103,36],[445,751,92,37],()=>audit('all'))
+ ;['blocked','blocked','redacted','redacted'].forEach((id,i)=>area('Inspect '+id+' events',[235,556+49*i,770,47],[21,790+48*i,516,47],()=>audit(id)))
 }
 function agents(){
  const names=[...agentNames,'Usage rules','Shell hooks','GitHub','Postgres','Playwright','Linear']
@@ -215,8 +218,8 @@ function agents(){
  const base=defaults().agents
  const x=small?23:253,w=small?514:741
  names.forEach((name,i)=>{
-  const y=(small?[171,222,272,321,369,490,545,653,703,754,804]:[122,173,223,272,320,441,496,603,653,704,754])[i]
-  const from=(enabled[i]?[122,173,223,274,324,447,502,609,660,710,761]:[121,168,216,264,311,432,487,594,644,695,745])[i]+(small?49:0)
+  const y=(small?[171,222,272,321,368,416,538,592,700,750,801,852]:[122,172,223,272,320,367,489,544,651,702,752,802])[i]
+  const from=(small?(enabled[i]?[171,222,272,322,373,424,547,602,709,760,810,860]:[170,217,264,312,360,407,529,584,691,742,792,842]):(enabled[i]?[122,172,223,274,324,374,498,552,660,710,761,812]:[120,168,216,263,310,358,480,534,642,692,743,794]))[i]
   if(enabled[i]!==base[i]){
    piece(page,enabled[i]?'agents_on':'agents_off',x,y-21,w,42,from-21)
   }
@@ -229,15 +232,14 @@ function agents(){
  })
  const count=(start,end)=>enabled.slice(start,end).filter(Boolean).length
   const badge=(text,y)=>{place(el(page,'span','badge'),small?439:894,y,96,20).textContent=text}
- if(count(0,5)!==3)badge('●  '+count(0,5)+' protected',small?119:70)
- if(count(7)!==2)badge('●  '+count(7)+' proxied',small?601:552)
+ if(count(0,6)!==3)badge('●  '+count(0,6)+' protected',small?119:70)
+ if(count(8)!==2)badge('●  '+count(8)+' proxied',small?648:599)
  area('Copy MCP JSON',[883,20,123,33],[10,69,127,33],async()=>{
   try{
    await navigator.clipboard.writeText(JSON.stringify({mcpServers:{airlock:{command:'airlock',args:['mcp']}}},null,2))
    notice('MCP example copied')
   }catch{notice('Clipboard unavailable in this browser.')}
  })
- area('Other supported agents',[245,813,255,44],[14,877,260,43],()=>notice('Every supported agent is listed above.'))
 }
 function modeControl(inSettings=false){
  labels.forEach((text,i)=>{
@@ -324,9 +326,9 @@ function security(){
  }
 }
 function preferences(){
- const left=[244,317,419,509,602]
- settings.forEach((name,i)=>area(['General','HUD & Alerts','Protection','CLI & Data'][i],
- [left[i],58,left[i+1]-left[i],38],[left[i]-231,97,left[i+1]-left[i],38],()=>{state.settings=name;draw()},name===state.settings))
+ const left=[244,318,422,511,584,666]
+ ;['general','alerts','protection','license','system'].forEach((name,i)=>area(['General','HUD & Alerts','Protection','License','CLI & Data'][i],
+ [left[i],58,left[i+1]-left[i],38],[left[i]-231,97,left[i+1]-left[i],38],name==='license'?()=>notice('License activation happens in the app after purchase.'):()=>{state.settings=name;draw()},name===state.settings))
  if(state.settings==='protection')modeControl(true)
  if(state.settings==='general'){
   ;['System','Light','Dark'].forEach((name,i)=>area(name,[819+56*i,139,57,40],[364+i*55,186,55,40],()=>theme(i===0?matchMedia('(prefers-color-scheme:dark)').matches:i===2)))
@@ -347,7 +349,7 @@ function draw(animate=false,keep=false){
  const name=[state.period,'agents',modes[state.mode],state.rewind,state.vault,
    state.settings==='protection'&&state.mode!==2?'protection_'+modes[state.mode]:state.settings][state.tab]
  const originalHeight=[1080,940,1320,name==='inspector'?960:700,vault.slice(1).includes(name)?900:700,940][state.tab]
- const contents=[small?1153:918,small?943:887,small?1295:1208,small?710:700,small?710:700,small?915:784][state.tab]
+ const contents=[small?1001:768,small?915:870,small?1295:1208,small?710:700,small?710:700,small?915:784][state.tab]
  preview.classList.toggle('dark',state.dark)
  side(name,originalHeight)
  const width=stage.clientWidth
@@ -370,6 +372,7 @@ function draw(animate=false,keep=false){
  ;[overview,agents,firewall,rewind,security,preferences][state.tab](animate)
  pane.scrollTop=previous
  $('#caption').textContent=playing?tour[frame].text:captions[state.tab]
+ drawTray()
  if(focused)Array.from(preview.querySelectorAll('button[aria-label]')).find(b=>b.getAttribute('aria-label')===focused&&b.offsetWidth)?.focus({preventScroll:true})
 }
 function go(tab,remember=true){
@@ -488,7 +491,108 @@ window.addEventListener('resize',()=>{
  resize()
 })
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
+// Menu bar tray. Coordinates are the MenuBarPopoverView's points (352 wide, 2x assets).
+const desk=$('.desk'), trayPop=$('#tray-pop'), trayBox=$('#tray-box'), trayIcon=$('#tray-icon')
+let trayTimer, trayGuards={scrub:true,destructive:true}
+const trayAsset=name=>'screens/'+(state.dark?'dark_':'light_')+name+'.webp'
+function trayNotice(text){
+ clearTimeout(trayTimer)
+ $('#tray-notice').textContent=text
+ trayTimer=setTimeout(()=>$('#tray-notice').textContent='',3000)
+}
+function openInPreview(tab,then){
+ trayNotice('Opening tokenmaxx…')
+ setTimeout(()=>{
+  stop()
+  go(tab)
+  then?.()
+  preview.scrollIntoView({block:'center',behavior:reduced.matches?'instant':'smooth'})
+ },reduced.matches?0:350)
+}
+function trayHit(label,box,act,pressed){
+ const b=document.createElement('button')
+ b.className='tray-hit'
+ Object.assign(b.style,{left:box[0]+'px',top:box[1]+'px',width:box[2]+'px',height:box[3]+'px'})
+ b.setAttribute('aria-label',label)
+ b.title=label
+ if(pressed!==undefined)b.setAttribute('aria-pressed',pressed)
+ b.onclick=()=>{stop();act()}
+ trayBox.append(b)
+ return b
+}
+function placeTray(){
+ const deskBox=desk.getBoundingClientRect(), icon=trayIcon.getBoundingClientRect()
+ const s=Math.min(1,(deskBox.width-16)/352,(deskBox.height-46)/499)
+ trayPop.style.setProperty('--s',s)
+ trayPop.style.transform='scale('+s+')'
+ const width=352*s
+ const center=icon.left-deskBox.left+icon.width/2
+ const left=Math.max(8,Math.min(deskBox.width-width-8,center-width/2))
+ trayPop.style.left=(left-(352-width)/2)+'px'
+}
+function drawTray(){
+ if(!trayBox)return
+ desk.classList.toggle('dark',state.dark)
+ // Rebuilding drops the focused control, so put focus back on its replacement.
+ const focused=trayBox.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null
+ trayBox.replaceChildren()
+ const img=document.createElement('img')
+ img.alt='tokenmaxx tray, '+labels[state.mode]+' mode, demo data'
+ img.src=trayAsset('tray_'+modes[state.mode])
+ trayBox.append(img)
+ ;[['scrub',269],['destructive',301]].forEach(([key,y])=>{
+  if(trayGuards[key])return
+  const crop=document.createElement('div')
+  crop.className='piece'
+  Object.assign(crop.style,{left:'292px',top:y+'px',width:'36px',height:'22px'})
+  const off=document.createElement('img')
+  off.alt=''
+  off.src=trayAsset('tray_off')
+  Object.assign(off.style,{left:'-292px',top:-y+'px'})
+  crop.append(off)
+  trayBox.append(crop)
+ })
+ labels.forEach((text,i)=>trayHit(text+' mode',[13+i*81.75,53,81.75,28],()=>{
+  state.mode=i
+  draw(false,true)
+  trayNotice(text+' mode on. The app preview switched too.')
+ },state.mode===i))
+ trayHit('Activity, open Overview',[16,146,320,100],()=>openInPreview(0))
+ trayHit('Secret Scrubber',[16,263,320,33],()=>{
+  trayGuards.scrub=!trayGuards.scrub
+  drawTray()
+  trayNotice(trayGuards.scrub?'Secret Scrubber on. Keys get masked before the model sees them.':'Secret Scrubber off in this demo.')
+ },trayGuards.scrub)
+ trayHit('Approve Destructive Commands',[16,296,320,33],()=>{
+  trayGuards.destructive=!trayGuards.destructive
+  drawTray()
+  trayNotice(trayGuards.destructive?'Destructive commands will wait for your approval.':'Destructive prompts off in this demo.')
+ },trayGuards.destructive)
+ trayHit('AI Agents, open Agents',[16,329,320,31],()=>openInPreview(1))
+ trayHit('APFS Rewind, open Rewind',[16,360,320,31],()=>openInPreview(3,()=>{state.rewind='rewind';draw()}))
+ trayHit('Latest blocked command, open audit log',[16,404,320,46],()=>openInPreview(4,()=>audit('blocked')))
+ trayHit('Open tokenmaxx',[12,462,178,25],()=>openInPreview(0))
+ trayHit('Test HUD',[197,462,77,25],()=>openInPreview(state.tab,approval))
+ trayHit('Settings',[282,462,25,25],()=>openInPreview(5))
+ trayHit('Quit tokenmaxx',[315,462,25,25],()=>{
+  toggleTray(false)
+  trayIcon.focus({preventScroll:true})
+ })
+ if(focused)Array.from(trayBox.querySelectorAll('.tray-hit')).find(b=>b.getAttribute('aria-label')===focused)?.focus({preventScroll:true})
+}
+function toggleTray(open=trayPop.hidden){
+ trayPop.hidden=!open
+ trayIcon.setAttribute('aria-expanded',open)
+ if(open){placeTray();drawTray()}
+}
+trayIcon.onclick=()=>toggleTray()
+desk.addEventListener('keydown',e=>{if(e.key==='Escape'&&!trayPop.hidden){toggleTray(false);trayIcon.focus()}})
+desk.addEventListener('click',e=>{if(!trayPop.hidden&&e.target===desk)toggleTray(false)})
+addEventListener('resize',()=>{if(!trayPop.hidden)placeTray()})
+const clock=()=>{$('#clock').textContent=new Date().toLocaleString('en-US',{weekday:'short',hour:'numeric',minute:'2-digit'}).replace(',','')}
+clock();setInterval(clock,30000)
 draw()
+placeTray()
 const reveal=new IntersectionObserver(entries=>{
  for(const entry of entries)if(entry.isIntersecting){
    reveal.unobserve(entry.target)
