@@ -100,7 +100,7 @@ def sync():
             with sqlite3.connect(meter.as_uri()+"?mode=ro",uri=True) as db:
                 rows.extend(db.execute("""SELECT client,model,sum(fresh_tokens),sum(coalesce(cached_input_tokens,0)),
                     sum(coalesce(cache_write_tokens,0)) FROM usage_cost
-                    WHERE client IN ('opencode','openclaw','hermes','deepseek') AND fresh_tokens IS NOT NULL
+                    WHERE client='opencode' AND fresh_tokens IS NOT NULL
                     GROUP BY client,model""").fetchall())
         except sqlite3.Error:
             pass

@@ -27,8 +27,6 @@ CREATE TABLE IF NOT EXISTS requests(id TEXT PRIMARY KEY, ts INTEGER, client TEXT
  output_tokens INTEGER, reasoning_tokens INTEGER, total_tokens INTEGER,
  input_usd_per_million REAL, price_checked_ms INTEGER);
 CREATE TABLE IF NOT EXISTS sql_marks(id TEXT PRIMARY KEY,last INTEGER);
-CREATE TABLE IF NOT EXISTS hermes_totals(id TEXT PRIMARY KEY,model TEXT,calls INTEGER,
- fresh INTEGER,reads INTEGER,writes INTEGER,outputs INTEGER,last_seen REAL);
 CREATE TABLE IF NOT EXISTS rates(id TEXT PRIMARY KEY,read_rate REAL,write_rate REAL,output_rate REAL);
 DROP VIEW IF EXISTS request_savings;
 CREATE VIEW IF NOT EXISTS usage_cost AS
@@ -62,110 +60,45 @@ def stamp(value):
     return int(dt.datetime.fromisoformat(value.replace("Z", "+00:00")).timestamp()*1000)
 
 
-def timestamp(value):
-    if isinstance(value,(int,float)):
-        return int(value if value>1e11 else value*1000)
-    return stamp(value)
-
-
-def external(client, fid, row):
-    if client=="opencode":
-        t = row["tokens"]
-        cache = t.get("cache") or {}
-        model = row.get("modelID") or row["model"]["id"]
-        if not row.get("finish") and not (row.get("time") or {}).get("completed"):
-            return
-        return (row["_ts"],model,row["_id"],(t["input"],cache.get("read",0),cache.get("write",0),
-               t["output"],t.get("reasoning"),t.get("total")))
-    msg = row.get("message") or row
-    if not isinstance(msg,dict) or msg.get("role","assistant")!="assistant":
+def external(row):
+    t = row["tokens"]
+    cache = t.get("cache") or {}
+    model = row.get("modelID") or row["model"]["id"]
+    if not row.get("finish") and not (row.get("time") or {}).get("completed"):
         return
-    u = msg.get("usage") or row.get("usage")
-    if not u:
-        return
-    ts = timestamp(row.get("timestamp") or row.get("created") or msg.get("timestamp") or row.get("created_at"))
-    model = msg.get("model") or row["model"]
-    ident = row.get("id") or msg.get("id") or row.get("request_id") or digest(fid,ts,u)
-    if "prompt_tokens" in u:
-        hit = u.get("prompt_cache_hit_tokens", (u.get("prompt_tokens_details") or {}).get("cached_tokens"))
-        if hit is None and "prompt_cache_miss_tokens" in u:
-            hit = u["prompt_tokens"]-u["prompt_cache_miss_tokens"]
-        fresh = u["prompt_tokens"]-(hit or 0)
-        if u.get("prompt_cache_miss_tokens",fresh)!=fresh:
-            return
-        counts = (fresh,hit,0,u["completion_tokens"],(u.get("completion_tokens_details") or {}).get("reasoning_tokens"),u.get("total_tokens"))
-    elif "input" in u:
-        counts = (u["input"],u.get("cacheRead",0),u.get("cacheWrite",0),u["output"],u.get("reasoning"),u.get("totalTokens"))
-    else:
-        counts = (u["input_tokens"],u.get("cache_read_tokens",u.get("cache_read_input_tokens")),
-                  u.get("cache_write_tokens",u.get("cache_creation_input_tokens")),u["output_tokens"],
-                  u.get("reasoning_tokens"),u.get("total_tokens"))
-    return ts,model,ident,counts
+    return (row["_ts"],model,row["_id"],(t["input"],cache.get("read",0),cache.get("write",0),
+           t["output"],t.get("reasoning"),t.get("total")))
 
 
 def read_sql(db,prices,start):
-    files = [("opencode",HOME/".local/share/opencode/opencode.db"),("hermes",HOME/".hermes/state.db")]
-    files.extend(("openclaw",p) for p in (HOME/".openclaw/agents").glob("*/agent/openclaw-agent.sqlite"))
-    for client,path in files:
-        if not path.is_file():
-            continue
-        fid = digest(str(path))
-        try:
-            src = sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)
-        except sqlite3.Error:
-            continue
-        try:
-            tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if client=="hermes":
-                if "session_model_usage" not in tables:
-                    continue
-                for r in src.execute("""SELECT session_id,model,billing_provider,billing_base_url,billing_mode,task,
-                    api_call_count,input_tokens,cache_read_tokens,cache_write_tokens,output_tokens,last_seen
-                    FROM session_model_usage WHERE last_seen>=?""",(start/1000,)):
-                    db.execute("INSERT OR REPLACE INTO hermes_totals VALUES(?,?,?,?,?,?,?,?)",
-                               (digest(*r[:6]),r[1],*r[6:]))
+    path = HOME/".local/share/opencode/opencode.db"
+    if not path.is_file():
+        return
+    fid = digest(str(path))
+    try:
+        src = sqlite3.connect(path.as_uri()+"?mode=ro",uri=True,timeout=1)
+    except sqlite3.Error:
+        return
+    try:
+        tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        mark = db.execute("SELECT last FROM sql_marks WHERE id=?",(fid,)).fetchone()
+        last = mark[0] if mark else 0
+        table = "session_message" if "session_message" in tables else "message"
+        rows = src.execute("SELECT id,time_created,time_updated,data FROM "+table+
+                           " WHERE time_created>=? AND time_updated>=?",(start,max(0,last-1000))).fetchall()
+        for r in rows:
+            last = max(last,r[2])
+            try:
+                obj = json.loads(r[3])
+                obj.update(_id=r[0],_ts=r[1])
+                record(db,"opencode",fid,obj,prices,start)
+            except (ValueError,TypeError,KeyError,AttributeError):
                 continue
-            mark = db.execute("SELECT last FROM sql_marks WHERE id=?",(fid,)).fetchone()
-            last = mark[0] if mark else 0
-            if client=="opencode":
-                table = "session_message" if "session_message" in tables else "message"
-                rows = src.execute("SELECT id,time_created,time_updated,data FROM "+table+
-                                   " WHERE time_created>=? AND time_updated>=?",(start,max(0,last-1000)))
-            else:
-                cols = {r[1] for r in src.execute("PRAGMA table_info(transcript_events)")}
-                payload = "event_zstd" if "event_zstd" in cols else "NULL"
-                for sid,maximum in src.execute("SELECT session_id,max(seq) FROM transcript_events GROUP BY session_id"):
-                    cursor = digest(fid,sid)
-                    previous = db.execute("SELECT last FROM sql_marks WHERE id=?",(cursor,)).fetchone()
-                    if previous and previous[0]>=maximum:
-                        continue
-                    for seq,raw,compressed in src.execute("SELECT seq,event_json,"+payload+
-                            " FROM transcript_events WHERE session_id=? AND seq>? ORDER BY seq",(sid,previous[0] if previous else -1)):
-                        try:
-                            if not raw and compressed:
-                                raw = subprocess.check_output([str(HOME/".local/node/bin/node"),"-e",
-                                    "process.stdout.write(require('node:zlib').zstdDecompressSync(require('node:fs').readFileSync(0),{maxOutputLength:16777216}))"],
-                                    input=compressed,timeout=5,stderr=subprocess.DEVNULL)
-                            record(db,client,cursor,json.loads(raw),prices,start)
-                        except (ValueError,TypeError,KeyError,AttributeError,OSError,subprocess.SubprocessError):
-                            continue
-                    db.execute("INSERT OR REPLACE INTO sql_marks VALUES(?,?)",(cursor,maximum))
-                continue
-            for r in rows:
-                last = max(last,r[2])
-                try:
-                    raw = r[3]
-                    obj = json.loads(raw)
-                    if client=="opencode":
-                        obj.update(_id=r[0],_ts=r[1])
-                    record(db,client,fid,obj,prices,start)
-                except (ValueError,TypeError,KeyError,AttributeError,OSError,subprocess.SubprocessError):
-                    continue
-            db.execute("INSERT OR REPLACE INTO sql_marks VALUES(?,?)",(fid,last))
-        except sqlite3.Error:
-            continue
-        finally:
-            src.close()
+        db.execute("INSERT OR REPLACE INTO sql_marks VALUES(?,?)",(fid,last))
+    except sqlite3.Error:
+        pass
+    finally:
+        src.close()
 
 
 def record(db, client, file_id, row, prices, start):
@@ -201,8 +134,8 @@ def record(db, client, file_id, row, prices, start):
         key = digest(client,p["response_id"])
         counts = (u["input_tokens"], u.get("cached_input_tokens"), u.get("cache_write_input_tokens"),
                   u["output_tokens"], u.get("reasoning_output_tokens"), u["total_tokens"])
-    elif client in ("opencode","openclaw","hermes","deepseek"):
-        result = external(client,file_id,row)
+    elif client == "opencode":
+        result = external(row)
         if result is None:
             return
         ts,model,ident,counts = result
@@ -247,10 +180,6 @@ def record(db, client, file_id, row, prices, start):
 def sources():
     yield "metrics", ROOT / "metrics.jsonl"
     for client, base, glob in [
-        ("deepseek",".deepseek","**/*.jsonl"),
-        ("deepseek",".deepseek-harness","**/*.jsonl"),
-        ("hermes",".hermes/sessions","**/*.jsonl"),
-        ("openclaw",".openclaw/agents","*/sessions/*.jsonl"),
         ("codex",".codex/sessions","*/*/*/*.jsonl"),
         ("claude",".claude/projects","**/*.jsonl"),
         ("antigravity",".gemini/antigravity/brain","*/.system_generated/logs/transcript.jsonl")]:
@@ -325,10 +254,6 @@ def main():
             if cost is not None:
                 detail += f" · ~${cost:.4f}" + (" (partial)" if priced<n else "")
             report[client] = [model,detail]
-        if "hermes" not in report:
-            counts = db.execute("SELECT sum(calls),sum(fresh),sum(reads),sum(writes) FROM hermes_totals").fetchone()
-            if counts[0]:
-                report["hermes"] = ["Session totals",f"{counts[0]:,} calls · {counts[1]:,} fresh · {counts[2]:,} cached · {counts[3]:,} writes"]
         summary = ROOT/"request-summary.json"
         data = json.dumps(report)
         if not summary.exists() or summary.read_text()!=data:
