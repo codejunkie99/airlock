@@ -124,9 +124,17 @@ and cache-write prices by the tokens actually used. Cache prices a source
 does not list are left out instead of guessed. The services below add
 OpenCode usage.
 
-Pricing sync conditionally fetches LiteLLM from GitHub and models.dev
-every 15 minutes while automatic pricing is enabled. The local model mix
-refreshes hourly. Fresh input, cache reads and writes use separate rates.
+The app and `airlock` keep their own model prices in sync with LiteLLM's
+price map, covering chat models from every provider it lists. models.dev
+fills models LiteLLM lacks and dates the per-tool rates used until there
+is local usage to weight. A model the catalog cannot price triggers a
+sync right away (at most every 10 minutes), and an ETag recheck every 6
+hours catches price changes on known models. `airlock pricing sync
+--force` syncs on demand.
+
+The optional meter's pricing sync conditionally fetches LiteLLM from
+GitHub and models.dev every 15 minutes while automatic pricing is
+enabled. The local model mix refreshes hourly. Fresh input, cache reads and writes use separate rates.
 The tray estimates avoided input at the observed mix using four trimmed
 bytes per token. Historical events do not identify what the untrimmed
 request would have cost. Subscription discounts, missing rates and

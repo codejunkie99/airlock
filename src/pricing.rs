@@ -13,7 +13,10 @@ use crate::metrics;
 pub const DEFAULT_MODELS_DEV_URL: &str = "https://models.dev/api.json";
 pub const DEFAULT_LITELLM_URL: &str =
     "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json";
-pub const DEFAULT_TTL_HOURS: u64 = 24;
+/// Safety net for price changes on models we already know. Those create no event to hook,
+/// so we re-ask; with an ETag an unchanged catalog costs one empty 304 response.
+/// New models do not wait for this: an unknown model triggers a sync right away.
+pub const DEFAULT_TTL_HOURS: u64 = 6;
 const MIN_UNKNOWN_MODEL_COOLDOWN_MS: u64 = 10 * 60 * 1000; // 10 minutes
 const MAX_RECENT_CHANGES: usize = 12;
 
@@ -189,6 +192,11 @@ impl PricingCatalog {
                 return (r, true);
             }
         }
+        if let Some((_, last)) = key.rsplit_once('/') {
+            if let Some(&r) = self.models.get(last) {
+                return (r, true);
+            }
+        }
 
         // Strip trailing date stamp (e.g. "-20260922") or effort/size qualifiers ("-medium", "-xhigh", "-high", "-low", "-fast", "-preview")
         let stripped = strip_model_qualifiers(&key);
@@ -292,7 +300,8 @@ pub fn load_catalog_from(path: &Path) -> PricingCatalog {
     if cat.models.is_empty() {
         cat.models = embedded_baseline_catalog().models;
     }
-    if cat.ttl_hours == 0 {
+    // Catalogs saved by older builds carry a 24-hour TTL; pull them down to the current one.
+    if cat.ttl_hours == 0 || cat.ttl_hours > DEFAULT_TTL_HOURS {
         cat.ttl_hours = DEFAULT_TTL_HOURS;
     }
     cat
@@ -330,6 +339,19 @@ pub fn load_summary() -> PricingCatalogSummary {
     live_catalog().summary(metrics::now_unix_ms())
 }
 
+fn with_catalog<R>(f: impl FnOnce(&PricingCatalog) -> R) -> R {
+    let path = pricing_path();
+    let mtime = file_mtime_nanos(&path);
+    if let Ok(guard) = cache_lock().read() {
+        if let Some(cached) = guard.as_ref() {
+            if cached.path == path && cached.mtime_nanos == mtime {
+                return f(&cached.catalog);
+            }
+        }
+    }
+    f(&load_catalog())
+}
+
 pub fn tool_usd_per_million(preset: &str) -> f64 {
     live_catalog().tool_rate(preset)
 }
@@ -340,7 +362,7 @@ pub fn live_catalog() -> PricingCatalog {
 }
 
 pub fn lookup_model_rates(raw_model: &str, provider_id: &str) -> (DynamicModelRates, bool) {
-    load_catalog().lookup_model_rates(raw_model, provider_id)
+    with_catalog(|c| c.lookup_model_rates(raw_model, provider_id))
 }
 
 pub fn set_auto_sync(enabled: bool) -> Result<PricingCatalogSummary, String> {
@@ -432,7 +454,9 @@ pub async fn sync_pricing_catalog_at(
     let primary_url = source_override
         .map(str::to_string)
         .or_else(|| std::env::var("AIRLOCK_PRICING_SOURCE_URL").ok().filter(|s| !s.trim().is_empty()))
-        .unwrap_or_else(|| DEFAULT_MODELS_DEV_URL.to_string());
+        .unwrap_or_else(|| DEFAULT_LITELLM_URL.to_string());
+    // Only the default setup blends sources; an explicit source URL is used alone.
+    let blend = source_override.is_none() && primary_url == DEFAULT_LITELLM_URL;
 
     let client = match reqwest::Client::builder()
         .timeout(Duration::from_secs(18))
@@ -445,7 +469,7 @@ pub async fn sync_pricing_catalog_at(
         }
     };
 
-    // Attempt primary source (models.dev or override) with ETag / If-Modified-Since
+    // Primary source is LiteLLM's price map (or an override), fetched with ETag / If-Modified-Since
     let primary_attempt = fetch_source(
         &client,
         &primary_url,
@@ -490,23 +514,10 @@ pub async fn sync_pricing_catalog_at(
             body,
             etag,
             last_modified,
-        }) => match parse_models_dev_payload(&body).or_else(|_| parse_litellm_payload(&body)) {
+        }) => match parse_litellm_payload(&body).or_else(|_| parse_models_dev_payload(&body)) {
             Ok((name, parsed)) => (name, primary_url, etag, last_modified, parsed),
             Err(parse_err) => {
-                // Fall back to LiteLLM if primary wasn't already LiteLLM and no explicit override was set
-                if source_override.is_none() && primary_url != DEFAULT_LITELLM_URL {
-                    match fetch_and_parse_litellm(&client).await {
-                        Ok(res) => res,
-                        Err(fb_err) => {
-                            return error_result(
-                                current,
-                                trigger_clean,
-                                now_ms,
-                                format!("Primary parse failed ({parse_err}); fallback failed ({fb_err})"),
-                            );
-                        }
-                    }
-                } else {
+                if !blend {
                     return error_result(
                         current,
                         trigger_clean,
@@ -514,22 +525,21 @@ pub async fn sync_pricing_catalog_at(
                         format!("Failed to parse pricing payload: {parse_err}"),
                     );
                 }
-            }
-        },
-        Err(primary_err) => {
-            if source_override.is_none() && primary_url != DEFAULT_LITELLM_URL {
-                match fetch_and_parse_litellm(&client).await {
+                match fetch_and_parse_models_dev(&client).await {
                     Ok(res) => res,
                     Err(fb_err) => {
                         return error_result(
                             current,
                             trigger_clean,
                             now_ms,
-                            format!("Primary fetch failed ({primary_err}); fallback failed ({fb_err})"),
+                            format!("LiteLLM parse failed ({parse_err}); models.dev fallback failed ({fb_err})"),
                         );
                     }
                 }
-            } else {
+            }
+        },
+        Err(primary_err) => {
+            if !blend {
                 return error_result(
                     current,
                     trigger_clean,
@@ -537,7 +547,29 @@ pub async fn sync_pricing_catalog_at(
                     format!("Pricing sync failed: {primary_err}"),
                 );
             }
+            match fetch_and_parse_models_dev(&client).await {
+                Ok(res) => res,
+                Err(fb_err) => {
+                    return error_result(
+                        current,
+                        trigger_clean,
+                        now_ms,
+                        format!("LiteLLM fetch failed ({primary_err}); models.dev fallback failed ({fb_err})"),
+                    );
+                }
+            }
         }
+    };
+
+    let (source_name, parsed) = if blend && source_name == "litellm" {
+        // models.dev lists release dates, which pick the newest flagship for each tool's headline
+        // rate, and sometimes lists a model before LiteLLM does. LiteLLM's model prices win.
+        match fetch_and_parse_models_dev(&client).await {
+            Ok((_, _, _, _, extra)) => ("litellm+models.dev".to_string(), blend_catalogs(parsed, extra)),
+            Err(_) => (source_name, parsed),
+        }
+    } else {
+        (source_name, parsed)
     };
 
     let (changes, any_change) = apply_parsed_update(
@@ -677,26 +709,27 @@ struct ParsedProviderCatalog {
     tools: Vec<ToolPricingEntry>,
 }
 
-async fn fetch_and_parse_litellm(
+async fn fetch_and_parse_models_dev(
     client: &reqwest::Client,
 ) -> Result<(String, String, Option<String>, Option<String>, ParsedProviderCatalog), String> {
-    match fetch_source(client, DEFAULT_LITELLM_URL, None, None).await? {
-        FetchOutcome::Body {
-            body,
-            etag,
-            last_modified,
-        } => {
-            let (name, parsed) = parse_litellm_payload(&body)?;
-            Ok((
-                name,
-                DEFAULT_LITELLM_URL.to_string(),
-                etag,
-                last_modified,
-                parsed,
-            ))
+    match fetch_source(client, DEFAULT_MODELS_DEV_URL, None, None).await? {
+        FetchOutcome::Body { body, .. } => {
+            let (name, parsed) = parse_models_dev_payload(&body)?;
+            // The stored ETag belongs to the primary (LiteLLM) URL, so none is kept here.
+            Ok((name, DEFAULT_MODELS_DEV_URL.to_string(), None, None, parsed))
         }
         FetchOutcome::NotModified { .. } => Err("unexpected 304 without conditional headers".into()),
     }
+}
+
+/// LiteLLM model prices win; models.dev adds models LiteLLM lacks and supplies the
+/// release-dated tool rates.
+fn blend_catalogs(mut litellm: ParsedProviderCatalog, models_dev: ParsedProviderCatalog) -> ParsedProviderCatalog {
+    for (key, rates) in models_dev.models {
+        litellm.models.entry(key).or_insert(rates);
+    }
+    litellm.tools = models_dev.tools;
+    litellm
 }
 
 #[derive(Debug, Clone)]
@@ -821,29 +854,27 @@ fn parse_litellm_payload(body: &str) -> Result<(String, ParsedProviderCatalog), 
     };
 
     let mut models = BTreeMap::new();
+    let mut aliases: Vec<(usize, String, String, DynamicModelRates)> = Vec::new();
     let mut anthropic_cands = Vec::new();
     let mut openai_cands = Vec::new();
     let mut google_cands = Vec::new();
 
     for (raw_id, entry) in obj {
-        if raw_id == "sample_spec" || raw_id.contains('/') {
+        if raw_id == "sample_spec" {
             continue;
         }
         let Some(eobj) = entry.as_object() else {
             continue;
         };
+        // Coding agents only send chat-style requests; skip embeddings, images, audio and rerankers.
+        let mode = eobj.get("mode").and_then(Value::as_str).unwrap_or("chat");
+        if !matches!(mode, "chat" | "responses" | "completion") {
+            continue;
+        }
         let provider = eobj
             .get("litellm_provider")
             .and_then(Value::as_str)
             .unwrap_or("");
-        let is_anthropic = provider == "anthropic" || raw_id.starts_with("claude-");
-        let is_openai = provider == "openai" || raw_id.starts_with("gpt-");
-        let is_google =
-            provider == "gemini" || provider == "google" || raw_id.starts_with("gemini-");
-        if !(is_anthropic || is_openai || is_google) {
-            continue;
-        }
-
         let Some(in_tok) = eobj.get("input_cost_per_token").and_then(Value::as_f64) else {
             continue;
         };
@@ -851,9 +882,12 @@ fn parse_litellm_payload(body: &str) -> Result<(String, ParsedProviderCatalog), 
             .get("output_cost_per_token")
             .and_then(Value::as_f64)
             .unwrap_or(in_tok * 5.0);
-        if !in_tok.is_finite() || in_tok < 0.0 || out_tok < 0.0 {
+        if !in_tok.is_finite() || !out_tok.is_finite() || in_tok < 0.0 || out_tok < 0.0 {
             continue;
         }
+        let norm_id = normalize_key(raw_id);
+        let bare = norm_id.rsplit('/').next().unwrap_or(&norm_id).to_string();
+        let is_anthropic = provider == "anthropic" || bare.starts_with("claude-") || bare.contains("anthropic.claude");
         let input = round4(in_tok * 1_000_000.0);
         let output = round4(out_tok * 1_000_000.0);
         let cache_read_quoted = eobj.get("cache_read_input_token_cost").and_then(Value::as_f64).is_some();
@@ -868,19 +902,24 @@ fn parse_litellm_payload(body: &str) -> Result<(String, ParsedProviderCatalog), 
             .and_then(Value::as_f64)
             .map(|v| round4(v * 1_000_000.0))
             .unwrap_or_else(|| if is_anthropic { round4(input * 1.25) } else { input });
+        let rates = DynamicModelRates {
+            input_per_m: input,
+            cached_read_per_m: cached_read,
+            cache_write_per_m: cache_write,
+            output_per_m: output,
+            cache_read_quoted,
+            cache_write_quoted,
+        };
 
-        let norm_id = normalize_key(raw_id);
-        models.insert(
-            norm_id.clone(),
-            DynamicModelRates {
-                input_per_m: input,
-                cached_read_per_m: cached_read,
-                cache_write_per_m: cache_write,
-                output_per_m: output,
-                cache_read_quoted,
-                cache_write_quoted,
-            },
-        );
+        if norm_id.contains('/') {
+            // "deepseek/deepseek-v4" or "openrouter/x-ai/grok-5": keep the full id, and offer the
+            // bare name as an alias. The fewest path segments win, so the vendor's own listing
+            // beats a reseller's.
+            models.insert(norm_id.clone(), rates);
+            aliases.push((norm_id.matches('/').count(), norm_id, bare, rates));
+            continue;
+        }
+        models.insert(norm_id.clone(), rates);
 
         if input > 0.0 {
             let cand = CandidateModel {
@@ -890,12 +929,17 @@ fn parse_litellm_payload(body: &str) -> Result<(String, ParsedProviderCatalog), 
             };
             if is_anthropic {
                 anthropic_cands.push(cand);
-            } else if is_openai {
+            } else if provider == "openai" || bare.starts_with("gpt-") {
                 openai_cands.push(cand);
-            } else if is_google {
+            } else if provider == "gemini" || provider == "google" || bare.starts_with("gemini-") {
                 google_cands.push(cand);
             }
         }
+    }
+
+    aliases.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, _, bare, rates) in aliases {
+        models.entry(bare).or_insert(rates);
     }
 
     if models.is_empty() {
@@ -1682,5 +1726,71 @@ mod tests {
         save_catalog_to(&path, &flagged).unwrap();
         assert!(load_catalog_from(&path).models["claude-opus-9"].cache_read_quoted);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    const LITELLM_SAMPLE: &str = r#"{
+      "sample_spec": { "input_cost_per_token": 0 },
+      "claude-sonnet-5-5": { "litellm_provider": "anthropic", "mode": "chat", "input_cost_per_token": 0.000002, "output_cost_per_token": 0.00001, "cache_read_input_token_cost": 0.0000001 },
+      "deepseek/deepseek-v4": { "litellm_provider": "deepseek", "mode": "chat", "input_cost_per_token": 0.0000003, "output_cost_per_token": 0.0000012 },
+      "openrouter/deepseek/deepseek-v4": { "litellm_provider": "openrouter", "mode": "chat", "input_cost_per_token": 0.0000009, "output_cost_per_token": 0.000003 },
+      "xai/grok-5-code": { "litellm_provider": "xai", "mode": "chat", "input_cost_per_token": 0.000001, "output_cost_per_token": 0.000004 },
+      "text-embedding-5": { "litellm_provider": "openai", "mode": "embedding", "input_cost_per_token": 0.0000001 }
+    }"#;
+
+    #[test]
+    fn litellm_keeps_every_provider_and_prefers_the_vendor_listing() {
+        let (source, parsed) = parse_litellm_payload(LITELLM_SAMPLE).unwrap();
+        assert_eq!(source, "litellm");
+        // Providers beyond Anthropic, OpenAI and Google are kept, under the full id and a bare alias.
+        assert_eq!(parsed.models["xai/grok-5-code"].input_per_m, 1.0);
+        assert_eq!(parsed.models["grok-5-code"].output_per_m, 4.0);
+        // The vendor's own listing beats a reseller's for the bare name.
+        assert_eq!(parsed.models["deepseek-v4"].input_per_m, 0.3);
+        assert_eq!(parsed.models["openrouter/deepseek/deepseek-v4"].input_per_m, 0.9);
+        // Non-chat entries and the spec row are skipped.
+        assert!(!parsed.models.contains_key("text-embedding-5"));
+        assert!(!parsed.models.contains_key("sample_spec"));
+        // A models.dev payload is not mistaken for LiteLLM.
+        assert!(parse_litellm_payload(r#"{"anthropic":{"models":{}}}"#).is_err());
+    }
+
+    #[test]
+    fn blend_keeps_litellm_prices_and_models_dev_tool_rates() {
+        let (_, litellm) = parse_litellm_payload(LITELLM_SAMPLE).unwrap();
+        let (_, models_dev) = parse_models_dev_payload(r#"{
+          "anthropic": { "models": {
+            "claude-sonnet-5-5": { "release_date": "2026-09-28", "cost": { "input": 9.0, "output": 10.0 } },
+            "claude-opus-5-5": { "release_date": "2026-09-22", "cost": { "input": 4.0, "output": 20.0 } }
+          } }
+        }"#).unwrap();
+        let tools = models_dev.tools.clone();
+        let blended = blend_catalogs(litellm, models_dev);
+        assert_eq!(blended.models["claude-sonnet-5-5"].input_per_m, 2.0, "LiteLLM price wins");
+        assert_eq!(blended.models["claude-opus-5-5"].input_per_m, 4.0, "models.dev fills a gap");
+        assert_eq!(blended.tools, tools);
+    }
+
+    #[test]
+    fn new_models_from_any_provider_are_priced_after_a_sync() {
+        let mut cat = embedded_baseline_catalog();
+        let (_, matched_before) = cat.lookup_model_rates("grok-5-code", "other");
+        assert!(!matched_before);
+        let (src, parsed) = parse_litellm_payload(LITELLM_SAMPLE).unwrap();
+        apply_parsed_update(&mut cat, &src, DEFAULT_LITELLM_URL, None, None, parsed, "unknown_model:grok-5-code", 1);
+        let (rates, matched) = cat.lookup_model_rates("openrouter/x-ai/grok-5-code", "other");
+        assert!(matched);
+        assert_eq!(rates.input_per_m, 1.0);
+    }
+
+    #[test]
+    fn old_24_hour_catalogs_load_with_the_shorter_recheck() {
+        let dir = std::env::temp_dir().join(format!("airlock-pricing-ttl-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pricing.json");
+        let mut cat = embedded_baseline_catalog();
+        cat.ttl_hours = 24;
+        save_catalog_to(&path, &cat).unwrap();
+        assert_eq!(load_catalog_from(&path).ttl_hours, DEFAULT_TTL_HOURS);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
