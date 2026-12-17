@@ -124,7 +124,8 @@ export function createMemoryStore() {
 function sameBinding(record, expect) {
   if (!record || record.status === "revoked") return false;
   return (record.device_id || "") === (expect.device_id || "")
-    && (record.activation_id || "") === (expect.activation_id || "");
+    && (record.activation_id || "") === (expect.activation_id || "")
+    && (record.hardware_id || "") === (expect.hardware_id || "");
 }
 
 export function apiOrigin(env = {}, host = "") {
@@ -216,10 +217,14 @@ export function openStore(env) {
         if field(current.status) == "revoked" then return 0 end
         if field(current.device_id) ~= ARGV[1] then return 0 end
         if field(current.activation_id) ~= ARGV[2] then return 0 end
-        redis.call("SET", KEYS[1], ARGV[3])
+        if field(current.hardware_id) ~= ARGV[3] then return 0 end
+        redis.call("SET", KEYS[1], ARGV[4])
         return 1
       `;
-      const result = await redis.eval(script, 1, key, expect.device_id || "", expect.activation_id || "", value);
+      const result = await redis.eval(
+        script, 1, key,
+        expect.device_id || "", expect.activation_id || "", expect.hardware_id || "", value,
+      );
       return Number(result) === 1;
     },
     disconnect() {
@@ -259,6 +264,25 @@ export function signLicenseToken(seedB64, { deviceId, key, validUntil }) {
   if (!body) return null;
   const signature = sign(null, Buffer.from(body), edPrivateKey(seedB64)).toString("base64");
   return { token: body, signature, valid_until: validUntil };
+}
+
+/**
+ * Ties a grant to one Mac. The grace token's format cannot change, because app version 1.0.3
+ * parses exactly five lines, so the hardware id gets its own signed statement. The engine
+ * checks it against the Mac it runs on, so a copied token file is refused on other hardware.
+ */
+export function signHardwareBinding(seedB64, { deviceId, hardwareId, validUntil }) {
+  if (!singleLine(deviceId) || !/^[a-f0-9]{64}$/.test(String(hardwareId)) || !/^\d+$/.test(String(validUntil))) return null;
+  const body = `v1\n${deviceId}\n${hardwareId}\n${validUntil}\nhardware`;
+  const signature = sign(null, Buffer.from(body), edPrivateKey(seedB64)).toString("base64");
+  return { binding: body, binding_signature: signature };
+}
+
+export function verifyHardwareBinding(publicB64, binding, signature) {
+  const raw = Buffer.from(publicB64, "base64");
+  const prefix = Buffer.from("302a300506032b6570032100", "hex");
+  const key = createPublicKey({ key: Buffer.concat([prefix, raw]), format: "der", type: "spki" });
+  return verify(null, Buffer.from(binding), key, Buffer.from(signature, "base64"));
 }
 
 export function verifyLicenseToken(publicB64, token, signature) {
@@ -679,8 +703,11 @@ function issueToken(env, key, deviceId, nowSec) {
   return signLicenseToken(env.LICENSE_TOKEN_PRIVATE_KEY, { deviceId, key, validUntil });
 }
 
-function grantBody(env, key, deviceId, activationId, nowSec) {
+function grantBody(env, key, deviceId, activationId, nowSec, hardwareId = null) {
   const token = issueToken(env, key, deviceId, nowSec);
+  const binding = token && hardwareId
+    ? signHardwareBinding(env.LICENSE_TOKEN_PRIVATE_KEY, { deviceId, hardwareId, validUntil: token.valid_until })
+    : null;
   return {
     ok: true,
     activation_id: activationId || null,
@@ -688,6 +715,7 @@ function grantBody(env, key, deviceId, activationId, nowSec) {
     status: "granted",
     grace_seconds: GRACE_SEC,
     ...(token || {}),
+    ...(binding || {}),
   };
 }
 
@@ -823,13 +851,39 @@ function artifact(manifest, platform) {
   return manifest.mac || null;
 }
 
-function feedAuth(record, deviceId) {
+function feedAuth(record, deviceId, hardwareId = "") {
   if (!record) return "invalid";
   if (record.status === "revoked") return "revoked";
   if (!deviceId) return "device";
   if (record.device_id && record.device_id !== deviceId) return "device";
   if (!record.device_id) return "device";
+  if (contradictsHardware(record, hardwareId)) return "device";
   return "ok";
+}
+
+const HARDWARE_ID_PATTERN = /^[a-f0-9]{64}$/;
+
+// The hardware id a client sent: "" when it sent none, null when what it sent is not
+// one (it must be 64 lowercase hex characters), and otherwise the id itself.
+function hardwareIdFrom(body, headers) {
+  const raw = body.hardware_id ?? header(headers, "x-airlock-hardware-id");
+  if (raw === undefined || raw === null || raw === "") return "";
+  return typeof raw === "string" && HARDWARE_ID_PATTERN.test(raw) ? raw : null;
+}
+
+// A license bound to one Mac answers only that Mac. Records written before hardware
+// binding existed carry no hardware id, so they stay open until a request that has
+// already proved the device (same device id, or a new activation Polar accepted)
+// binds one. Activate, validate and deactivate all refuse a missing id once bound.
+function otherHardware(record, hardwareId) {
+  return Boolean(record?.hardware_id) && record.hardware_id !== hardwareId;
+}
+
+// Downloads and update checks may arrive without a hardware id: the receipt page
+// downloads from a browser, and an app version that predates hardware binding sends
+// none. For those, only an id that names another Mac is a mismatch.
+function contradictsHardware(record, hardwareId) {
+  return Boolean(hardwareId) && otherHardware(record, hardwareId);
 }
 
 function escapeXml(s) {
@@ -887,6 +941,8 @@ export async function handle(request, deps = {}) {
   const licenseKey = body.key || header(headers, "x-license-key") || bearer(headers);
   const deviceId = body.device_id || header(headers, "x-airlock-device-id") || query.device_id || "";
   const checkoutId = String(query.checkout_id || "");
+  const hardwareRaw = hardwareIdFrom(body, headers);
+  const hardwareId = hardwareRaw ?? "";
 
   // One ceiling per address across every public route. The readiness probe and Polar's webhooks
   // are not subject to it: the probe must answer under any load, and webhooks are authenticated
@@ -944,9 +1000,11 @@ export async function handle(request, deps = {}) {
     if (limited) return limited;
     if (!licenseKey) return licenseError("missing");
     if (!singleLine(deviceId)) return json(400, { error: "bad_device" });
+    if (hardwareRaw === null) return json(400, { error: "bad_hardware" });
     const record = await readRecord(store, licenseKey);
     if (record?.status === "revoked") return licenseError("revoked");
     if (record?.device_id && record.device_id !== deviceId) return licenseError("device");
+    if (otherHardware(record, hardwareId)) return licenseError("device");
     if (record?.device_id === deviceId && record.activation_id) {
       const checked = await polar.validate({ key: licenseKey, deviceId, activationId: record.activation_id });
       if (checked.status === 403) return licenseError("revoked");
@@ -958,10 +1016,18 @@ export async function handle(request, deps = {}) {
         const again = await readRecord(store, licenseKey);
         if (!again || again.status === "revoked") return licenseError("revoked");
         if (again.device_id !== deviceId || again.activation_id !== record.activation_id) return licenseError("device");
+        if (otherHardware(again, hardwareId)) return licenseError("device");
         again.last_ok = nowSec;
-        const kept = await replaceRecord(store, licenseKey, { device_id: deviceId, activation_id: record.activation_id }, again);
+        // The hardware id as just read: a request that bound another Mac in between makes this fail.
+        const seenHardware = again.hardware_id || "";
+        if (hardwareId) again.hardware_id = hardwareId;
+        const kept = await replaceRecord(store, licenseKey, {
+          device_id: deviceId,
+          activation_id: record.activation_id,
+          hardware_id: seenHardware,
+        }, again);
         if (!kept) return licenseError("device");
-        const sameDevice = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec);
+        const sameDevice = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec, again.hardware_id);
         if (!sameDevice.token) return json(503, { error: "license_signer_unconfigured" });
         return json(200, sameDevice);
       }
@@ -978,10 +1044,12 @@ export async function handle(request, deps = {}) {
     const duringActivate = await readRecord(store, licenseKey);
     if (duringActivate?.status === "revoked") return licenseError("revoked");
     if (duringActivate?.device_id && duringActivate.device_id !== deviceId) return licenseError("device");
+    if (otherHardware(duringActivate, hardwareId)) return licenseError("device");
     const nextRecord = {
       key: licenseKey,
       device_id: deviceId,
       activation_id: activationId,
+      hardware_id: hardwareId || null,
       polar_key_id: polarKeyId,
       status: "active",
       last_ok: nowSec,
@@ -990,6 +1058,7 @@ export async function handle(request, deps = {}) {
       const kept = await replaceRecord(store, licenseKey, {
         device_id: duringActivate.device_id,
         activation_id: duringActivate.activation_id,
+        hardware_id: duringActivate.hardware_id || "",
       }, nextRecord);
       if (!kept) return licenseError("device");
     } else {
@@ -1005,7 +1074,7 @@ export async function handle(request, deps = {}) {
     if (!winner || winner.status === "revoked" || winner.device_id !== deviceId || winner.activation_id !== activationId) {
       return licenseError("device");
     }
-    const granted = grantBody(env, licenseKey, deviceId, winner.activation_id, nowSec);
+    const granted = grantBody(env, licenseKey, deviceId, winner.activation_id, nowSec, winner.hardware_id);
     if (!granted.token) return json(503, { error: "license_signer_unconfigured" });
     return json(200, granted);
   }
@@ -1016,10 +1085,12 @@ export async function handle(request, deps = {}) {
     if (limited) return limited;
     if (!licenseKey) return licenseError("missing");
     if (!singleLine(deviceId)) return json(400, { error: "bad_device" });
+    if (hardwareRaw === null) return json(400, { error: "bad_hardware" });
     const record = await readRecord(store, licenseKey);
     if (!record) return licenseError("invalid");
     if (record.status === "revoked") return licenseError("revoked");
     if (!deviceId || record.device_id !== deviceId) return licenseError("device");
+    if (otherHardware(record, hardwareId)) return licenseError("device");
     const checked = await polar.validate({
       key: licenseKey,
       deviceId,
@@ -1030,18 +1101,24 @@ export async function handle(request, deps = {}) {
       if (still.error) return json(502, { error: "polar_error" });
       const latest = (await readRecord(store, licenseKey)) || record;
       if (!still.ok || latest.status === "revoked") {
-        latest.status = "revoked";
-        await writeRecord(store, licenseKey, latest);
+        await markRevoked(store, licenseKey);
         return licenseError("revoked");
       }
+      // Only if the binding is still the one just read. The app may have activated again while
+      // Polar was answering, and that newer activation must not be cleared.
+      const seen = {
+        device_id: latest.device_id,
+        activation_id: latest.activation_id,
+        hardware_id: latest.hardware_id || "",
+      };
       latest.activation_id = null;
-      await writeRecord(store, licenseKey, latest);
+      const kept = await replaceRecord(store, licenseKey, seen, latest);
+      // Answered as a temporary failure: app version 1.0.3 clears its stored key on any 4xx here.
+      if (!kept) return json(503, { error: "conflict" });
       return json(409, { error: "activation_missing" });
     }
     if (checked.status === 403) {
-      const latest = (await readRecord(store, licenseKey)) || record;
-      latest.status = "revoked";
-      await writeRecord(store, licenseKey, latest);
+      await markRevoked(store, licenseKey);
       return licenseError("revoked");
     }
     if (checked.status >= 400) return json(502, { error: "polar_error" });
@@ -1051,10 +1128,18 @@ export async function handle(request, deps = {}) {
     const latest = await readRecord(store, licenseKey);
     if (!latest || latest.status === "revoked") return licenseError("revoked");
     if (latest.device_id !== deviceId || latest.activation_id !== record.activation_id) return licenseError("device");
+    if (otherHardware(latest, hardwareId)) return licenseError("device");
     latest.last_ok = nowSec;
-    const kept = await replaceRecord(store, licenseKey, { device_id: deviceId, activation_id: record.activation_id }, latest);
+    // The hardware id as just read: a request that bound another Mac in between makes this fail.
+    const seenHardware = latest.hardware_id || "";
+    if (hardwareId) latest.hardware_id = hardwareId;
+    const kept = await replaceRecord(store, licenseKey, {
+      device_id: deviceId,
+      activation_id: record.activation_id,
+      hardware_id: seenHardware,
+    }, latest);
     if (!kept) return licenseError("device");
-    const granted = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec);
+    const granted = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec, latest.hardware_id);
     if (!granted.token) return json(503, { error: "license_signer_unconfigured" });
     return json(200, granted);
   }
@@ -1064,10 +1149,12 @@ export async function handle(request, deps = {}) {
     const limited = await rateLimit(store, "activate", ip);
     if (limited) return limited;
     if (!licenseKey) return licenseError("missing");
+    if (hardwareRaw === null) return json(400, { error: "bad_hardware" });
     const record = await readRecord(store, licenseKey);
     if (!record) return licenseError("invalid");
     if (record.status === "revoked") return licenseError("revoked");
     if (!deviceId || record.device_id !== deviceId) return licenseError("device");
+    if (otherHardware(record, hardwareId)) return licenseError("device");
     const activationId = body.activation_id || record.activation_id;
     if (activationId) {
       const result = await polar.deactivate({ key: licenseKey, activationId });
@@ -1075,10 +1162,12 @@ export async function handle(request, deps = {}) {
     }
     const latest = await readRecord(store, licenseKey);
     if (!latest || latest.status === "revoked") return licenseError("revoked");
-    const cleared = { ...latest, device_id: null, activation_id: null, status: "active" };
+    if (otherHardware(latest, hardwareId)) return licenseError("device");
+    const cleared = { ...latest, device_id: null, activation_id: null, hardware_id: null, status: "active" };
     const kept = await replaceRecord(store, licenseKey, {
       device_id: latest.device_id,
       activation_id: latest.activation_id,
+      hardware_id: latest.hardware_id || "",
     }, cleared);
     if (!kept) {
       const after = await readRecord(store, licenseKey);
@@ -1176,10 +1265,14 @@ export async function handle(request, deps = {}) {
     const limited = await rateLimit(store, "download", ip);
     if (limited) return limited;
     if (!licenseKey) return licenseError("missing");
+    if (hardwareRaw === null) return json(400, { error: "bad_hardware" });
     const record = await readRecord(store, licenseKey);
     if (!record) return licenseError("invalid");
     if (record.status === "revoked") return licenseError("revoked");
     if (!(await grantStillValid(store, polar, env, record, keyHash(licenseKey)))) return licenseError("revoked");
+    // The receipt page downloads from a browser that sends no hardware id, so a missing
+    // one is allowed. One that names another Mac is not.
+    if (contradictsHardware(record, hardwareId)) return licenseError("device");
     const manifest = await loadManifest(env, store, deps);
     const platform = downloadMatch[1];
     const file = artifact(manifest, platform);
@@ -1233,8 +1326,9 @@ export async function handle(request, deps = {}) {
     const limited = await rateLimit(store, "download", ip);
     if (limited) return limited;
     if (!licenseKey) return json(401, { error: "missing_key" });
+    if (hardwareRaw === null) return json(400, { error: "bad_hardware" });
     const record = await readRecord(store, licenseKey);
-    const auth = feedAuth(record, deviceId);
+    const auth = feedAuth(record, deviceId, hardwareId);
     if (auth !== "ok") return json(401, { error: auth === "invalid" ? "invalid_key" : auth === "revoked" ? "revoked" : "device_mismatch" });
     if (!(await grantStillValid(store, polar, env, record, keyHash(licenseKey)))) return json(403, { error: "revoked" });
     const parts = pathname.split("/").filter(Boolean);
@@ -1486,9 +1580,9 @@ async function checkoutStatus(polar, store, env, checkoutId) {
       const existing = await readRecord(store, key);
       if (existing?.status === "revoked") return json(200, { status: "revoked", key: null, price: PRICE_USD });
       await store.set(`checkout-key:${checkoutId}`, JSON.stringify({ key, polar_key_id: resolved.id }));
-      if (!existing) {
-        await writeRecord(store, key, { key, device_id: null, activation_id: null, polar_key_id: resolved.id, status: "active" });
-      }
+      // Created only if it does not exist: the app may have activated the key in the meantime,
+      // and that binding must not be replaced by an empty record.
+      await createRecord(store, key, { key, device_id: null, activation_id: null, polar_key_id: resolved.id, status: "active" });
     }
   }
   if (store && key) {
@@ -1649,6 +1743,27 @@ async function revokeOrder(store, polar, orderId, checkoutId) {
   const raw = await store.get(`order-keys:${orderId}`);
   const keys = raw ? JSON.parse(raw) : [];
   for (const key of keys) await revokeStored(store, polar, key, "refund");
+}
+
+/**
+ * Marks a licence revoked while keeping whatever was written to the record meanwhile. Revoked
+ * is final, so a record that is already revoked needs no write.
+ */
+async function markRevoked(store, key, reason) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const latest = await readRecord(store, key);
+    if (!latest) return null;
+    if (latest.status === "revoked") return latest;
+    latest.status = "revoked";
+    latest.revoked_reason = reason;
+    const kept = await replaceRecord(store, key, {
+      device_id: latest.device_id,
+      activation_id: latest.activation_id,
+      hardware_id: latest.hardware_id || "",
+    }, latest);
+    if (kept) return latest;
+  }
+  return null;
 }
 
 async function revokeStored(store, polar, key, reason) {

@@ -40,22 +40,54 @@ jobs:
       - name: Build release Rust binary
         run: cargo build --release --locked
 
+      - name: Build debug Rust binary for the MCP schema check
+        # Release builds refuse `mcp` until the Mac is activated, and no CI runner is.
+        run: cargo build --locked
+
       - name: Build native SwiftUI macOS app (warnings as errors)
         working-directory: macos
         run: swift build -c release -Xswiftc -warnings-as-errors
 
-      - name: Verify release binary & MCP tools/list schema
+      - name: Verify release binary, licence gate & MCP tools/list schema
         shell: bash
         run: |
           set -euo pipefail
           ./target/release/airlock --version
+          # The shipped engine must refuse the commands an agent drives until tokenmaxx
+          # has activated this Mac. Nothing here is activated, so each one must refuse
+          # with exit status 78 and say why, and must keep refusing when pointed at a
+          # file that does not carry a valid signature.
+          scratch="$(mktemp -d)"
+          trap 'rm -rf "$scratch"' EXIT
+          export AIRLOCK_LICENSE_TOKEN_FILE="$scratch/license.token"
+          refuses() {
+            local label="$1"
+            shift
+            local code=0
+            output="$(./target/release/airlock "$@" </dev/null 2>"$scratch/stderr")" || code=$?
+            if [[ "$code" != 78 ]]; then echo "$label exited $code, wanted 78"; exit 1; fi
+            if ! grep -q "tokenmaxx is not activated on this Mac" "$scratch/stderr"; then
+              echo "$label did not explain that tokenmaxx is not activated"; exit 1
+            fi
+            if [[ -n "$output" ]]; then echo "$label wrote to stdout"; exit 1; fi
+          }
+          refuses "mcp" mcp
+          refuses "proxy" proxy --name example -- cat
+          refuses "run" run "echo hi"
+          refuses "batch" batch "echo hi"
+          printf '%s' '{"token":"v1","signature":"AAAA","device_id":"dev-a"}' > "$AIRLOCK_LICENSE_TOKEN_FILE"
+          refuses "run with a forged token file" run "echo hi"
+          # The commands the app relies on to activate and recover stay available.
+          ./target/release/airlock status --json >/dev/null
+          ./target/release/airlock policy get >/dev/null
+          ./target/release/airlock licenses >/dev/null
           python3 - <<'PY'
           import json
           import subprocess
           import sys
 
           proc = subprocess.Popen(
-              ["./target/release/airlock", "mcp"],
+              ["./target/debug/airlock", "mcp"],
               stdin=subprocess.PIPE,
               stdout=subprocess.PIPE,
               stderr=subprocess.PIPE,
