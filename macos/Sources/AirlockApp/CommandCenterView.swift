@@ -527,11 +527,22 @@ struct OverviewTabView: View {
     private func connectedWorkspacesCard(_ projects: [ProjectRow]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 6) {
-                Text("Connected Workspaces")
+                Text("Workspaces")
                     .airlockType(.cardTitle)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
                 Spacer(minLength: 2)
+                Button(action: appState.chooseWorkspaceFolders) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "plus")
+                        Text("Add")
+                    }
+                }
+                .font(.system(size: 11.5, weight: .medium))
+                .buttonStyle(.link)
+                .fixedSize()
+                .help("Add a project folder")
+                .padding(.trailing, 8)
                 Button { openWorkspace(.all) } label: {
                     HStack(spacing: 4) {
                         Text("View all")
@@ -545,10 +556,14 @@ struct OverviewTabView: View {
             .frame(height: 22)
             .padding(.bottom, 5)
             if projects.isEmpty {
-                Text(appState.workspaceMessage)
-                    .airlockType(.detail)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, minHeight: 141, alignment: .center)
+                VStack(spacing: 10) {
+                    Text(appState.workspaceMessage)
+                        .airlockType(.detail)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Add Workspace…", action: appState.chooseWorkspaceFolders)
+                        .buttonStyle(QuietSecondaryButtonStyle())
+                }
+                .frame(maxWidth: .infinity, minHeight: 141, alignment: .center)
             } else {
                 VStack(spacing: 0) {
                     ForEach(projects.prefix(3)) { row in

@@ -212,6 +212,13 @@ enum PreviewRenderer {
                     to: dir.appendingPathComponent("\(variant.prefix)_workspace.png")
                 )
             }
+            renderFitted(
+                WorkspaceBrowser(appState: demoState, route: .all, openFence: {}),
+                minSize: CGSize(width: 456, height: 0),
+                variant: variant,
+                restoreState: restoreDemoState,
+                to: dir.appendingPathComponent("\(variant.prefix)_workspaces.png")
+            )
 
             demoState.requestedTab = .agents
             render(

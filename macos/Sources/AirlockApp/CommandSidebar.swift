@@ -324,6 +324,16 @@ struct CommandSidebar: View {
             .buttonStyle(SidebarRowStyle(selected: search.isActive))
             .help("Find project (⌘F)")
             .accessibilityLabel("Find project")
+
+            Button(action: appState.chooseWorkspaceFolders) {
+                Image(systemName: "plus")
+                    .font(.system(size: 13))
+                    .frame(width: 24, height: 25)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(SidebarRowStyle())
+            .help("Add workspace")
+            .accessibilityLabel("Add workspace")
         }
         .padding(.leading, 7)
         .padding(.trailing, 2)
@@ -467,6 +477,10 @@ struct CommandSidebar: View {
             Button(pinned ? "Unpin project" : "Pin project") { appState.togglePin(row.id) }
             Button(isOpen ? "Collapse project" : "Expand project", action: toggle)
             Button("Show audit log") { showAudit(row) }
+            if appState.isAddedWorkspace(row.id) {
+                Divider()
+                Button("Remove workspace") { appState.removeWorkspace(row.id) }
+            }
         }
 
         if isOpen {

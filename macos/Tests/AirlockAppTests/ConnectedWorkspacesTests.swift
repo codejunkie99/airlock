@@ -45,6 +45,37 @@ final class ConnectedWorkspacesTests: XCTestCase {
         XCTAssertTrue(ConnectedWorkspaces(names: []).rows(history: historical).isEmpty)
     }
 
+    func testReadsWALDatabasesCodexHasClosed() throws {
+        let fixture = try SessionFixture()
+        let repo = try fixture.repository(named: "closed-repo")
+        try fixture.thread(at: repo, status: "inProgress")
+        try fixture.closeInWALMode()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.home.appendingPathComponent("thread_history_1.sqlite-shm").path))
+        XCTAssertEqual(fixture.load()?.names, ["closed-repo"])
+    }
+
+    func testDetectsTheFolderOfAnyAgentsHelper() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("agent-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: folder.appendingPathComponent("airlock").path)
+        // Orphan the helper so it is not this process's child, as when Claude Code launches it.
+        let shell = Process()
+        shell.executableURL = URL(fileURLWithPath: "/bin/sh")
+        shell.currentDirectoryURL = folder
+        shell.arguments = ["-c", "./airlock 30 >/dev/null 2>&1 & echo $!"]
+        let out = Pipe()
+        shell.standardOutput = out
+        try shell.run()
+        let printed = String(decoding: out.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        shell.waitUntilExit()
+        let pid = try XCTUnwrap(pid_t(printed.trimmingCharacters(in: .whitespacesAndNewlines)))
+        defer { kill(pid, SIGTERM) }
+
+        let names = await ConnectedWorkspaces.load().names
+        XCTAssertTrue(names.contains(ConnectedWorkspaces.metricLabel(folder.lastPathComponent)), "\(names)")
+    }
+
     func testUnavailableMetadataDoesNotCreateAStore() throws {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         XCTAssertNil(ConnectedWorkspaces.read(home: home, clients: []))
@@ -117,6 +148,12 @@ private final class SessionFixture {
         let fd = open(path, O_WRONLY | O_CREAT | O_EXLOCK | O_NONBLOCK, 0o600)
         guard fd >= 0 else { throw FixtureError.lock }
         writers.append(fd)
+    }
+
+    func closeInWALMode() throws {
+        try execute("PRAGMA main.journal_mode = WAL; PRAGMA history.journal_mode = WAL")
+        sqlite3_close(db)
+        db = nil
     }
 
     func releaseWriters() {

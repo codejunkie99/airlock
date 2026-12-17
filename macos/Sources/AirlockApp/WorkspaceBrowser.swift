@@ -125,20 +125,24 @@ struct WorkspaceBrowser: View {
                     .airlockType(.detail)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Picker("Workspaces", selection: $historical) {
-                    Text("Connected").tag(false)
-                    Text("History").tag(true)
+                TraySegmentedControl(
+                    options: [
+                        TraySegmentedOption(value: false, label: "Workspaces (\(appState.projects.count))"),
+                        TraySegmentedOption(value: true, label: "History (\(appState.workspaceHistory.count))")
+                    ],
+                    selection: historical,
+                    controlHeight: 24,
+                    equalWidth: true
+                ) { tab in
+                    historical = tab
+                    query = ""
                 }
-                .labelsHidden()
-                .pickerStyle(.segmented)
-                .onChange(of: historical) { _, _ in query = "" }
-                TextField(historical ? "Filter recorded folders" : "Filter connected workspaces", text: $query)
-                    .textFieldStyle(.roundedBorder)
+                searchField
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(filteredProjects) { row in
+                        ForEach(Array(filteredProjects.enumerated()), id: \.element.id) { index, row in
+                            if index > 0 { GroupDivider(leadingInset: 39) }
                             WorkspaceRowButton(row: row, historical: historical) { selection = row }
-                            Divider()
                         }
                         if filteredProjects.isEmpty {
                             let empty = historical ? "No activity for this period" : appState.workspaceMessage
@@ -151,12 +155,29 @@ struct WorkspaceBrowser: View {
                 }
                 .frame(height: 184)
             }
-            HStack {
+            HStack(spacing: 8) {
                 Button("Manage Workspace Fence", action: openFence)
                     .buttonStyle(.link)
                 Spacer()
+                if let project, !historical, appState.isAddedWorkspace(project.id) {
+                    Button("Remove") {
+                        appState.removeWorkspace(project.id)
+                        if case .project = route { dismiss() } else { selection = nil }
+                    }
+                    .buttonStyle(QuietSecondaryButtonStyle(destructive: true))
+                    .fixedSize()
+                } else if project == nil {
+                    Button(action: appState.chooseWorkspaceFolders) {
+                        Label("Add Folder…", systemImage: "plus")
+                    }
+                    .buttonStyle(QuietSecondaryButtonStyle())
+                    .fixedSize()
+                    .help("Add a project folder your agents work in")
+                }
                 Button("Done") { dismiss() }
+                    .buttonStyle(BeveledPrimaryButtonStyle())
                     .keyboardShortcut(.defaultAction)
+                    .fixedSize()
             }
         }
         .animation(reduceMotion ? nil : AirlockMotion.quick, value: selection?.id)
@@ -165,6 +186,38 @@ struct WorkspaceBrowser: View {
         .frame(width: 416)
         .background(AirlockTheme.windowBg)
         .onExitCommand { dismiss() }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(AirlockTheme.placeholder)
+            TextField(historical ? "Filter recorded folders" : "Filter workspaces", text: $query)
+                .textFieldStyle(.plain)
+                .font(.system(size: 11.5))
+                .foregroundStyle(AirlockTheme.ink)
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 11))
+                        .foregroundStyle(AirlockTheme.placeholder)
+                }
+                .buttonStyle(TactilePressButtonStyle())
+                .help("Clear filter")
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(AirlockTheme.surface)
+                .shadow(color: AirlockTheme.cardShadow, radius: 1.5, x: 0, y: 0.75)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(AirlockTheme.border, lineWidth: 0.5)
+        )
     }
 
     private func detail(_ label: String, _ value: String) -> some View {

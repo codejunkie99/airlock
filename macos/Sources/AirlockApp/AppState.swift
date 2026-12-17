@@ -65,6 +65,7 @@ final class AppState: ObservableObject {
     private static let sidebarKey = "airlock.pref.sidebarCollapsed"
     private static let widthKey = "airlock.pref.sidebarWidth"
     private static let pinsKey = "airlock.pref.pinnedProjectNames"
+    private static let addedWorkspacesKey = "airlock.pref.addedWorkspaceFolders"
 
     @Published var sidebarWidth = SidebarMetrics.defaultWidth {
         didSet {
@@ -85,8 +86,49 @@ final class AppState: ObservableObject {
     @Published var connectedWorkspaces: ConnectedWorkspaces?
     var workspaceHistory: [ProjectRow] { status?.snapshot.byProject ?? [] }
 
+    /// Folders the user added by hand. They stay listed whether or not an agent is working there.
+    @Published private(set) var addedWorkspaces: [String] = []
+
     var projects: [ProjectRow] {
-        connectedWorkspaces?.rows(history: workspaceHistory) ?? []
+        let added = addedWorkspaces.map(Self.workspaceLabel)
+        guard connectedWorkspaces != nil || !added.isEmpty else { return [] }
+        return ConnectedWorkspaces(names: (connectedWorkspaces?.names ?? []).union(added))
+            .rows(history: workspaceHistory)
+    }
+
+    func chooseWorkspaceFolders() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Add Workspace"
+        panel.message = "Choose the project folders your coding agents work in."
+        if panel.runModal() == .OK { addWorkspaces(panel.urls) }
+    }
+
+    func addWorkspaces(_ folders: [URL]) {
+        for path in folders.map(\.standardizedFileURL.path) where !addedWorkspaces.contains(path) {
+            addedWorkspaces.append(path)
+        }
+        saveAddedWorkspaces()
+    }
+
+    func isAddedWorkspace(_ name: String) -> Bool {
+        addedWorkspaces.contains { Self.workspaceLabel($0) == name }
+    }
+
+    func removeWorkspace(_ name: String) {
+        addedWorkspaces.removeAll { Self.workspaceLabel($0) == name }
+        saveAddedWorkspaces()
+    }
+
+    private func saveAddedWorkspaces() {
+        if servicesEnabled { UserDefaults.standard.set(addedWorkspaces, forKey: Self.addedWorkspacesKey) }
+    }
+
+    // The engine groups usage by the folder name of the working directory.
+    private static func workspaceLabel(_ path: String) -> String {
+        ConnectedWorkspaces.metricLabel(URL(fileURLWithPath: path).lastPathComponent)
     }
 
     var workspaceMessage: String {
@@ -225,6 +267,7 @@ final class AppState: ObservableObject {
             sidebarWidth = min(savedWidth, SidebarMetrics.maximumWidth)
         }
         pinnedProjects = defaults.stringArray(forKey: Self.pinsKey) ?? []
+        addedWorkspaces = defaults.stringArray(forKey: Self.addedWorkspacesKey) ?? []
         startPolling()
         startPricingEventMonitor()
         initialLoadTask = Task { [weak self] in

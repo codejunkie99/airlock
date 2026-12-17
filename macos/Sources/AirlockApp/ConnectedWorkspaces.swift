@@ -18,10 +18,13 @@ struct ConnectedWorkspaces: Sendable {
         }
     }
 
-    static func load() async -> ConnectedWorkspaces? {
+    static func load() async -> ConnectedWorkspaces {
         let home = ProcessInfo.processInfo.environment["CODEX_HOME"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")
-        return read(home: home, clients: connectedClients())
+        let helpers = liveHelpers()
+        let codex = read(home: home, clients: helpers.codex)?.names ?? []
+        // The engine labels usage by the leaf of the working directory, so match it here.
+        return ConnectedWorkspaces(names: codex.union(helpers.other.map { metricLabel(URL(fileURLWithPath: $0).lastPathComponent) }))
     }
 
     /// Only the latest top-level turn and its workspace metadata are needed.
@@ -54,13 +57,13 @@ struct ConnectedWorkspaces: Sendable {
         guard let state = database("state_"), let history = database("thread_history_") else { return nil }
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
-        guard sqlite3_open_v2(state.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else { return nil }
+        guard sqlite3_open_v2(readOnlyURI(state), &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else { return nil }
         sqlite3_busy_timeout(db, 100)
         sqlite3_exec(db, "PRAGMA query_only = ON; PRAGMA trusted_schema = OFF", nil, nil, nil)
         var attach: OpaquePointer?
         defer { sqlite3_finalize(attach) }
         guard sqlite3_prepare_v2(db, "ATTACH DATABASE ? AS history", -1, &attach, nil) == SQLITE_OK else { return nil }
-        let attached = (history.absoluteString + "?mode=ro").withCString { path in
+        let attached = readOnlyURI(history).withCString { path in
             defer {
                 sqlite3_reset(attach)
                 sqlite3_clear_bindings(attach)
@@ -90,6 +93,13 @@ struct ConnectedWorkspaces: Sendable {
             default: return nil
             }
         }
+    }
+
+    // Codex keeps its databases in WAL mode. Once Codex closes one, the -wal and -shm files are gone
+    // and a read-only connection cannot recreate them, so read the settled file as immutable.
+    private static func readOnlyURI(_ file: URL) -> String {
+        let settled = !FileManager.default.fileExists(atPath: file.path + "-wal")
+        return file.absoluteString + (settled ? "?immutable=1" : "?mode=ro")
     }
 
     // A crash can leave an unfinished turn in history. A running Codex writer
@@ -128,9 +138,11 @@ struct ConnectedWorkspaces: Sendable {
         return label.allSatisfy { $0 == "_" || $0 == "." } ? "workspace" : label
     }
 
-    /// Between turns, require a live Airlock worker attached to this workspace.
-    /// Read executable names and worker directories only, never command lines.
-    private static func connectedClients() -> Set<String> {
+    /// Every coding agent with tokenmaxx attached runs an `airlock` helper in the folder it works in.
+    /// Codex helpers only confirm Codex threads between turns; helpers under any other agent
+    /// (Claude Code, Cursor, a terminal) are workspaces on their own.
+    /// Read executable names and working directories only, never command lines.
+    private static func liveHelpers() -> (codex: Set<String>, other: Set<String>) {
         func name(_ pid: pid_t) -> String {
             var buffer = [CChar](repeating: 0, count: 64)
             return proc_name(pid, &buffer, 64) > 0 ? String(cString: buffer) : ""
@@ -140,20 +152,23 @@ struct ConnectedWorkspaces: Sendable {
         let capacity = max(0, Int(sizeHint) / stride) + 32
         var pids = [pid_t](repeating: 0, count: capacity)
         let bytes = proc_listpids(UInt32(PROC_UID_ONLY), getuid(), &pids, Int32(capacity * stride))
-        var result = Set<String>()
+        var codex = Set<String>(), other = Set<String>()
         for pid in pids.prefix(max(0, Int(bytes) / stride)) where name(pid) == "airlock" {
             var info = proc_bsdinfo()
             let infoSize = Int32(MemoryLayout.size(ofValue: info))
+            // Skip the engine calls this app makes itself.
             guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, infoSize) == infoSize,
-                  info.pbi_uid == getuid(), name(pid_t(info.pbi_ppid)) == "codex" else { continue }
+                  info.pbi_uid == getuid(), pid_t(info.pbi_ppid) != getpid() else { continue }
             var vnode = proc_vnodepathinfo()
             let size = Int32(MemoryLayout.size(ofValue: vnode))
             guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &vnode, size) == size else { continue }
             let path = withUnsafeBytes(of: vnode.pvi_cdir.vip_path) {
                 String(decoding: $0.prefix(while: { $0 != 0 }), as: UTF8.self)
             }
-            result.insert(path)
+            // Background daemons run from the filesystem root, not a project.
+            guard path.hasPrefix("/"), path != "/" else { continue }
+            if name(pid_t(info.pbi_ppid)) == "codex" { codex.insert(path) } else { other.insert(path) }
         }
-        return result
+        return (codex, other)
     }
 }
