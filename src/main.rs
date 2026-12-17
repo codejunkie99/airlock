@@ -389,6 +389,9 @@ enum Commands {
         /// Output machine-readable JSON report
         #[arg(long)]
         json: bool,
+        /// Do not fetch prices when the scan finds a model the catalog does not know
+        #[arg(long)]
+        no_pricing_sync: bool,
     },
     /// Launch local zero-dependency web dashboard on 127.0.0.1
     Ui {
@@ -1549,8 +1552,20 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
                 );
             }
         }
-        Commands::UsageScan { window, json } => {
-            let report = usage_scan::scan_local_usage(&window);
+        Commands::UsageScan { window, json, no_pricing_sync } => {
+            let mut report = usage_scan::scan_local_usage(&window);
+            // A model we cannot price is the event that a new model shipped: sync now instead of
+            // waiting for the next scheduled check, then rescan so the report uses the real rate.
+            // The sync's own cooldown keeps a model LiteLLM has not listed yet from refetching.
+            if !no_pricing_sync && pricing::load_summary().auto_sync {
+                if let Some(unknown) = report.unknown_models_seen.first() {
+                    let trigger = format!("unknown_model:{unknown}");
+                    let result = pricing::sync_pricing_catalog(false, false, &trigger).await;
+                    if result.changed {
+                        report = usage_scan::scan_local_usage(&window);
+                    }
+                }
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&report)?);
             } else {
