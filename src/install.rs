@@ -1890,6 +1890,132 @@ fn install_binary(source_exe: &Path, target_exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// What `airlock engine-sync` did to the engine copy that agent configs and hooks call.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct EngineSyncResult {
+    /// "updated" | "current" | "not_installed" | "same_binary" | "kept_newer"
+    pub status: &'static str,
+    pub path: String,
+    /// App version the installed copy came from, when known.
+    pub installed_version: Option<String>,
+}
+
+fn installed_engine_path(homes: &HomePaths) -> PathBuf {
+    homes
+        .local_appdata
+        .join("Airlock")
+        .join("bin")
+        .join(installed_binary_name())
+}
+
+/// Sidecar recording which app version wrote the installed engine. Every build
+/// reports the same `--version`, so the app passes its own version instead.
+fn engine_version_path(target: &Path) -> PathBuf {
+    target.with_file_name("engine-version")
+}
+
+fn version_parts(v: &str) -> Vec<u64> {
+    v.trim()
+        .trim_start_matches('v')
+        .split(['.', '-', '+'])
+        .map_while(|p| p.parse::<u64>().ok())
+        .collect()
+}
+
+/// How version `a` compares with `b`, or `None` when either isn't a version.
+fn version_newer(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let (x, y) = (version_parts(a), version_parts(b));
+    if x.is_empty() || y.is_empty() {
+        return None;
+    }
+    let n = x.len().max(y.len());
+    let pad = |v: &Vec<u64>, i: usize| v.get(i).copied().unwrap_or(0);
+    Some((0..n).map(|i| pad(&x, i).cmp(&pad(&y, i))).find(|o| o.is_ne()).unwrap_or(std::cmp::Ordering::Equal))
+}
+
+fn files_identical(a: &Path, b: &Path) -> bool {
+    match (fs::metadata(a), fs::metadata(b)) {
+        (Ok(ma), Ok(mb)) if ma.len() == mb.len() => matches!((fs::read(a), fs::read(b)), (Ok(x), Ok(y)) if x == y),
+        _ => false,
+    }
+}
+
+/// Brings the engine copy that agents run up to this binary after an app update.
+/// It never creates the copy (that is `agent enable`'s job) and never downgrades it:
+/// with an app version it compares against the recorded one, and without either
+/// version it only replaces an older file.
+pub fn sync_installed_engine(app_version: Option<&str>) -> Result<EngineSyncResult, String> {
+    let homes = HomePaths::from_env()?;
+    let current_exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    sync_installed_engine_in(&homes, &current_exe, app_version)
+}
+
+pub(crate) fn sync_installed_engine_in(
+    homes: &HomePaths,
+    current_exe: &Path,
+    app_version: Option<&str>,
+) -> Result<EngineSyncResult, String> {
+    let target = installed_engine_path(homes);
+    let version_file = engine_version_path(&target);
+    let installed_version = fs::read_to_string(&version_file)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let app_version = app_version.map(str::trim).filter(|v| !v.is_empty());
+    let result = |status, installed_version: Option<String>| EngineSyncResult {
+        status,
+        path: target.display().to_string(),
+        installed_version,
+    };
+    let record = |v: Option<&str>| -> Option<String> {
+        let v = v?;
+        let _ = fs::write(&version_file, format!("{v}\n"));
+        Some(v.to_string())
+    };
+
+    if !target.is_file() {
+        return Ok(result("not_installed", None));
+    }
+    let same = matches!(
+        (crate::shell::canonicalize_clean(current_exe), crate::shell::canonicalize_clean(&target)),
+        (Ok(a), Ok(b)) if a == b
+    );
+    if same {
+        return Ok(result("same_binary", installed_version));
+    }
+    if files_identical(current_exe, &target) {
+        // Same engine; only ever move the recorded version forward, so an older
+        // app copy shipping an identical engine can't lower it and open the door
+        // to a real downgrade later.
+        let raise = match (app_version, installed_version.as_deref()) {
+            (Some(app), Some(installed)) => version_newer(app, installed).is_some_and(|o| o.is_gt()),
+            (Some(_), None) => true,
+            _ => false,
+        };
+        let v = if raise { record(app_version) } else { installed_version };
+        return Ok(result("current", v));
+    }
+
+    let newer = match (app_version, installed_version.as_deref()) {
+        (Some(app), Some(installed)) => version_newer(app, installed).map(|o| o.is_gt()),
+        _ => None,
+    };
+    let newer = newer.unwrap_or_else(|| {
+        let modified = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok();
+        matches!((modified(current_exe), modified(&target)), (Some(a), Some(b)) if a > b)
+    });
+    if !newer {
+        return Ok(result("kept_newer", installed_version));
+    }
+
+    install_binary(current_exe, &target)?;
+    let v = record(app_version);
+    if v.is_none() {
+        let _ = fs::remove_file(&version_file);
+    }
+    Ok(result("updated", v))
+}
+
 #[cfg(windows)]
 fn start_menu_shortcut_path(homes: &HomePaths) -> PathBuf {
     homes
@@ -3210,6 +3336,84 @@ mod tests {
                 local_appdata: loc,
             },
         )
+    }
+
+    fn engine_fixture(tag: &str, installed: &[u8], app: &[u8]) -> (PathBuf, HomePaths, PathBuf, PathBuf) {
+        let (base, homes) = temp_homes(tag);
+        let target = installed_engine_path(&homes);
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, installed).unwrap();
+        let app_bin = base.join("app").join("airlock");
+        fs::create_dir_all(app_bin.parent().unwrap()).unwrap();
+        fs::write(&app_bin, app).unwrap();
+        (base, homes, target, app_bin)
+    }
+
+    #[test]
+    fn engine_sync_replaces_an_older_copy_and_records_the_version() {
+        let (base, homes, target, app_bin) = engine_fixture("esync-up", b"old", b"new-engine");
+        fs::write(engine_version_path(&target), "1.0.3\n").unwrap();
+        let r = sync_installed_engine_in(&homes, &app_bin, Some("1.0.5")).unwrap();
+        assert_eq!(r.status, "updated");
+        assert_eq!(fs::read(&target).unwrap(), b"new-engine");
+        assert_eq!(fs::read_to_string(engine_version_path(&target)).unwrap().trim(), "1.0.5");
+        // A second launch finds nothing to do.
+        assert_eq!(sync_installed_engine_in(&homes, &app_bin, Some("1.0.5")).unwrap().status, "current");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn engine_sync_never_downgrades_from_an_older_app_copy() {
+        let (base, homes, target, app_bin) = engine_fixture("esync-down", b"engine-1.0.5", b"engine-1.0.0");
+        fs::write(engine_version_path(&target), "1.0.5\n").unwrap();
+        let r = sync_installed_engine_in(&homes, &app_bin, Some("1.0.0")).unwrap();
+        assert_eq!(r.status, "kept_newer");
+        assert_eq!(fs::read(&target).unwrap(), b"engine-1.0.5");
+        assert_eq!(r.installed_version.as_deref(), Some("1.0.5"));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn engine_sync_without_versions_only_replaces_an_older_file() {
+        let (base, homes, target, app_bin) = engine_fixture("esync-mtime", b"installed", b"bundled");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options().write(true).open(&app_bin).unwrap().set_modified(old).unwrap();
+        assert_eq!(sync_installed_engine_in(&homes, &app_bin, None).unwrap().status, "kept_newer");
+        assert_eq!(fs::read(&target).unwrap(), b"installed");
+        fs::File::options().write(true).open(&target).unwrap()
+            .set_modified(old - std::time::Duration::from_secs(60)).unwrap();
+        assert_eq!(sync_installed_engine_in(&homes, &app_bin, None).unwrap().status, "updated");
+        assert_eq!(fs::read(&target).unwrap(), b"bundled");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn engine_sync_never_lowers_the_recorded_version() {
+        let (base, homes, target, app_bin) = engine_fixture("esync-same", b"same", b"same");
+        fs::write(engine_version_path(&target), "1.0.6\n").unwrap();
+        let r = sync_installed_engine_in(&homes, &app_bin, Some("1.0.0")).unwrap();
+        assert_eq!(r.status, "current");
+        assert_eq!(r.installed_version.as_deref(), Some("1.0.6"));
+        assert_eq!(fs::read_to_string(engine_version_path(&target)).unwrap().trim(), "1.0.6");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn engine_sync_does_not_create_a_copy_nobody_enabled() {
+        let (base, homes) = temp_homes("esync-none");
+        let app_bin = base.join("airlock");
+        fs::write(&app_bin, b"bundled").unwrap();
+        assert_eq!(sync_installed_engine_in(&homes, &app_bin, Some("1.0.5")).unwrap().status, "not_installed");
+        assert!(!installed_engine_path(&homes).exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn engine_versions_compare_numerically() {
+        assert_eq!(version_newer("1.0.10", "1.0.9"), Some(std::cmp::Ordering::Greater));
+        assert_eq!(version_newer("v1.0.5", "1.0.5"), Some(std::cmp::Ordering::Equal));
+        assert_eq!(version_newer("1.0.3.1", "1.0.4"), Some(std::cmp::Ordering::Less));
+        assert_eq!(version_newer("dev", "1.0.4"), None);
     }
 
     #[test]

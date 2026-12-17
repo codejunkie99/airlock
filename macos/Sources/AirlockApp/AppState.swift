@@ -272,6 +272,7 @@ final class AppState: ObservableObject {
         startPricingEventMonitor()
         initialLoadTask = Task { [weak self] in
             guard let self else { return }
+            await self.syncInstalledEngine()
             await self.refresh()
             await self.loadLicenses()
             self.triggerPricingSync(force: false, ifStale: true, trigger: "app_launch", userInitiated: false)
@@ -887,6 +888,22 @@ final class AppState: ObservableObject {
         )
         pricingEventMonitor = monitor
         monitor.start()
+    }
+
+    /// After an update, agents keep calling the engine copy written when they were
+    /// first connected. Refresh it from this app so they get the new engine too.
+    func syncInstalledEngine() async {
+        guard servicesEnabled,
+              let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+              !version.isEmpty else { return }
+        do {
+            if let result = try await EngineBridge.shared.syncInstalledEngine(appVersion: version),
+               result.status == "updated" {
+                NSLog("tokenmaxx: refreshed the agent engine at %@ to %@", result.path, version)
+            }
+        } catch {
+            NSLog("tokenmaxx: engine sync failed: %@", String(describing: error))
+        }
     }
 
     func triggerPricingSync(

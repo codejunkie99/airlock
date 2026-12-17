@@ -366,6 +366,12 @@ enum Commands {
         /// Target agent host: antigravity, claude-code, cursor, codex, or windsurf
         host: String,
     },
+    /// Bring the engine copy that agents run up to this binary (the app calls this after updates)
+    EngineSync {
+        /// Version of the app this binary ships in; the copy is never downgraded
+        #[arg(long)]
+        app_version: Option<String>,
+    },
     /// Start MCP stdio server
     Mcp {
         /// Restrict file mutations and cwd inside this root directory (also reads AIRLOCK_ROOT)
@@ -1179,6 +1185,18 @@ fn main() -> anyhow::Result<()> {
     }
 
     let cli = Cli::parse();
+    if let Some(Commands::EngineSync { app_version }) = &cli.command {
+        match install::sync_installed_engine(app_version.as_deref()) {
+            Ok(r) => {
+                println!("{}", serde_json::to_string(&r).unwrap_or_default());
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("engine-sync failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(Commands::Hook { host }) = cli.command {
         match install::run_hook(&host) {
             Ok(outcome) => {
@@ -1473,6 +1491,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
             }
         },
         Commands::Hook { .. } => unreachable!("handled cleanly before runtime startup"),
+        Commands::EngineSync { .. } => unreachable!("handled cleanly before runtime startup"),
         Commands::Mcp { root } => {
             let resolved_root = resolve_cli_root(root)?;
             let service = AirlockMcp::new(resolved_root)
