@@ -146,6 +146,153 @@ test("second device is rejected by the server", async () => {
   assert.equal(second.json.error, "device_mismatch");
 });
 
+// Hardware ids as the Mac app sends them: sha256 of a prefix and the platform UUID.
+const MAC_A = "a".repeat(64);
+const MAC_B = "b".repeat(64);
+
+async function storedLicense(c, key = "GOOD-KEY") {
+  return JSON.parse(await c.store.get(`lic:${createHash("sha256").update(key).digest("hex")}`));
+}
+
+test("the first activate binds the license to the Mac's hardware id", async () => {
+  const c = ctx();
+  const res = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  assert.equal(res.status, 200);
+  // The token keeps its shape, so an app version that is already installed can verify it.
+  assert.equal(res.json.token.split("\n").length, 5);
+  assert.equal(verifyLicenseToken(publicKeyFromSeed(SEED), res.json.token, res.json.signature), true);
+  assert.equal((await storedLicense(c)).hardware_id, MAC_A);
+});
+
+test("a license activated before hardware binding keeps working and binds at the next request", async () => {
+  const c = ctx();
+  // An app version that never sends a hardware id.
+  const older = { key: "GOOD-KEY", device_id: "dev-a" };
+  assert.equal((await call(c, "POST", "/api/license/activate", { body: older })).status, 200);
+  assert.equal((await call(c, "POST", "/api/license/validate", { body: older })).status, 200);
+  assert.equal((await storedLicense(c)).hardware_id ?? null, null);
+  // Whoever holds only the key cannot bind it to their own Mac.
+  const stranger = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-x", hardware_id: MAC_B } });
+  assert.equal(stranger.status, 403);
+  assert.equal((await storedLicense(c)).hardware_id ?? null, null);
+  // The upgraded app on the same Mac presents its hardware id and binds it.
+  assert.equal((await call(c, "POST", "/api/license/validate", { body: { ...older, hardware_id: MAC_A } })).status, 200);
+  assert.equal((await storedLicense(c)).hardware_id, MAC_A);
+});
+
+test("a copied license is refused on a second Mac and the first Mac keeps it", async () => {
+  const c = ctx();
+  const first = { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A };
+  assert.equal((await call(c, "POST", "/api/license/activate", { body: first })).status, 200);
+  for (const path of ["/api/license/activate", "/api/license/validate"]) {
+    // The same Keychain record (key and device id) on other hardware.
+    const copied = await call(c, "POST", path, { body: { ...first, hardware_id: MAC_B } });
+    assert.equal(copied.status, 403);
+    assert.equal(copied.json.error, "device_mismatch");
+    assert.equal(copied.json.token, undefined);
+    // A request that leaves the hardware id out is refused once the license is bound.
+    const silent = await call(c, "POST", path, { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+    assert.equal(silent.status, 403);
+    assert.equal(silent.json.error, "device_mismatch");
+    assert.equal(silent.json.token, undefined);
+  }
+  const again = await call(c, "POST", "/api/license/validate", { body: first });
+  assert.equal(again.status, 200);
+  assert.equal(again.json.device_id, "dev-a");
+  assert.equal((await storedLicense(c)).hardware_id, MAC_A);
+});
+
+test("deactivate clears the hardware binding together with the device binding", async () => {
+  const c = ctx();
+  const first = { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A };
+  assert.equal((await call(c, "POST", "/api/license/activate", { body: first })).status, 200);
+  assert.equal((await call(c, "POST", "/api/license/deactivate", { body: first })).status, 200);
+  const cleared = await storedLicense(c);
+  assert.equal(cleared.device_id, null);
+  assert.equal(cleared.activation_id, null);
+  assert.equal(cleared.hardware_id, null);
+  // The license is free to activate on a new Mac.
+  const moved = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-b", hardware_id: MAC_B } });
+  assert.equal(moved.status, 200);
+  assert.equal((await storedLicense(c)).hardware_id, MAC_B);
+});
+
+test("another Mac cannot deactivate the license", async () => {
+  const c = ctx();
+  const first = { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A };
+  await call(c, "POST", "/api/license/activate", { body: first });
+  let polarCalls = 0;
+  c.polar.deactivate = async () => {
+    polarCalls += 1;
+    return { status: 204, json: null };
+  };
+  // The first Mac's device id with other hardware, and with no hardware id at all.
+  for (const body of [{ ...first, hardware_id: MAC_B }, { key: "GOOD-KEY", device_id: "dev-a" }]) {
+    const res = await call(c, "POST", "/api/license/deactivate", { body });
+    assert.equal(res.status, 403);
+    assert.equal(res.json.error, "device_mismatch");
+  }
+  assert.equal(polarCalls, 0);
+  const stored = await storedLicense(c);
+  assert.equal(stored.device_id, "dev-a");
+  assert.equal(stored.hardware_id, MAC_A);
+});
+
+test("a malformed hardware id is 400 and changes nothing", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  const before = await storedLicense(c);
+  for (const hardware_id of ["short", "A".repeat(64), "a".repeat(63), "a".repeat(65), 12345, { id: MAC_A }]) {
+    for (const path of ["/api/license/activate", "/api/license/validate", "/api/license/deactivate"]) {
+      const res = await call(c, "POST", path, { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id } });
+      assert.equal(res.status, 400, `${path} with ${JSON.stringify(hardware_id)}`);
+      assert.equal(res.json.error, "bad_hardware");
+    }
+  }
+  for (const hardware_id of ["short", "A".repeat(64)]) {
+    const headers = { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "dev-a", "x-airlock-hardware-id": hardware_id };
+    for (const path of ["/api/download/mac", "/api/update/appcast.xml"]) {
+      const res = await call(c, "GET", path, { headers });
+      assert.equal(res.status, 400, `${path} with ${hardware_id}`);
+      assert.equal(res.json.error, "bad_hardware");
+    }
+  }
+  assert.deepEqual(await storedLicense(c), before);
+});
+
+test("the update feed checks the hardware binding when the request carries one", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  const feed = async (hardware) => {
+    const headers = { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "dev-a" };
+    if (hardware) headers["x-airlock-hardware-id"] = hardware;
+    return call(c, "GET", "/api/update/appcast.xml", { headers });
+  };
+  assert.equal((await feed(MAC_A)).status, 200);
+  const other = await feed(MAC_B);
+  assert.equal(other.status, 401);
+  assert.equal(other.json.error, "device_mismatch");
+  // An app version that sends no hardware id keeps receiving updates.
+  assert.equal((await feed("")).status, 200);
+});
+
+test("the installer download refuses another Mac's hardware id and still works from a browser", async () => {
+  const c = ctx();
+  c.manifest = { version: "1.0.1", mac: { blob_path: "releases/tokenmaxx.dmg", filename: "tokenmaxx.dmg", sha256: "abc", size: 9 } };
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  const download = async (hardware) => {
+    const headers = { "x-license-key": "GOOD-KEY" };
+    if (hardware) headers["x-airlock-hardware-id"] = hardware;
+    return call(c, "GET", "/api/download/mac", { headers });
+  };
+  assert.equal((await download(MAC_A)).status, 200);
+  const other = await download(MAC_B);
+  assert.equal(other.status, 403);
+  assert.equal(other.json.error, "device_mismatch");
+  // The receipt page downloads from a browser, which sends no hardware id.
+  assert.equal((await download("")).status, 200);
+});
+
 test("expired signed download URL is 403 and a fresh URL is tied to the key", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "airlock-dl-"));
   await writeFile(path.join(dir, "tokenmaxx.dmg"), "dmg-bytes");
