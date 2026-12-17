@@ -21,6 +21,7 @@ tokenmaxx is a local AI-agent firewall, secret vault, APFS rewind engine, univer
 | **Process Isolation & Cleanup** | Spawns external processes in isolated process groups on Unix (or Job Objects on Windows), closes dangling child pipe holders after `150 ms`, caps text downloads at `2 MiB` and `-o` binaries at `50 MiB`, and strips ANSI/OSC escapes. | `src/runner_unix.rs`, `src/runner_win.rs`, `src/output.rs` |
 | **Zero Telemetry & Local UI** | Sends zero outbound analytics or update pings. `metrics.jsonl` records only counts, sanitized project leaf names, and command verbs (`AIRLOCK_NO_METRICS=1` disables). `airlock ui` binds strictly to `127.0.0.1` with `Host` and per-session `X-Airlock-Token` CSRF checks. | `src/metrics.rs`, `src/ui.rs` |
 | **Safe Config Patching** | `airlock install` and `airlock agent enable` save `.airlock.bak` backups and preserve existing MCP servers and hooks. Native shell hooks (`airlock hook <host>`) fail open on missing binary, `AIRLOCK_DISABLE_HOOK=1`, or `# allow-shell`. | `src/install.rs` |
+| **Licence Enforcement in the Engine** | Release builds of the engine on macOS refuse `mcp`, `proxy`, `run` and `batch` (exit status 78) until tokenmaxx has activated the Mac: `~/Library/Application Support/Airlock/license.token` must hold an Ed25519-signed, unexpired grace token from the license server whose device id matches the file. The app writes that file after each successful activation or validation and removes it when the key is cleared. No environment variable or flag skips the check. | `src/license.rs`, `macos/Sources/AirlockApp/LicenseStore.swift` |
 
 ---
 
@@ -28,7 +29,7 @@ tokenmaxx is a local AI-agent firewall, secret vault, APFS rewind engine, univer
 
 1. **Kernel sandbox and `--root` scope:** macOS Seatbelt restricts filesystem access for external commands launched through tokenmaxx, and `--root` fences built-ins. However, processes still run under your local macOS user account, and commands executed outside tokenmaxx hooks or MCP are not intercepted. Use a VM or dedicated sandboxed account for untrusted repositories or adversarial code.
 2. **SSRF exceptions and DNS rebinding:** Direct `fetch` allows `localhost` and private IPs so agents can inspect local dev servers (`websearch --fetch` always blocks them), and `SEARXNG_URL` permits user-configured local endpoints. tokenmaxx does not pin TCP destination IPs between DNS resolution and socket connect.
-3. **Local data files on disk:** tokenmaxx stores policy, audit metadata, metrics, proxied MCP metadata, checkpoint snapshots, and 1-hour web cache locally (never raw Keychain secret values). Delete them at any time on macOS:
+3. **Local data files on disk:** tokenmaxx stores policy, audit metadata, metrics, proxied MCP metadata, checkpoint snapshots, 1-hour web cache, and the engine's copy of the licence token (`license.token`: the signed token, its signature, and the device id, never the licence key) locally (never raw Keychain secret values). Delete them at any time on macOS:
    ```bash
    rm -rf "$HOME/Library/Application Support/Airlock" "$HOME/Library/Caches/Airlock"
    rm -f "${TMPDIR:-/tmp}"/airlock-out-*.txt
@@ -36,6 +37,7 @@ tokenmaxx is a local AI-agent firewall, secret vault, APFS rewind engine, univer
    To remove Keychain entries, delete secrets with `airlock vault delete <name>` (or remove `com.airlock.mac.vault` entries in Keychain Access).
 4. **Search provider keys:** `BRAVE_API_KEY`, `TAVILY_API_KEY`, `EXA_API_KEY`, and `SEARXNG_URL` are sent only to the matching configured search endpoint and are never echoed back.
 5. **Local builds vs. notarized releases:** `./scripts/build-mac-app.sh` ad-hoc signs `tokenmaxx.app` for local use on your Mac. Public distribution builds require an Apple Developer ID certificate and notarization via `notarytool`.
+6. **What the licence check does and does not cover:** it keeps a copy of the app from running the engine for free. It is not a security boundary. Only `mcp`, `proxy`, `run` and `batch` wait for a licence; every other command always runs, including `hook`, `install`, `agent`, `checkpoint` and `vault`. Debug builds and non-macOS builds (including the Windows engine) carry no check. The token file is read only when a command starts, so a server or proxy that is already running is not stopped when the licence ends. Expiry is judged by the system clock, so setting the clock back makes an expired token look current. A token file copied to another Mac is accepted there until it expires (7 days at most). The hardware id the server binds a licence to is computed by the client and sent as plain text, so a modified client can present another Mac's device and hardware ids. A patched binary skips all of it.
 
 ---
 
