@@ -713,11 +713,10 @@ test("POST /api/checkout omits customer_ip_address when the IP is missing, loopb
   }
 });
 
-test("public health stays closed and readiness does not list configuration", async () => {
+test("public health reports readiness without listing configuration", async () => {
   const closed = await handle({ method: "GET", url: "/api/health", headers: {} }, { env: {}, store: null });
-  assert.equal(closed.status, 404);
-  assert.equal(closed.json.error, "not_found");
-  assert.equal(Object.hasOwn(closed.json, "checks"), false);
+  assert.equal(closed.status, 503);
+  assert.deepEqual(closed.json, { ok: false });
 
   const bare = await handle({ method: "GET", url: "/api/ready", headers: {} }, { env: {}, store: null });
   assert.equal(bare.status, 503);
@@ -743,7 +742,8 @@ test("public health stays closed and readiness does not list configuration", asy
     url: "/api/health",
     headers: { authorization: "Bearer wrong-token" },
   }, { env: readyEnv, store: createMemoryStore() });
-  assert.equal(denied.status, 404);
+  assert.equal(denied.status, 200);
+  assert.deepEqual(denied.json, { ok: true });
 
   const detail = await handle({
     method: "GET",

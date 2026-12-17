@@ -30,24 +30,28 @@ code() {
 }
 
 health_code="$(code "$API/api/health")"
-need "GET /api/health without a token" "$health_code" "404"
-ready_code="$(code "$API/api/ready")"
-need "GET /api/ready" "$ready_code" "200"
-if [[ "$ready_code" == "200" || "$ready_code" == "503" ]]; then
+need "GET /api/health without a token" "$health_code" "200"
+if [[ "$health_code" == "200" || "$health_code" == "503" ]]; then
   BODY="$BODY" node -e '
     const fs = require("fs");
     const body = fs.readFileSync(process.env.BODY, "utf8");
     let data;
-    try { data = JSON.parse(body); } catch { console.log("fail  readiness body is not JSON"); process.exit(2); }
+    try { data = JSON.parse(body); } catch { console.log("fail  health body is not JSON"); process.exit(2); }
     if (Object.hasOwn(data, "checks") || body.includes("whsec_") || /Bearer [A-Za-z0-9]/.test(body)) {
-      console.log("fail  readiness response exposes configuration or a secret");
+      console.log("fail  public health response exposes configuration or a secret");
       process.exit(2);
     }
     if (!data.ok) process.exit(2);
   ' || fail=1
 fi
+ready_code="$(code "$API/api/ready")"
+need "GET /api/ready" "$ready_code" "200"
 if [[ -n "${TOKENMAXX_HEALTH_TOKEN:-}" ]]; then
-  detail_code="$(code -H "Authorization: Bearer ${TOKENMAXX_HEALTH_TOKEN}" "$API/api/health")"
+  header_file="$(mktemp)"
+  chmod 600 "$header_file"
+  printf 'Authorization: Bearer %s\n' "$TOKENMAXX_HEALTH_TOKEN" > "$header_file"
+  detail_code="$(code -H "@${header_file}" "$API/api/health")"
+  rm -f "$header_file"
   need "GET /api/health with a token" "$detail_code" "200"
   if [[ "$detail_code" == "200" || "$detail_code" == "503" ]]; then
     BODY="$BODY" node -e '

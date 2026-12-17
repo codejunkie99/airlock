@@ -1036,8 +1036,9 @@ export async function handle(request, deps = {}) {
   }
 
   if (pathname === "/api/health" && method === "GET") {
-    if (!healthAuthorized(env, headers)) return json(404, { error: "not_found" });
-    return await healthReport(env, store);
+    const report = await healthReport(env, store);
+    if (!healthAuthorized(env, headers)) return json(report.status, { ok: report.json.ok });
+    return report;
   }
 
   return json(404, { error: "not_found" });
