@@ -2213,13 +2213,13 @@ struct AirlockMacApp: App {
         let pending = delegate.appState.activeApproval != nil
         let mode = delegate.appState.policy.mode
         let showMetric = delegate.appState.preferences.showMenuBarMetric
-        let symbol: String = {
-            if pending { return "exclamationmark.shield.fill" }
+        let face: TrayMascotIcon.Face = {
+            if pending { return .approval }
             switch mode {
-            case .active: return "shield.checkered"
-            case .readOnly: return "lock.shield.fill"
-            case .strict: return "shield.lefthalf.filled"
-            case .paused: return "shield.slash"
+            case .active: return .active
+            case .readOnly: return .readOnly
+            case .strict: return .strict
+            case .paused: return .paused
             }
         }()
         let metricText: String = {
@@ -2233,8 +2233,7 @@ struct AirlockMacApp: App {
             }
         }()
         return HStack(spacing: 4) {
-            Image(systemName: symbol)
-                .symbolRenderingMode(.hierarchical)
+            Image(nsImage: TrayMascotIcon.image(face))
             if showMetric {
                 Text(metricText)
                     .font(.system(size: 11.5, weight: .medium))
