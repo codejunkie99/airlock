@@ -1,0 +1,102 @@
+name: Deploy site
+
+# Deploys website/ to tokenmaxx.pro on Vercel whenever it changes on main.
+# Needs three repository secrets:
+#   VERCEL_TOKEN       a token from vercel.com/account/tokens
+#   VERCEL_ORG_ID      "orgId" in website/.vercel/project.json after `npx vercel link`
+#   VERCEL_PROJECT_ID  "projectId" in the same file
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "website/**"
+      - ".github/workflows/deploy-site.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy tokenmaxx.pro
+    if: github.repository == 'codejunkie99/airlock'
+    runs-on: ubuntu-latest
+    environment:
+      name: tokenmaxx.pro
+      url: https://tokenmaxx.pro
+    env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the Vercel secrets are set
+        run: |
+          missing=""
+          for name in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            echo "::error::Missing repository secrets:$missing. Add them under Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+
+      - name: Test the site
+        working-directory: website
+        run: |
+          npm ci
+          npm test
+
+      - name: Pull the Vercel project settings
+        working-directory: website
+        run: npx --yes vercel@latest pull --yes --environment=production --token="$VERCEL_TOKEN"
+
+      # The project was deployed from website/ by hand, so its Root Directory is
+      # normally empty. If someone sets it to "website" in the dashboard, build
+      # from the repo root instead so the path isn't applied twice.
+      - name: Pick the build folder
+        id: root
+        run: |
+          root="$(jq -r '.settings.rootDirectory // ""' website/.vercel/project.json)"
+          if [ "$root" = "website" ]; then
+            mkdir -p .vercel && cp website/.vercel/project.json .vercel/project.json
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          else
+            echo "dir=website" >> "$GITHUB_OUTPUT"
+          fi
+          echo "Vercel root directory: '${root:-<empty>}'"
+
+      - name: Build
+        working-directory: ${{ steps.root.outputs.dir }}
+        run: npx --yes vercel@latest build --prod --token="$VERCEL_TOKEN"
+
+      - name: Deploy to production
+        id: deploy
+        working-directory: ${{ steps.root.outputs.dir }}
+        run: |
+          url="$(npx --yes vercel@latest deploy --prebuilt --prod --token="$VERCEL_TOKEN")"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Deployed $url"
+
+      - name: Check the live site serves this commit
+        run: |
+          for path in / /agents/opencode.svg /app.js; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' "https://tokenmaxx.pro$path?v=$GITHUB_SHA")"
+            echo "$path -> $code"
+            [ "$code" = "200" ] || { echo "::error::https://tokenmaxx.pro$path returned $code"; exit 1; }
+          done
+          curl -s "https://tokenmaxx.pro/?v=$GITHUB_SHA" | cmp -s - website/index.html \
+            || echo "::warning::Live index.html differs from this commit's file (a CDN cache or a newer deploy can cause this)."
