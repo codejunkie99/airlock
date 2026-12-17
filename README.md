@@ -117,6 +117,13 @@ Codex response records can be linked to Airlock results by turn, timing
 and output size. Unmatched results have no savings amount. Claude Code,
 Antigravity and OpenCode readers depend on the available local logs.
 
+The engine prices savings from your own model mix without these services.
+Every pricing sync, and once an hour while the app runs, it rescans the last
+30 days of agent logs and weights each model's live fresh-input, cache-read
+and cache-write prices by the tokens actually used. Cache prices a source
+does not list are left out instead of guessed. The services below add
+OpenCode usage.
+
 Pricing sync conditionally fetches LiteLLM from GitHub and models.dev
 every 15 minutes while automatic pricing is enabled. The local model mix
 refreshes hourly. Fresh input, cache reads and writes use separate rates.
