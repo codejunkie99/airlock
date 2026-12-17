@@ -1335,7 +1335,11 @@ fn main() -> anyhow::Result<()> {
                     .map(|name| name.to_string_lossy().into_owned())
             })
             .unwrap_or_else(|| "airlock".to_string());
-        require_settings_change_approval(change, &command_line_summary(&program, argv));
+        // Only the macOS app can approve a change. Elsewhere there is no app to ask, and the
+        // owner's own commands have to keep working; there the refusal above is the protection.
+        if cfg!(target_os = "macos") {
+            require_settings_change_approval(change, &command_line_summary(&program, argv));
+        }
     }
     if let Some(Commands::EngineSync { app_version }) = &cli.command {
         match install::sync_installed_engine(app_version.as_deref()) {

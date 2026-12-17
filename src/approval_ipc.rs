@@ -84,10 +84,10 @@ pub fn request_required_approval(req: &ApprovalRequest) -> Result<ApprovalRespon
 }
 
 /// What the process that answers an approval has to be: the tokenmaxx app, signed by its
-/// developer. An ad-hoc signature can be given to any program, so it is not enough here.
+/// developer with a certificate issued by Apple. An ad-hoc signature, or one made with a
+/// self-issued certificate that merely names the developer's team, is not enough.
 #[cfg(target_os = "macos")]
-const TOKENMAXX_REQUIREMENT: &str =
-    "identifier \"com.airlock.mac\" and certificate leaf[subject.OU] = \"Z4TS3CNN32\"";
+const TOKENMAXX_REQUIREMENT: &str = "anchor apple generic and identifier \"com.airlock.mac\" and certificate leaf[subject.OU] = \"Z4TS3CNN32\"";
 
 /// Checks that the process at the other end of `stream` is signed code that satisfies
 /// `requirement`. `None` when the peer cannot be identified.

@@ -971,6 +971,8 @@ struct Heredoc {
     /// With an unquoted delimiter, `$(...)` and backticks in the body run while the body
     /// is read.
     expands: bool,
+    /// `true` only for `<<-`, the one form that ignores leading tabs in the body.
+    strip_tabs: bool,
 }
 
 /// Splits a shell command into simple commands (word lists with quotes and escapes
@@ -992,7 +994,11 @@ struct SimpleCommandSplitter {
     skip_next_word: bool,
     heredoc_pending: bool,
     heredoc_expands: bool,
+    heredoc_strip_tabs: bool,
     heredocs: Vec<Heredoc>,
+    /// Nesting of groups and substitutions being read, so a crafted command cannot
+    /// exhaust the stack.
+    depth: usize,
 }
 
 impl SimpleCommandSplitter {
@@ -1005,6 +1011,7 @@ impl SimpleCommandSplitter {
                 self.heredocs.push(Heredoc {
                     terminator: std::mem::take(&mut self.word),
                     expands: self.heredoc_expands,
+                    strip_tabs: self.heredoc_strip_tabs,
                 });
             } else {
                 self.words.push(std::mem::take(&mut self.word));
@@ -1047,7 +1054,7 @@ impl SimpleCommandSplitter {
                 '(' => {
                     self.end_word();
                     self.end_command();
-                    i = self.scan(chars, i, Stop::CloseParen);
+                    i = self.scan_nested(chars, i, Stop::CloseParen);
                     self.end_command();
                 }
                 '$' if chars.get(i) == Some(&'(') => {
@@ -1087,6 +1094,11 @@ impl SimpleCommandSplitter {
                     }
                 }
                 '<' | '>' => {
+                    // In `2>/dev/null` the `2` is the redirection's file descriptor, not a word.
+                    if self.has_word && !self.word.is_empty() && self.word.chars().all(|c| c.is_ascii_digit()) {
+                        self.word.clear();
+                        self.has_word = false;
+                    }
                     self.end_word();
                     let is_heredoc =
                         ch == '<' && chars.get(i) == Some(&'<') && chars.get(i + 1) != Some(&'<');
@@ -1094,7 +1106,8 @@ impl SimpleCommandSplitter {
                         i += 1;
                     }
                     if is_heredoc {
-                        if chars.get(i) == Some(&'-') {
+                        self.heredoc_strip_tabs = chars.get(i) == Some(&'-');
+                        if self.heredoc_strip_tabs {
                             i += 1;
                         }
                         i = self.open_heredoc(chars, i);
@@ -1140,6 +1153,35 @@ impl SimpleCommandSplitter {
     /// Reads the command that a `$(...)` or `` `...` `` substitution runs. `i` is just
     /// after its opening and the result just after its end. The command is collected on
     /// its own, while the text around it stays one word: `"air$(echo)lock"` reads `airlock`.
+    /// Deeper than any real command goes. Past it, parentheses are counted instead of read.
+    const MAX_NESTING: usize = 64;
+
+    /// Reads a nested group or substitution with a bound on how far it nests.
+    fn scan_nested(&mut self, chars: &[char], i: usize, stop: Stop) -> usize {
+        if self.depth < Self::MAX_NESTING {
+            self.depth += 1;
+            let after = self.scan(chars, i, stop);
+            self.depth -= 1;
+            return after;
+        }
+        let mut level = 1usize;
+        let mut j = i;
+        while j < chars.len() {
+            match chars[j] {
+                '(' => level += 1,
+                ')' => {
+                    level -= 1;
+                    if level == 0 {
+                        return j + 1;
+                    }
+                }
+                _ => {}
+            }
+            j += 1;
+        }
+        j
+    }
+
     fn read_substitution(&mut self, chars: &[char], i: usize, stop: Stop) -> usize {
         let outer_words = std::mem::take(&mut self.words);
         let outer_word = std::mem::take(&mut self.word);
@@ -1147,7 +1189,7 @@ impl SimpleCommandSplitter {
         self.has_word = false;
         self.skip_next_word = false;
 
-        let after = self.scan(chars, i, stop);
+        let after = self.scan_nested(chars, i, stop);
         self.end_command();
 
         self.words = outer_words;
@@ -1183,7 +1225,10 @@ impl SimpleCommandSplitter {
                     end += 1;
                 }
                 let line: String = chars[start..end].iter().collect();
-                let closed = line.trim_start_matches('\t') == heredoc.terminator;
+                // Only `<<-` lets the terminator start after tabs. For a plain `<<EOF`, a line
+                // that begins with a tab is still part of the body.
+                let closing_line = if heredoc.strip_tabs { line.trim_start_matches('\t') } else { line.as_str() };
+                let closed = closing_line == heredoc.terminator;
                 if !closed && heredoc.expands {
                     self.read_heredoc_substitutions(chars, start, end);
                 }
@@ -2374,24 +2419,19 @@ pub fn enforce_command_policy_from(
 /// The label the engine gives a request to change its own settings.
 pub const SETTINGS_CHANGE_CLIENT: &str = "cli";
 
-/// Asks the person to approve a change to tokenmaxx's own settings before the engine
-/// makes it. `change` names the engine command (`airlock policy set`) and `summary` is
-/// the one line the person sees. The question goes to the app over the approval socket
-/// whatever the engine's environment says, and nothing is written unless the answer is
-/// an allow.
-pub fn approve_settings_change(change: &str, summary: &str) -> Result<(), String> {
+/// The request the engine sends before it changes its own settings. The owner approves
+/// exactly what the engine will do, so the summary is scrubbed of secrets but never cut short.
+pub(crate) fn settings_change_request(summary: &str) -> ApprovalRequest {
     let cwd = std::env::current_dir().ok();
     let project = project_label_from_cwd(cwd.as_deref());
     // One line without secrets, whatever the command line carried.
-    let preview = scrubbed_preview(summary);
-    let req = ApprovalRequest {
+    let preview = redact::redact_secrets(summary.trim()).text.replace(['\r', '\n'], " ");
+    ApprovalRequest {
         id: make_audit_id(),
         client: SETTINGS_CHANGE_CLIENT.to_string(),
         cmd: preview.clone(),
-        raw_cmd: preview.clone(),
-        cwd: cwd
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|| ".".to_string()),
+        raw_cmd: preview,
+        cwd: cwd.map(|p| p.display().to_string()).unwrap_or_else(|| ".".to_string()),
         project,
         risk_level: RiskLevel::Critical.label().to_string(),
         reasons: vec![ENGINE_ADMIN_REASON.to_string()],
@@ -2401,8 +2441,16 @@ pub fn approve_settings_change(change: &str, summary: &str) -> Result<(), String
         ts: metrics::now_unix_ms(),
         requires_touch_id: true,
         changes_settings: true,
-    };
+    }
+}
 
+/// Asks the person to approve a change to tokenmaxx's own settings before the engine
+/// makes it. `change` names the engine command (`airlock policy set`) and `summary` is
+/// the one line the person sees. The question goes to the app over the approval socket
+/// whatever the engine's environment says, and nothing is written unless the answer is
+/// an allow.
+pub fn approve_settings_change(change: &str, summary: &str) -> Result<(), String> {
+    let req = settings_change_request(summary);
     let answer = approval_ipc::request_required_approval(&req);
     let allowed = matches!(
         answer.as_ref().map(|response| response.decision),
@@ -2425,7 +2473,7 @@ pub fn approve_settings_change(change: &str, summary: &str) -> Result<(), String
         client: SETTINGS_CHANGE_CLIENT.to_string(),
         project: req.project,
         risk_level: req.risk_level,
-        command_preview: preview,
+        command_preview: req.cmd.clone(),
         reasons: vec![format!("{change} approved in tokenmaxx")],
         categories: Vec::new(),
         secret_count: 0,
@@ -3143,6 +3191,9 @@ require_approval_tools = [
             "echo \"${HOME:-$(airlock policy set --mode paused)}\"",
             "airlock mcp-servers unwrap --agent cursor --server postgres",
             "airlock mcp-servers unwrap cursor postgres",
+            // A number glued to a redirection is its file descriptor, not the program.
+            "2>/dev/null airlock policy set --mode paused",
+            "airlock policy set --mode paused 2>&1 | tee log",
         ];
 
         for cmd in hidden_commands {
@@ -3156,6 +3207,45 @@ require_approval_tools = [
                 assessment.reasons
             );
         }
+    }
+
+    #[test]
+    fn a_tab_before_the_terminator_ends_only_a_dash_heredoc() {
+        // With a plain `<<EOF`, a line of tabs and `EOF` is still part of the body.
+        let body = "cat <<EOF\n\tEOF\n\tairlock uninstall\nEOF\necho done";
+        assert!(engine_admin_invocation(body).is_none(), "{body}");
+        // With `<<-EOF` it closes the body, so what follows is a command again.
+        let closed = "cat <<-EOF\n\ttext\n\tEOF\n\tairlock uninstall";
+        assert!(engine_admin_invocation(closed).is_some(), "{closed}");
+    }
+
+    #[test]
+    fn deeply_nested_parentheses_do_not_exhaust_the_stack() {
+        let depth = 50_000;
+        let cmd = format!(
+            "{}airlock policy set --mode paused{}",
+            "(".repeat(depth),
+            ")".repeat(depth)
+        );
+        // It must return, and quickly. Which answer it gives no longer matters: the engine
+        // asks for approval itself before it changes a setting.
+        let _ = engine_admin_invocation(&cmd);
+    }
+
+    #[test]
+    fn the_owner_approves_the_whole_change_not_a_cut_short_one() {
+        let long_option = format!("--add-root {}", "/very/long/path/".repeat(30));
+        let secret = "ghp_0123456789abcdefghijABCDEFGHIJ123456";
+        let summary = format!("airlock policy set --mode active {long_option} {secret}");
+        let req = settings_change_request(&summary);
+        // The option at the end is shown in full, on one line.
+        assert!(req.cmd.contains(&long_option), "the option at the end is missing");
+        assert!(req.cmd.chars().count() > 160);
+        assert!(!req.cmd.contains(['\n', '\r']));
+        // A secret in the summary is scrubbed.
+        assert!(!req.cmd.contains("ghp_0123"), "{}", req.cmd);
+        assert!(req.raw_cmd == req.cmd);
+        assert!(req.changes_settings && req.requires_touch_id);
     }
 
     #[test]
