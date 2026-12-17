@@ -1729,7 +1729,9 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
                 trigger,
                 json,
             } => {
-                let result = pricing::sync_pricing_catalog(force, if_stale, &trigger).await;
+                let mut result = pricing::sync_pricing_catalog(force, if_stale, &trigger).await;
+                // Report the rates the savings actually use: synced prices weighted by the local model mix.
+                result.summary = pricing::load_summary();
                 if json {
                     println!("{}", serde_json::to_string_pretty(&result)?);
                 } else {

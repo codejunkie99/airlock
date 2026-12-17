@@ -141,6 +141,10 @@ pub struct UsageScanReport {
     pub unknown_models_seen: Vec<String>,
     pub providers: Vec<ProviderUsageEntry>,
     pub sources: Vec<SourceUsageEntry>,
+    /// Every model's (provider, model, fresh, cache-read, cache-write) tokens. `providers` keeps
+    /// only each provider's top models for display; pricing the mix needs all of them.
+    #[serde(skip)]
+    pub model_mix: Vec<(String, String, u64, u64, u64)>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -814,6 +818,7 @@ fn finalize_report(acc: ScanAccumulator, window: ScanWindow, scan_ms: u64) -> Us
     let mut est_airlock_saved_tokens: u64 = 0;
     let mut est_airlock_saved_usd = 0.0;
 
+    let mut model_mix = Vec::new();
     let mut providers: Vec<ProviderUsageEntry> = acc
         .providers
         .into_iter()
@@ -840,6 +845,9 @@ fn finalize_report(acc: ScanAccumulator, window: ScanWindow, scan_ms: u64) -> Us
                 })
                 .collect();
             models.sort_by_key(|item| std::cmp::Reverse(item.total_tokens));
+            model_mix.extend(models.iter().map(|m| {
+                (id.clone(), m.model.clone(), m.input_tokens, m.cached_read_tokens, m.cache_write_tokens)
+            }));
             models.truncate(4);
 
             ProviderUsageEntry {
@@ -959,6 +967,7 @@ fn finalize_report(acc: ScanAccumulator, window: ScanWindow, scan_ms: u64) -> Us
         pricing_updated_at_ms: pricing_meta.updated_at_ms,
         unknown_models_seen,
         providers,
+        model_mix,
         sources,
     }
 }
@@ -1077,5 +1086,25 @@ mod tests {
         let s = rep.total_usage_saved_pct / 100.0;
         let expected_runway = ((1.0 / (1.0 - s)) - 1.0) * 100.0;
         assert!((rep.quota_runway_gain_pct - expected_runway).abs() < 0.5);
+    }
+
+    #[test]
+    fn model_mix_keeps_every_model_the_display_list_drops() {
+        let mut acc = ScanAccumulator::default();
+        for i in 0..6u64 {
+            let model = format!("claude-model-{i}");
+            acc.record_usage(
+                "claude-code",
+                "Claude Code",
+                Some("anthropic"),
+                &model,
+                TokenBucket { input: 1_000 * (i + 1), cached_read: 10, cache_write: 1, output: 5 },
+            );
+        }
+        let rep = finalize_report(acc, ScanWindow::D30, 1);
+        assert_eq!(rep.providers[0].models.len(), 4);
+        assert_eq!(rep.model_mix.len(), 6);
+        let fresh: u64 = rep.model_mix.iter().map(|r| r.2).sum();
+        assert_eq!(fresh, rep.providers[0].input_tokens);
     }
 }

@@ -117,16 +117,24 @@ Codex response records can be linked to Airlock results by turn, timing
 and output size. Unmatched results have no savings amount. Claude Code,
 Antigravity and OpenCode readers depend on the available local logs.
 
+The engine prices savings from your own model mix without these services.
+Every pricing sync, and once an hour while the app runs, it rescans the last
+30 days of agent logs and weights each model's live fresh-input, cache-read
+and cache-write prices by the tokens actually used. Cache prices a source
+does not list are left out instead of guessed. The services below add
+OpenCode usage.
+
 The app and `airlock` keep their own model prices in sync with LiteLLM's
 price map, covering chat models from every provider it lists. models.dev
-fills models LiteLLM lacks and dates the per-tool rates. A model the
-catalog cannot price triggers a sync right away (at most every 10
-minutes), and an ETag recheck every 6 hours catches price changes on
-known models. `airlock pricing sync --force` syncs on demand.
+fills models LiteLLM lacks and dates the per-tool rates used until there
+is local usage to weight. A model the catalog cannot price triggers a
+sync right away (at most every 10 minutes), and an ETag recheck every 6
+hours catches price changes on known models. `airlock pricing sync
+--force` syncs on demand.
 
-The optional meter's pricing sync conditionally fetches LiteLLM from GitHub
-and models.dev every 15 minutes while automatic pricing is enabled. The local model mix
-refreshes hourly. Fresh input, cache reads and writes use separate rates.
+The optional meter's pricing sync conditionally fetches LiteLLM from
+GitHub and models.dev every 15 minutes while automatic pricing is
+enabled. The local model mix refreshes hourly. Fresh input, cache reads and writes use separate rates.
 The tray estimates avoided input at the observed mix using four trimmed
 bytes per token. Historical events do not identify what the untrimmed
 request would have cost. Subscription discounts, missing rates and
