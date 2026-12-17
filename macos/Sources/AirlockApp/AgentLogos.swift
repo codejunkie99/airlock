@@ -58,7 +58,9 @@ enum BrandLogoKind: Hashable, Sendable {
         case .windsurf: return "Windsurf"
         case .openai: return "OpenAI"
         case .gemini: return "Gemini"
-        case .generic(let raw): return raw.isEmpty ? "Agent" : raw.capitalized
+        case .generic(let raw):
+            if raw.contains("opencode") { return "OpenCode" }
+            return raw.isEmpty ? "Agent" : raw.capitalized
         }
     }
 }

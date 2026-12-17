@@ -114,6 +114,8 @@ enum ConfigKind {
         typed_enabled: bool,
     },
     CodexToml,
+    /// OpenCode v2 `opencode.json`: `mcp.servers.<name>` = `{ "type": "local", "command": [exe, ...args] }`.
+    OpenCodeJson,
 }
 
 #[derive(Debug, Clone)]
@@ -229,7 +231,37 @@ fn detect_targets(homes: &HomePaths) -> Vec<AgentTarget> {
         kind: ConfigKind::CodexToml,
     });
 
+    // 7. OpenCode (~/.config/opencode/opencode.json, or opencode.jsonc when only that exists)
+    let opencode_dir = opencode_config_dir(homes);
+    let opencode_json = opencode_dir.join("opencode.json");
+    let opencode_jsonc = opencode_dir.join("opencode.jsonc");
+    let opencode_cfg = if !opencode_json.is_file() && opencode_jsonc.is_file() {
+        opencode_jsonc
+    } else {
+        opencode_json
+    };
+    targets.push(AgentTarget {
+        id: "opencode",
+        canonical_name: "OpenCode",
+        name: "OpenCode",
+        detected: opencode_cfg.is_file() || opencode_dir.is_dir(),
+        config_path: opencode_cfg,
+        kind: ConfigKind::OpenCodeJson,
+    });
+
     targets
+}
+
+/// OpenCode reads its global config from `~/.config/opencode` on every platform.
+fn opencode_config_dir(homes: &HomePaths) -> PathBuf {
+    homes.user_profile.join(".config").join("opencode")
+}
+
+/// Rule file tokenmaxx owns for OpenCode. It is loaded through the config's `instructions`
+/// array rather than a global `AGENTS.md`, because creating that file would turn off
+/// OpenCode's fallback to `~/.claude/CLAUDE.md`.
+fn opencode_rule_path(homes: &HomePaths) -> PathBuf {
+    opencode_config_dir(homes).join("airlock.md")
 }
 
 const AGENT_RULE_CONTENT: &str = r#"# tokenmaxx Usage
@@ -678,6 +710,7 @@ fn rule_belongs_to_agent(r: &RuleTarget, homes: &HomePaths, agent_id: &str) -> b
         "claude-code" => p.starts_with(homes.user_profile.join(".claude")),
         "antigravity" => p.starts_with(homes.user_profile.join(".gemini")),
         "codex" => p.starts_with(homes.user_profile.join(".codex")),
+        "opencode" => p.starts_with(opencode_config_dir(homes)),
         _ => s.contains(agent_id),
     }
 }
@@ -748,20 +781,31 @@ pub fn enable_single_agent(
 ) -> Result<String, String> {
     let homes = HomePaths::from_env()?;
     let current_exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    enable_single_agent_in(&homes, &current_exe, agent_id, with_rules, no_hooks, root)
+}
+
+fn enable_single_agent_in(
+    homes: &HomePaths,
+    current_exe: &Path,
+    agent_id: &str,
+    with_rules: bool,
+    no_hooks: bool,
+    root: Option<&str>,
+) -> Result<String, String> {
     let target_exe = homes
         .local_appdata
         .join("Airlock")
         .join("bin")
         .join(installed_binary_name());
     let same_exe = match (
-        crate::shell::canonicalize_clean(&current_exe),
+        crate::shell::canonicalize_clean(current_exe),
         crate::shell::canonicalize_clean(&target_exe),
     ) {
         (Ok(a), Ok(b)) => a == b,
         _ => false,
     };
     if !same_exe {
-        install_binary(&current_exe, &target_exe)?;
+        install_binary(current_exe, &target_exe)?;
     }
 
     let mut args = vec!["mcp".to_string()];
@@ -774,7 +818,7 @@ pub fn enable_single_agent(
         args.push(resolved);
     }
 
-    let targets = detect_targets(&homes);
+    let targets = detect_targets(homes);
     let matched: Vec<&AgentTarget> = targets.iter().filter(|t| t.id == agent_id).collect();
     if matched.is_empty() {
         return Err(format!("unknown agent id '{agent_id}'"));
@@ -789,13 +833,16 @@ pub fn enable_single_agent(
             ConfigKind::CodexToml => {
                 upsert_codex_toml_config(&t.config_path, &target_exe, &args)?;
             }
+            ConfigKind::OpenCodeJson => {
+                upsert_opencode_config(&t.config_path, &target_exe, &args)?;
+            }
         }
         summary.push(format!("configured {}", t.config_path.display()));
     }
 
     if with_rules {
-        for r in detect_rule_targets(&homes, &targets) {
-            if !rule_belongs_to_agent(&r, &homes, agent_id) {
+        for r in detect_rule_targets(homes, &targets) {
+            if !rule_belongs_to_agent(&r, homes, agent_id) {
                 continue;
             }
             match r {
@@ -818,7 +865,7 @@ pub fn enable_single_agent(
     }
 
     if !no_hooks {
-        for h in detect_hook_targets(&homes, &targets) {
+        for h in detect_hook_targets(homes, &targets) {
             if !hook_belongs_to_agent(&h, agent_id) {
                 continue;
             }
@@ -836,7 +883,11 @@ pub fn enable_single_agent(
 
 pub fn disable_single_agent(agent_id: &str) -> Result<String, String> {
     let homes = HomePaths::from_env()?;
-    let targets = detect_targets(&homes);
+    disable_single_agent_in(&homes, agent_id)
+}
+
+fn disable_single_agent_in(homes: &HomePaths, agent_id: &str) -> Result<String, String> {
+    let targets = detect_targets(homes);
     let matched: Vec<&AgentTarget> = targets.iter().filter(|t| t.id == agent_id).collect();
     if matched.is_empty() {
         return Err(format!("unknown agent id '{agent_id}'"));
@@ -850,14 +901,15 @@ pub fn disable_single_agent(agent_id: &str) -> Result<String, String> {
         let removed = match t.kind {
             ConfigKind::JsonServers { path, .. } => remove_json_servers(&t.config_path, path)?,
             ConfigKind::CodexToml => remove_codex_toml_config(&t.config_path)?,
+            ConfigKind::OpenCodeJson => remove_opencode_config(&t.config_path)?,
         };
         if removed {
             summary.push(format!("removed from {}", t.config_path.display()));
         }
     }
 
-    for r in detect_rule_targets(&homes, &targets) {
-        if !rule_belongs_to_agent(&r, &homes, agent_id) {
+    for r in detect_rule_targets(homes, &targets) {
+        if !rule_belongs_to_agent(&r, homes, agent_id) {
             continue;
         }
         match r {
@@ -879,7 +931,7 @@ pub fn disable_single_agent(agent_id: &str) -> Result<String, String> {
         }
     }
 
-    for h in detect_hook_targets(&homes, &targets) {
+    for h in detect_hook_targets(homes, &targets) {
         if !hook_belongs_to_agent(&h, agent_id) {
             continue;
         }
@@ -911,6 +963,7 @@ fn is_target_configured(t: &AgentTarget) -> bool {
             json_servers_has_airlock(&raw, path, typed_enabled)
         }
         ConfigKind::CodexToml => has_codex_airlock_section(&raw),
+        ConfigKind::OpenCodeJson => opencode_has_airlock(&raw),
     }
 }
 
@@ -1340,6 +1393,11 @@ fn detect_rule_targets(homes: &HomePaths, _targets: &[AgentTarget]) -> Vec<RuleT
             content: AGENT_RULE_CONTENT,
             detected: codex_dir.join("config.toml").is_file() || codex_dir.is_dir(),
         },
+        RuleTarget::OwnedFile {
+            path: opencode_rule_path(homes),
+            content: AGENT_RULE_CONTENT,
+            detected: opencode_config_dir(homes).is_dir(),
+        },
     ]
 }
 
@@ -1533,6 +1591,7 @@ pub fn run_install_with_opts(
                 upsert_json_servers(&t.config_path, path, typed_enabled, &target_exe, &args)
             }
             ConfigKind::CodexToml => upsert_codex_toml_config(&t.config_path, &target_exe, &args),
+            ConfigKind::OpenCodeJson => upsert_opencode_config(&t.config_path, &target_exe, &args),
         };
         match res {
             Ok(backed_up) => {
@@ -1664,6 +1723,7 @@ pub fn run_uninstall_with_paths(homes: &HomePaths, dry_run: bool) -> Result<Stri
         let res = match t.kind {
             ConfigKind::JsonServers { path, .. } => remove_json_servers(&t.config_path, path),
             ConfigKind::CodexToml => remove_codex_toml_config(&t.config_path),
+            ConfigKind::OpenCodeJson => remove_opencode_config(&t.config_path),
         };
         match res {
             Ok(true) => out.push_str(&format!(
@@ -2211,6 +2271,117 @@ fn remove_json_servers(file_path: &Path, json_path: &[&str]) -> Result<bool, Str
         return Ok(false);
     }
     let _ = write_json_pretty(file_path, &root_val)?;
+    Ok(true)
+}
+
+const OPENCODE_SERVERS_PATH: &[&str] = &["mcp", "servers"];
+
+fn opencode_rule_entry(config_path: &Path) -> String {
+    config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("airlock.md")
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn opencode_has_airlock(raw: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<Value>(strip_bom(raw)) else {
+        return false;
+    };
+    let Some(entry) = json_get_path(&val, OPENCODE_SERVERS_PATH).and_then(|s| s.get("airlock"))
+    else {
+        return false;
+    };
+    entry.get("disabled").and_then(Value::as_bool) != Some(true)
+}
+
+/// Writes `mcp.servers.airlock` for OpenCode v2 and lists tokenmaxx's rule file under
+/// `instructions` (OpenCode skips a listed file that does not exist, so the entry is harmless
+/// until `--with-rules` writes it). Backs the file up first via `write_json_pretty`.
+fn upsert_opencode_config(path: &Path, command: &Path, args: &[String]) -> Result<bool, String> {
+    let mut root_val = read_json_object_or_empty(path).map_err(|e| {
+        if path.extension().is_some_and(|x| x == "jsonc") {
+            format!("{e} (tokenmaxx edits plain JSON only; remove comments and trailing commas from {} or add the server with `opencode mcp add airlock --global -- {} {}`)",
+                path.display(), command.display(), args.join(" "))
+        } else {
+            e
+        }
+    })?;
+    if !root_val.is_object() {
+        return Err("top-level JSON value must be an object".to_string());
+    }
+
+    let servers_obj = json_ensure_obj_path(&mut root_val, OPENCODE_SERVERS_PATH)?;
+    let mut entry = servers_obj
+        .get("airlock")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    let mut cmd = vec![Value::String(command.to_string_lossy().into_owned())];
+    cmd.extend(args.iter().cloned().map(Value::String));
+    entry.insert("type".to_string(), Value::String("local".to_string()));
+    entry.insert("command".to_string(), Value::Array(cmd));
+    // v2 keeps a server off with `disabled`; drop it (and the v1 `enabled` flag) so it connects.
+    entry.remove("disabled");
+    entry.remove("enabled");
+    servers_obj.insert("airlock".to_string(), Value::Object(entry));
+
+    let rule = Value::String(opencode_rule_entry(path));
+    let root_obj = root_val.as_object_mut().expect("checked object above");
+    let instructions = root_obj
+        .entry("instructions".to_string())
+        .or_insert_with(|| Value::Array(Vec::new()))
+        .as_array_mut()
+        .ok_or_else(|| "`instructions` must be a JSON array".to_string())?;
+    if !instructions.contains(&rule) {
+        instructions.push(rule);
+    }
+
+    write_json_pretty(path, &root_val)
+}
+
+fn remove_opencode_config(path: &Path) -> Result<bool, String> {
+    let raw = fs::read_to_string(path).map_err(|e| format!("read error: {e}"))?;
+    let trimmed = strip_bom(&raw).trim();
+    if trimmed.is_empty() {
+        return Ok(false);
+    }
+    let mut root_val =
+        serde_json::from_str::<Value>(trimmed).map_err(|e| format!("invalid JSON: {e}"))?;
+    let Some(root_obj) = root_val.as_object_mut() else {
+        return Ok(false);
+    };
+
+    let mut changed = false;
+    if let Some(mcp) = root_obj.get_mut("mcp").and_then(Value::as_object_mut) {
+        if let Some(servers) = mcp.get_mut("servers").and_then(Value::as_object_mut) {
+            changed |= servers.remove("airlock").is_some();
+            if changed && servers.is_empty() {
+                mcp.remove("servers");
+            }
+        }
+        if changed && mcp.is_empty() {
+            root_obj.remove("mcp");
+        }
+    }
+
+    let rule = Value::String(opencode_rule_entry(path));
+    if let Some(list) = root_obj.get_mut("instructions").and_then(Value::as_array_mut) {
+        let before = list.len();
+        list.retain(|v| v != &rule);
+        if list.len() != before {
+            changed = true;
+            if list.is_empty() {
+                root_obj.remove("instructions");
+            }
+        }
+    }
+
+    if !changed {
+        return Ok(false);
+    }
+    let _ = write_json_pretty(path, &root_val)?;
     Ok(true)
 }
 
@@ -3842,6 +4013,163 @@ mod tests {
         let unwrap_again = unwrap_mcp_server_in(&homes, "cursor", "postgres").unwrap();
         assert!(unwrap_again.contains("already unwrapped"), "{unwrap_again}");
 
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    fn opencode_detail(homes: &HomePaths) -> (bool, bool, bool) {
+        let targets = detect_targets(homes);
+        let t = targets.iter().find(|t| t.id == "opencode").expect("opencode target");
+        let rules_installed = detect_rule_targets(homes, &targets)
+            .iter()
+            .filter(|r| rule_belongs_to_agent(r, homes, "opencode"))
+            .any(|r| matches!(r, RuleTarget::OwnedFile { path, .. } if path.is_file()));
+        (t.detected, is_target_configured(t), rules_installed)
+    }
+
+    #[test]
+    fn opencode_is_listed_and_detected_from_config_dir() {
+        let (base, homes) = temp_homes("opencode_detect");
+        let targets = detect_targets(&homes);
+        let oc = targets.iter().find(|t| t.id == "opencode").expect("opencode listed");
+        assert_eq!(oc.canonical_name, "OpenCode");
+        assert!(!oc.detected);
+        assert!(oc.config_path.ends_with(Path::new(".config/opencode/opencode.json")));
+        assert!(detect_hook_targets(&homes, &targets)
+            .iter()
+            .all(|h| !hook_belongs_to_agent(h, "opencode")));
+
+        fs::create_dir_all(homes.user_profile.join(".config").join("opencode")).unwrap();
+        assert_eq!(opencode_detail(&homes), (true, false, false));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn opencode_enable_disable_roundtrip_backs_up_and_preserves_user_config() {
+        let (base, homes) = temp_homes("opencode_roundtrip");
+        let oc_dir = homes.user_profile.join(".config").join("opencode");
+        fs::create_dir_all(&oc_dir).unwrap();
+        let cfg = oc_dir.join("opencode.json");
+        let orig = r#"{"$schema":"https://opencode.ai/config.json","model":"anthropic/claude-sonnet","instructions":["CONTRIBUTING.md"],"mcp":{"servers":{"freefall":{"type":"local","command":["freefall","serve"]}}}}"#;
+        fs::write(&cfg, orig).unwrap();
+        let src_exe = std::env::current_exe().unwrap();
+        let target_exe = homes
+            .local_appdata
+            .join("Airlock")
+            .join("bin")
+            .join(installed_binary_name());
+
+        let msg = enable_single_agent_in(&homes, &src_exe, "opencode", true, false, None).unwrap();
+        assert!(msg.contains("opencode.json"), "{msg}");
+        assert!(msg.contains("airlock.md"), "{msg}");
+        // Enabling again must not duplicate anything.
+        enable_single_agent_in(&homes, &src_exe, "opencode", true, false, None).unwrap();
+
+        // Backup is the untouched original.
+        let bak = oc_dir.join("opencode.json.airlock.bak");
+        assert_eq!(fs::read_to_string(&bak).unwrap(), orig);
+
+        let v: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(v["$schema"], "https://opencode.ai/config.json");
+        assert_eq!(v["model"], "anthropic/claude-sonnet");
+        assert_eq!(v["mcp"]["servers"]["freefall"]["command"][0], "freefall");
+        let entry = &v["mcp"]["servers"]["airlock"];
+        assert_eq!(entry["type"], "local");
+        assert_eq!(entry["command"][0], target_exe.to_string_lossy().as_ref());
+        assert_eq!(entry["command"][1], "mcp");
+        assert_eq!(entry["command"].as_array().unwrap().len(), 2);
+        assert!(entry.get("args").is_none());
+        let rule = oc_dir.join("airlock.md");
+        let instructions = v["instructions"].as_array().unwrap();
+        assert_eq!(instructions.len(), 2);
+        assert_eq!(instructions[0], "CONTRIBUTING.md");
+        assert_eq!(instructions[1], rule.to_string_lossy().as_ref());
+        assert!(fs::read_to_string(&rule).unwrap().contains("tokenmaxx Usage"));
+        // No global AGENTS.md: that would switch off OpenCode's ~/.claude/CLAUDE.md fallback.
+        assert!(!oc_dir.join("AGENTS.md").exists());
+        assert_eq!(opencode_detail(&homes), (true, true, true));
+
+        let off = disable_single_agent_in(&homes, "opencode").unwrap();
+        assert!(off.contains("removed from"), "{off}");
+        assert!(!rule.exists());
+        let after: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+        let orig_v: Value = serde_json::from_str(orig).unwrap();
+        assert_eq!(after, orig_v);
+        assert_eq!(opencode_detail(&homes), (true, false, false));
+
+        let again = disable_single_agent_in(&homes, "opencode").unwrap();
+        assert!(again.contains("already unconfigured"), "{again}");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn opencode_install_and_uninstall_create_and_fully_clean_a_fresh_config() {
+        let (base, homes) = temp_homes("opencode_fresh");
+        let oc_dir = homes.user_profile.join(".config").join("opencode");
+        fs::create_dir_all(&oc_dir).unwrap();
+        let cfg = oc_dir.join("opencode.json");
+        let src_exe = std::env::current_exe().unwrap();
+
+        let dry = run_install_with_opts(&homes, &src_exe, true, None, true, false).unwrap();
+        assert!(dry.contains("OpenCode"), "{dry}");
+        assert!(!cfg.exists());
+
+        let out = run_install_with_opts(&homes, &src_exe, false, None, true, false).unwrap();
+        assert!(out.contains("OpenCode"), "{out}");
+        assert!(cfg.is_file());
+        assert!(oc_dir.join("airlock.md").is_file());
+        assert_eq!(opencode_detail(&homes), (true, true, true));
+
+        let uout = run_uninstall_with_paths(&homes, false).unwrap();
+        assert!(uout.contains("OpenCode"), "{uout}");
+        let after: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+        assert_eq!(after, serde_json::json!({}));
+        assert!(!oc_dir.join("airlock.md").exists());
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn opencode_disabled_entry_reads_unconfigured_and_reenable_turns_it_on() {
+        let (base, homes) = temp_homes("opencode_disabled");
+        let oc_dir = homes.user_profile.join(".config").join("opencode");
+        fs::create_dir_all(&oc_dir).unwrap();
+        let cfg = oc_dir.join("opencode.json");
+        fs::write(
+            &cfg,
+            r#"{"mcp":{"servers":{"airlock":{"type":"local","command":["airlock","mcp"],"disabled":true,"environment":{"A":"1"}}}}}"#,
+        )
+        .unwrap();
+        assert_eq!(opencode_detail(&homes), (true, false, false));
+
+        let src_exe = std::env::current_exe().unwrap();
+        enable_single_agent_in(&homes, &src_exe, "opencode", false, false, None).unwrap();
+        let v: Value = serde_json::from_str(&fs::read_to_string(&cfg).unwrap()).unwrap();
+        let entry = &v["mcp"]["servers"]["airlock"];
+        assert!(entry.get("disabled").is_none());
+        assert_eq!(entry["environment"]["A"], "1");
+        assert_eq!(opencode_detail(&homes), (true, true, false));
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn opencode_jsonc_is_targeted_and_comments_are_refused_without_writing() {
+        let (base, homes) = temp_homes("opencode_jsonc");
+        let oc_dir = homes.user_profile.join(".config").join("opencode");
+        fs::create_dir_all(&oc_dir).unwrap();
+        let jsonc = oc_dir.join("opencode.jsonc");
+        let orig = "{\n  // my comment\n  \"model\": \"x\",\n}\n";
+        fs::write(&jsonc, orig).unwrap();
+
+        let targets = detect_targets(&homes);
+        let oc = targets.iter().find(|t| t.id == "opencode").unwrap();
+        assert_eq!(oc.config_path, jsonc);
+
+        let src_exe = std::env::current_exe().unwrap();
+        let err = enable_single_agent_in(&homes, &src_exe, "opencode", false, false, None)
+            .unwrap_err();
+        assert!(err.contains("plain JSON"), "{err}");
+        assert_eq!(fs::read_to_string(&jsonc).unwrap(), orig);
+        assert!(!oc_dir.join("opencode.jsonc.airlock.bak").exists());
+        assert!(!oc_dir.join("opencode.json").exists());
         let _ = fs::remove_dir_all(&base);
     }
 }

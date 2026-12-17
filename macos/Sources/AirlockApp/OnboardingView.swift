@@ -949,7 +949,7 @@ struct OnboardingFlowView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("No installed coding agent config files detected yet.")
                             .airlockType(.bodyMedium)
-                        Text("Install Claude Code, Cursor, Codex, Antigravity, Windsurf, or Claude Desktop and connect them anytime from the Agents tab.")
+                        Text("Install Claude Code, Cursor, Codex, Antigravity, Windsurf, OpenCode, or Claude Desktop and connect them anytime from the Agents tab.")
                             .airlockType(.detail)
                     }
                     .padding(12)

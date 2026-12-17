@@ -855,6 +855,21 @@ pub async fn run_doctor() -> String {
         misses
     ));
 
+    report.push_str("\nAgents:\n");
+    for a in crate::install::inspect_agent_details() {
+        let state = match (a.detected, a.configured) {
+            (_, true) => "configured",
+            (true, false) => "detected, not configured",
+            (false, false) => "not detected",
+        };
+        report.push_str(&format!(
+            "  {:<15} {state}{} ({})\n",
+            a.name,
+            if a.rules_installed { " · rules" } else { "" },
+            a.config_path
+        ));
+    }
+
     report.push_str("\nTools on PATH:\n");
     #[cfg(windows)]
     let tools = ["git", "python", "node", "cargo", "rojo"];
