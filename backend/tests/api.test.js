@@ -1454,3 +1454,67 @@ test("two Macs cannot bind the same license at the same time", async () => {
   assert.equal(await store.replaceIf(key, { ...unbound, hardware_id: MAC_A }, bind(MAC_A)), true);
   assert.equal(JSON.parse(await store.get(key)).hardware_id, MAC_A);
 });
+
+test("a stale activation-missing recovery does not overwrite a newer activation", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  // Polar no longer knows the stored activation.
+  c.polar.validate = async () => ({ status: 404, json: {} });
+  let reactivated;
+  let racing = true;
+  const replaceIf = c.store.replaceIf.bind(c.store);
+  c.store.replaceIf = async (key, expect, value) => {
+    // Just before this request saves the record, the app activates again and changes it.
+    if (racing) {
+      racing = false;
+      c.polar.activate = async () => ({ status: 200, json: { id: "act-2", license_key_id: "lk-1" } });
+      reactivated = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+    }
+    return replaceIf(key, expect, value);
+  };
+  const stale = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "act-1", hardware_id: MAC_A } });
+  assert.equal(reactivated.status, 200);
+  // A temporary failure, not a 4xx: app version 1.0.3 clears its stored key on a 4xx from validate.
+  assert.equal(stale.status, 503);
+  assert.equal(stale.json.error, "conflict");
+  const stored = await storedLicense(c);
+  assert.equal(stored.activation_id, "act-2");
+  assert.equal(stored.hardware_id, MAC_A);
+  assert.equal(stored.status, "active");
+});
+
+test("a missing activation is cleared only while the binding is unchanged", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  c.polar.validate = async () => ({ status: 404, json: {} });
+  const res = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "act-1", hardware_id: MAC_A } });
+  assert.equal(res.status, 409);
+  assert.equal(res.json.error, "activation_missing");
+  const stored = await storedLicense(c);
+  assert.equal(stored.activation_id, null);
+  assert.equal(stored.hardware_id, MAC_A);
+});
+
+test("the receipt lookup never replaces a licence record the app already activated", async () => {
+  const c = ctx();
+  c.polar.getCheckout = async () => ({ status: 200, json: { status: "succeeded", customer_id: "cus_1" } });
+  c.polar.listKeys = async () => ({ status: 200, json: { items: [{ id: "lk-1", key: "GOOD-KEY", status: "granted" }] } });
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  // The first lookup of the licence record behaves as if the app had not activated yet.
+  const get = c.store.get.bind(c.store);
+  let first = true;
+  c.store.get = async (key) => {
+    const value = await get(key);
+    if (first && key.startsWith("lic:")) {
+      first = false;
+      return null;
+    }
+    return value;
+  };
+  const res = await call(c, "GET", "/api/checkout", { query: { checkout_id: "chk_paid" } });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.key, "GOOD-KEY");
+  const stored = await storedLicense(c);
+  assert.equal(stored.device_id, "dev-a");
+  assert.equal(stored.hardware_id, MAC_A);
+});

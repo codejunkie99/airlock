@@ -1101,18 +1101,24 @@ export async function handle(request, deps = {}) {
       if (still.error) return json(502, { error: "polar_error" });
       const latest = (await readRecord(store, licenseKey)) || record;
       if (!still.ok || latest.status === "revoked") {
-        latest.status = "revoked";
-        await writeRecord(store, licenseKey, latest);
+        await markRevoked(store, licenseKey);
         return licenseError("revoked");
       }
+      // Only if the binding is still the one just read. The app may have activated again while
+      // Polar was answering, and that newer activation must not be cleared.
+      const seen = {
+        device_id: latest.device_id,
+        activation_id: latest.activation_id,
+        hardware_id: latest.hardware_id || "",
+      };
       latest.activation_id = null;
-      await writeRecord(store, licenseKey, latest);
+      const kept = await replaceRecord(store, licenseKey, seen, latest);
+      // Answered as a temporary failure: app version 1.0.3 clears its stored key on any 4xx here.
+      if (!kept) return json(503, { error: "conflict" });
       return json(409, { error: "activation_missing" });
     }
     if (checked.status === 403) {
-      const latest = (await readRecord(store, licenseKey)) || record;
-      latest.status = "revoked";
-      await writeRecord(store, licenseKey, latest);
+      await markRevoked(store, licenseKey);
       return licenseError("revoked");
     }
     if (checked.status >= 400) return json(502, { error: "polar_error" });
@@ -1574,9 +1580,9 @@ async function checkoutStatus(polar, store, env, checkoutId) {
       const existing = await readRecord(store, key);
       if (existing?.status === "revoked") return json(200, { status: "revoked", key: null, price: PRICE_USD });
       await store.set(`checkout-key:${checkoutId}`, JSON.stringify({ key, polar_key_id: resolved.id }));
-      if (!existing) {
-        await writeRecord(store, key, { key, device_id: null, activation_id: null, polar_key_id: resolved.id, status: "active" });
-      }
+      // Created only if it does not exist: the app may have activated the key in the meantime,
+      // and that binding must not be replaced by an empty record.
+      await createRecord(store, key, { key, device_id: null, activation_id: null, polar_key_id: resolved.id, status: "active" });
     }
   }
   if (store && key) {
@@ -1737,6 +1743,27 @@ async function revokeOrder(store, polar, orderId, checkoutId) {
   const raw = await store.get(`order-keys:${orderId}`);
   const keys = raw ? JSON.parse(raw) : [];
   for (const key of keys) await revokeStored(store, polar, key, "refund");
+}
+
+/**
+ * Marks a licence revoked while keeping whatever was written to the record meanwhile. Revoked
+ * is final, so a record that is already revoked needs no write.
+ */
+async function markRevoked(store, key, reason) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const latest = await readRecord(store, key);
+    if (!latest) return null;
+    if (latest.status === "revoked") return latest;
+    latest.status = "revoked";
+    latest.revoked_reason = reason;
+    const kept = await replaceRecord(store, key, {
+      device_id: latest.device_id,
+      activation_id: latest.activation_id,
+      hardware_id: latest.hardware_id || "",
+    }, latest);
+    if (kept) return latest;
+  }
+  return null;
 }
 
 async function revokeStored(store, polar, key, reason) {
