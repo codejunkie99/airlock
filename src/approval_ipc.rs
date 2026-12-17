@@ -89,56 +89,47 @@ pub fn request_required_approval(req: &ApprovalRequest) -> Result<ApprovalRespon
 #[cfg(target_os = "macos")]
 const TOKENMAXX_REQUIREMENT: &str = "anchor apple generic and identifier \"com.airlock.mac\" and certificate leaf[subject.OU] = \"Z4TS3CNN32\"";
 
-/// Checks that the process at the other end of `stream` is signed code that satisfies
-/// `requirement`. `None` when the peer cannot be identified.
+/// Checks that the process at the other end of `stream` is running signed code that
+/// satisfies `requirement`. The check is made on the live process, identified by its audit
+/// token, so nothing swapped on disk afterwards can stand in for it.
 #[cfg(target_os = "macos")]
 pub fn responder_satisfies(stream: &std::os::unix::net::UnixStream, requirement: &str) -> Result<(), String> {
+    use core_foundation::base::TCFType;
+    use core_foundation::data::CFData;
+    use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode, SecRequirement};
     use std::os::unix::io::AsRawFd;
-
-    let mut pid: libc::pid_t = 0;
-    let mut size = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
-    // SOL_LOCAL (0) and LOCAL_PEERPID (2) have no names in libc's macOS bindings.
-    let found = unsafe {
-        libc::getsockopt(stream.as_raw_fd(), 0, 0x0002, (&mut pid as *mut libc::pid_t).cast(), &mut size)
-    } == 0;
-    if !found || pid <= 0 {
-        return Err("the process that answered the approval socket could not be identified".to_string());
-    }
-    code_satisfies(pid, requirement)
-}
-
-/// Checks that the running process `pid` is signed code that satisfies `requirement`.
-///
-/// The check is made on the program file the process was started from, not on the running
-/// process itself: asking the system about a running process by its id failed on some macOS
-/// versions, and a refusal there would have locked every setting.
-#[cfg(target_os = "macos")]
-pub fn code_satisfies(pid: libc::pid_t, requirement: &str) -> Result<(), String> {
-    use core_foundation::url::CFURL;
-    use security_framework::os::macos::code_signing::{Flags, SecRequirement, SecStaticCode};
     use std::str::FromStr;
 
-    let program = executable_path(pid)?;
+    let fd = stream.as_raw_fd();
+    // SOL_LOCAL and LOCAL_PEERTOKEN (6) have no names in libc's macOS bindings. The audit
+    // token stays with the process even after it ends, so it cannot be mistaken for another.
+    let mut token = [0u8; 128];
+    let mut size = token.len() as libc::socklen_t;
+    let has_token = unsafe {
+        libc::getsockopt(fd, 0, 0x0006, token.as_mut_ptr().cast(), &mut size)
+    } == 0 && size > 0;
+    let mut attributes = GuestAttributes::new();
+    if has_token {
+        attributes.set_audit_token(CFData::from_buffer(&token[..size as usize]).as_concrete_TypeRef());
+    } else {
+        // Older systems hand out the process id instead.
+        let mut pid: libc::pid_t = 0;
+        let mut pid_size = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+        let found = unsafe {
+            libc::getsockopt(fd, 0, 0x0002, (&mut pid as *mut libc::pid_t).cast(), &mut pid_size)
+        } == 0;
+        if !found || pid <= 0 {
+            return Err("the process that answered the approval socket could not be identified".to_string());
+        }
+        attributes.set_pid(pid);
+    }
     let requirement = SecRequirement::from_str(requirement)
         .map_err(|e| format!("tokenmaxx's own requirement is not valid: {e}"))?;
-    let code = SecStaticCode::from_path(&CFURL::from_path(program, false).ok_or("invalid path")?, Flags::NONE)
-        .map_err(|err| format!("the process that answered the approval socket runs code that could not be checked ({err})"))?;
+    let code = SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE).map_err(|err| {
+        format!("the process that answered the approval socket is not signed code that could be checked ({err})")
+    })?;
     code.check_validity(Flags::NONE, &requirement)
         .map_err(|err| format!("the process that answered the approval socket is not tokenmaxx ({err})"))
-}
-
-/// The program file that the process `pid` was started from.
-#[cfg(target_os = "macos")]
-fn executable_path(pid: libc::pid_t) -> Result<std::path::PathBuf, String> {
-    use std::os::unix::ffi::OsStringExt;
-
-    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    let len = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
-    if len <= 0 {
-        return Err("the program of the process that answered the approval socket could not be found".to_string());
-    }
-    buffer.truncate(len as usize);
-    Ok(std::path::PathBuf::from(std::ffi::OsString::from_vec(buffer)))
 }
 
 fn ipc_disabled_by(value: Option<&str>) -> bool {
@@ -196,78 +187,139 @@ fn send_request(
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    use std::thread;
 
     #[cfg(target_os = "macos")]
     mod responder {
         use super::*;
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::{UnixListener, UnixStream};
+        use std::path::PathBuf;
 
-        /// A copy of a system tool, ad-hoc signed under a made-up identity, started by this test.
-        fn signed_process(identifier: &str) -> (std::process::Child, std::path::PathBuf) {
-            let dir = std::env::temp_dir().join(format!(
-                "airlock-responder-{}-{}",
-                std::process::id(),
-                identifier.rsplit('.').next().unwrap_or(identifier)
-            ));
-            let _ = std::fs::remove_dir_all(&dir);
-            std::fs::create_dir_all(&dir).unwrap();
-            let program = dir.join("helper");
-            std::fs::copy("/bin/sleep", &program).unwrap();
-            let output = std::process::Command::new("/usr/bin/codesign")
-                .args(["--force", "--sign", "-", "--identifier", identifier])
-                .arg(&program)
-                .output()
-                .expect("codesign is part of macOS");
-            assert!(
-                output.status.success(),
-                "codesign failed: {}",
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let child = std::process::Command::new(&program).arg("60").spawn().unwrap();
-            (child, dir)
+        const MADE_UP: &str = "identifier \"com.airlock.mac.test\"";
+        const HELPER_SOCKET: &str = "AIRLOCK_TEST_RESPONDER_SOCKET";
+        const HELPER_TEST: &str = "approval_ipc::tests::responder::responder_helper_serves_approvals";
+
+        /// Run only as a helper started by the tests below: answers every approval with "allow".
+        #[test]
+        #[ignore]
+        fn responder_helper_serves_approvals() {
+            let Ok(path) = std::env::var(HELPER_SOCKET) else { return };
+            let listener = UnixListener::bind(&path).unwrap();
+            // More than one connection: a test first waits for the socket, then talks to it.
+            for _ in 0..20 {
+                let Ok((mut stream, _)) = listener.accept() else { return };
+                // A connection that carries no request is the test waiting for the socket.
+                let mut line = String::new();
+                let read = BufReader::new(stream.try_clone().unwrap()).read_line(&mut line);
+                if !read.is_ok_and(|n| n > 0) {
+                    continue;
+                }
+                let _ = stream.write_all(b"{\"decision\":\"allow_once\"}\n");
+            }
+        }
+
+        /// A copy of this test program, ad-hoc signed under a made-up identity and started as a
+        /// socket server. It is a program built here, not a system tool, so it runs on every Mac.
+        struct SignedResponder {
+            child: std::process::Child,
+            socket: PathBuf,
+            dir: PathBuf,
+        }
+
+        impl SignedResponder {
+            fn start() -> Self {
+                // Each test gets its own folder: the tests run side by side.
+                static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+                let nth = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let dir = std::env::temp_dir().join(format!("airlock-responder-{}-{nth}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(&dir).unwrap();
+                let program = dir.join("responder");
+                std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+                let output = std::process::Command::new("/usr/bin/codesign")
+                    .args(["--force", "--sign", "-", "--identifier", "com.airlock.mac.test"])
+                    .arg(&program)
+                    .output()
+                    .expect("codesign is part of macOS");
+                assert!(
+                    output.status.success(),
+                    "codesign failed: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                let socket = dir.join("approval.sock");
+                let child = std::process::Command::new(&program)
+                    .args(["--exact", HELPER_TEST, "--ignored", "--nocapture", "--test-threads", "1"])
+                    .env(HELPER_SOCKET, &socket)
+                    .spawn()
+                    .unwrap();
+                let responder = Self { child, socket, dir };
+                responder.wait_for_socket();
+                responder
+            }
+
+            fn wait_for_socket(&self) {
+                for _ in 0..200 {
+                    if UnixStream::connect(&self.socket).is_ok() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                panic!("the stand-in app did not start listening");
+            }
+
+            fn answer_to(&self, requirement: &str) -> (Result<ApprovalResponse, String>, Result<(), String>) {
+                let mut stream = UnixStream::connect(&self.socket).unwrap();
+                let identity = responder_satisfies(&stream, requirement);
+                let answer = (|| {
+                    stream.write_all(b"{\"id\":\"r1\"}\n").map_err(|e| e.to_string())?;
+                    let mut line = String::new();
+                    BufReader::new(stream).read_line(&mut line).map_err(|e| e.to_string())?;
+                    serde_json::from_str::<ApprovalResponse>(&line).map_err(|e| e.to_string())
+                })();
+                (answer, identity)
+            }
+        }
+
+        impl Drop for SignedResponder {
+            fn drop(&mut self) {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
         }
 
         #[test]
         fn an_answer_counts_only_from_code_that_meets_the_requirement() {
-            const MADE_UP: &str = "identifier \"com.airlock.mac.test\"";
-            let (mut child, dir) = signed_process("com.airlock.mac.test");
-            let result = code_satisfies(child.id() as libc::pid_t, MADE_UP);
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = std::fs::remove_dir_all(&dir);
-            result.expect("a process signed for the requirement satisfies it");
+            let responder = SignedResponder::start();
+            let (answer, identity) = responder.answer_to(MADE_UP);
+            assert_eq!(identity, Ok(()));
+            assert_eq!(answer.unwrap().decision, ApprovalDecision::AllowOnce);
         }
 
         #[test]
         fn an_ad_hoc_signature_cannot_stand_in_for_the_app() {
-            // Signed with the app's own identifier, but ad hoc: anyone can do that.
-            let (mut child, dir) = signed_process("com.airlock.mac");
-            let result = code_satisfies(child.id() as libc::pid_t, TOKENMAXX_REQUIREMENT);
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = std::fs::remove_dir_all(&dir);
-            assert!(result.is_err());
-        }
-
-        /// Run by hand with `--ignored`: shows whether a process this test did not start can
-        /// be checked on this version of macOS, which is the app's situation.
-        #[test]
-        #[ignore]
-        fn a_process_that_is_not_a_child_can_be_checked() {
-            let finder = std::process::Command::new("pgrep").args(["-x", "Finder"]).output().unwrap();
-            let pid: libc::pid_t = String::from_utf8_lossy(&finder.stdout).trim().parse().unwrap();
-            let result = code_satisfies(pid, "anchor apple and identifier \"com.apple.finder\"");
-            eprintln!("Finder {pid}: {result:?}");
-            result.expect("Finder is Apple-signed code");
+            // The stand-in answers "allow", but it is not the signed app, so its answer is refused.
+            let responder = SignedResponder::start();
+            let (_, identity) = responder.answer_to(TOKENMAXX_REQUIREMENT);
+            let refusal = identity.expect_err("an ad-hoc signature must not satisfy the app's requirement");
+            assert!(refusal.contains("not tokenmaxx"), "{refusal}");
         }
 
         #[test]
         fn this_test_binary_is_not_the_app() {
-            assert!(code_satisfies(std::process::id() as libc::pid_t, TOKENMAXX_REQUIREMENT).is_err());
+            let path = std::env::temp_dir().join(format!("airlock-self-{}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&path);
+            let listener = UnixListener::bind(&path).unwrap();
+            let server = std::thread::spawn(move || listener.accept().unwrap());
+            let stream = UnixStream::connect(&path).unwrap();
+            let _peer = server.join().unwrap();
+            assert!(responder_satisfies(&stream, TOKENMAXX_REQUIREMENT).is_err());
+            let _ = std::fs::remove_file(&path);
         }
     }
-    use std::io::{BufRead, BufReader, Write};
-    use std::os::unix::net::UnixListener;
-    use std::thread;
 
     #[test]
     fn unix_socket_approval_roundtrip_works() {
