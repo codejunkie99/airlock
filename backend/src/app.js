@@ -1,5 +1,6 @@
 import { createHmac, createHash, createPrivateKey, createPublicKey, sign, verify, timingSafeEqual, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
+import { isIP } from "node:net";
 import path from "node:path";
 import Redis from "ioredis";
 
@@ -257,6 +258,97 @@ function clientIp(headers, fallback) {
   return fallback || "0.0.0.0";
 }
 
+// Polar uses this to choose currency (INR + UPI for Indian buyers). Omit anything
+// it might reject: empty, malformed, loopback, or private.
+function customerIpAddress(raw) {
+  const unwrapped = unwrapClientIp(raw);
+  if (!unwrapped) return null;
+  if (isIP(unwrapped) === 4) {
+    const octets = unwrapped.split(".").map(Number);
+    return isForwardableV4(octets) ? unwrapped : null;
+  }
+  if (isIP(unwrapped) !== 6) return null;
+  const hextets = ipv6Hextets(unwrapped);
+  if (!hextets) return null;
+  const mapped = mappedV4(hextets);
+  if (mapped) return isForwardableV4(mapped) ? mapped.join(".") : null;
+  return isForwardableV6(hextets) ? unwrapped : null;
+}
+
+function unwrapClientIp(raw) {
+  const value = String(raw ?? "").trim();
+  if (!value) return null;
+  const bracket = /^\[([^[\]]+)\](?::(\d{1,5}))?$/.exec(value);
+  if (bracket) {
+    if (bracket[2] !== undefined && Number(bracket[2]) > 65535) return null;
+    return bracket[1];
+  }
+  const v4Port = /^(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/.exec(value);
+  if (v4Port) {
+    if (Number(v4Port[2]) > 65535) return null;
+    return v4Port[1];
+  }
+  const mappedPort = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3}):(\d{1,5})$/i.exec(value);
+  if (mappedPort) {
+    if (Number(mappedPort[2]) > 65535) return null;
+    return `::ffff:${mappedPort[1]}`;
+  }
+  return value;
+}
+
+function ipv6Hextets(ip) {
+  let value = ip.toLowerCase();
+  if (value.includes(".")) {
+    const last = value.lastIndexOf(":");
+    const octets = value.slice(last + 1).split(".");
+    if (octets.length !== 4 || octets.some((part) => !/^\d{1,3}$/.test(part) || Number(part) > 255)) return null;
+    const nums = octets.map(Number);
+    const hi = ((nums[0] << 8) | nums[1]).toString(16);
+    const lo = ((nums[2] << 8) | nums[3]).toString(16);
+    value = `${value.slice(0, last)}:${hi}:${lo}`;
+  }
+  const halves = value.split("::");
+  if (halves.length > 2) return null;
+  const parseSide = (side) => {
+    if (!side) return [];
+    const parts = side.split(":");
+    if (parts.some((part) => !/^[0-9a-f]{1,4}$/.test(part))) return null;
+    return parts.map((part) => Number.parseInt(part, 16));
+  };
+  const left = parseSide(halves[0]);
+  if (!left) return null;
+  if (halves.length === 1) return left.length === 8 ? left : null;
+  const right = parseSide(halves[1]);
+  if (!right) return null;
+  const missing = 8 - left.length - right.length;
+  if (missing < 1) return null;
+  return [...left, ...Array(missing).fill(0), ...right];
+}
+
+function mappedV4(hextets) {
+  const mapped = hextets.slice(0, 5).every((part) => part === 0) && hextets[5] === 0xffff;
+  if (!mapped) return null;
+  return [(hextets[6] >> 8) & 255, hextets[6] & 255, (hextets[7] >> 8) & 255, hextets[7] & 255];
+}
+
+function isForwardableV4(octets) {
+  const [a, b] = octets;
+  if (a === 0 || a === 10 || a === 127) return false;
+  if (a === 169 && b === 254) return false;
+  if (a === 172 && b >= 16 && b <= 31) return false;
+  if (a === 192 && b === 168) return false;
+  return true;
+}
+
+function isForwardableV6(hextets) {
+  if (hextets.every((part) => part === 0)) return false;
+  if (hextets[7] === 1 && hextets.slice(0, 7).every((part) => part === 0)) return false;
+  const first = hextets[0];
+  if ((first & 0xfe00) === 0xfc00) return false;
+  if ((first & 0xffc0) === 0xfe80) return false;
+  return true;
+}
+
 export function verifyWebhook(raw, headers, secret, nowSec = Math.floor(Date.now() / 1000)) {
   const id = header(headers, "webhook-id");
   const ts = header(headers, "webhook-timestamp");
@@ -330,15 +422,17 @@ export function createPolar(env, fetchImpl = fetch) {
         body: { key, organization_id: org, activation_id: activationId },
       });
     },
-    async createCheckout({ deviceId, successUrl }) {
+    async createCheckout({ deviceId, successUrl, customerIp }) {
+      const body = {
+        products: [productId(env)],
+        success_url: successUrl,
+        metadata: deviceId ? { device_id: deviceId } : {},
+      };
+      if (customerIp) body.customer_ip_address = customerIp;
       return call("/v1/checkouts/", {
         method: "POST",
         auth: true,
-        body: {
-          products: [productId(env)],
-          success_url: successUrl,
-          metadata: deviceId ? { device_id: deviceId } : {},
-        },
+        body,
       });
     },
     async getCheckout(id) {
@@ -610,7 +704,11 @@ export async function handle(request, deps = {}) {
     const success = `${env.SITE_URL || SITE}/success?checkout_id={CHECKOUT_ID}`;
     let created;
     try {
-      created = await polar.createCheckout({ deviceId, successUrl: success });
+      created = await polar.createCheckout({
+        deviceId,
+        successUrl: success,
+        customerIp: customerIpAddress(ip),
+      });
     } catch (err) {
       return json(err.status || 503, { error: "polar_unconfigured" });
     }

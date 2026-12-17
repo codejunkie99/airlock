@@ -5,7 +5,7 @@
   ],
   "redirects": [
     {
-      "source": "/api/:path*",
+      "source": "/api/:path((?!geo$).*)",
       "destination": "https://api.tokenmaxx.pro/api/:path*",
       "permanent": false
     }

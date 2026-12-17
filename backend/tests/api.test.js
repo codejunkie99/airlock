@@ -645,6 +645,74 @@ test("the public API host defaults to api.tokenmaxx.pro", () => {
   assert.equal(apiOrigin({}, "service.up.railway.app"), "https://service.up.railway.app");
 });
 
+async function checkoutPayload(headers, ip) {
+  let payload = null;
+  const fetchImpl = async (_url, init) => {
+    payload = JSON.parse(init.body);
+    return {
+      status: 200,
+      async text() {
+        return JSON.stringify({ id: "chk_ip", url: "https://buy.polar.sh/test" });
+      },
+    };
+  };
+  const res = await handle({
+    method: "POST",
+    url: "/api/checkout",
+    headers: headers || {},
+    body: { device_id: "dev-ip" },
+    ip,
+  }, {
+    store: createMemoryStore(),
+    env: { POLAR_ACCESS_TOKEN: "polar_test_token" },
+    fetchImpl,
+  });
+  return { res, payload };
+}
+
+test("POST /api/checkout forwards customer_ip_address when X-Forwarded-For is a public IP", async () => {
+  const cases = [
+    ["203.0.113.7, 10.0.0.1", "203.0.113.7"],
+    ["::ffff:198.51.100.23", "198.51.100.23"],
+    ["192.0.2.10:51514", "192.0.2.10"],
+    ["[2001:db8::8a2e:370:7334]:443", "2001:db8::8a2e:370:7334"],
+    ["::ffff:203.0.113.8:8443", "203.0.113.8"],
+  ];
+  for (const [xff, expected] of cases) {
+    const { res, payload } = await checkoutPayload({ "X-Forwarded-For": xff }, "127.0.0.1");
+    assert.equal(res.status, 200, xff);
+    assert.equal(payload.customer_ip_address, expected, xff);
+    assert.equal(payload.metadata.device_id, "dev-ip");
+  }
+  const direct = await checkoutPayload({}, "::ffff:203.0.113.9");
+  assert.equal(direct.payload.customer_ip_address, "203.0.113.9");
+});
+
+test("POST /api/checkout omits customer_ip_address when the IP is missing, loopback, or invalid", async () => {
+  const cases = [
+    [{}, undefined],
+    [{ "X-Forwarded-For": "127.0.0.1" }, "203.0.113.7"],
+    [{ "X-Forwarded-For": "::1" }, "8.8.8.8"],
+    [{ "X-Forwarded-For": "10.1.2.3" }, undefined],
+    [{ "X-Forwarded-For": "192.168.1.9" }, undefined],
+    [{ "X-Forwarded-For": "172.31.5.5" }, undefined],
+    [{ "X-Forwarded-For": "169.254.1.1" }, undefined],
+    [{ "X-Forwarded-For": "not-an-ip" }, undefined],
+    [{ "X-Forwarded-For": "203.0.113.7:99999" }, undefined],
+    [{ "X-Forwarded-For": "::ffff:127.0.0.1" }, undefined],
+    [{ "X-Forwarded-For": "::ffff:7f00:1" }, undefined],
+    [{ "X-Forwarded-For": "0.0.0.0" }, undefined],
+    [{ "X-Forwarded-For": "fd00::1" }, undefined],
+    [{ "X-Forwarded-For": "127.0.0.1, 203.0.113.7" }, undefined],
+  ];
+  for (const [headers, ip] of cases) {
+    const { res, payload } = await checkoutPayload(headers, ip);
+    assert.equal(res.status, 200, JSON.stringify(headers));
+    assert.equal(Object.hasOwn(payload, "customer_ip_address"), false, JSON.stringify(headers));
+    assert.equal(res.json.url, "https://buy.polar.sh/test");
+  }
+});
+
 test("health reports missing configuration without echoing secrets", async () => {
   const bare = await handle({ method: "GET", url: "/api/health", headers: {} }, { env: {}, store: null });
   assert.equal(bare.status, 503);

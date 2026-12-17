@@ -607,6 +607,7 @@ graph.observe(stage)
 // Savings: 15% more usage. Measured 46% tool-output trim x ~30% tool share of context
 // = ~14% fewer tokens (~16% more usage), rounded down; turns saved by batching not counted.
 const on=$('#on')
+// Plan rows stay in USD. 3.99 is only the payback against those US list prices.
 const money=n=>'$'+Math.round(n).toLocaleString('en-US')
 const plural=(n,unit)=>n+' '+unit+(n===1?'':'s')
 const wait=d=>d<1?plural(Math.ceil(d*24),'hour'):d<60?plural(Math.ceil(d),'day'):d<730?plural(Math.round(d/30),'month'):+(d/365).toFixed(1)+' years'
