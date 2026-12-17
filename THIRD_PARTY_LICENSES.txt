@@ -18,7 +18,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 
-Rust Crate Dependencies (281 packages):
+Rust Crate Dependencies (282 packages):
 ------------------------------------------------
 - adler2 2.0.1 (0BSD OR MIT OR Apache-2.0)
 - aho-corasick 1.1.5 (Unlicense OR MIT)
@@ -70,6 +70,7 @@ Rust Crate Dependencies (281 packages):
 - digest 0.11.3 (MIT OR Apache-2.0)
 - displaydoc 0.2.7 (MIT OR Apache-2.0)
 - dyn-clone 1.0.20 (MIT OR Apache-2.0)
+- ed25519-compact 2.6.1 (MIT)
 - ego-tree 0.11.1 (ISC)
 - encoding_rs 0.8.44 ((Apache-2.0 OR MIT) AND BSD-3-Clause)
 - encoding_rs_io 0.1.8 (MIT OR Apache-2.0)
