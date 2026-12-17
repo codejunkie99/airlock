@@ -118,3 +118,17 @@ a.get,.buy{display:inline-flex;align-items:center;text-decoration:none}
 nav a.get.buy{padding:11px 21px;border-radius:30px;background:#101622;color:#fff;font-weight:600}
 @media(max-width:800px){nav a.get{display:none}}
 .fine a{text-decoration:underline}
+
+@media(max-width:800px){
+ nav a:not(.brand){padding:12px 0}
+ .float{right:16px;bottom:calc(16px + env(safe-area-inset-bottom))}
+ footer{display:grid;grid-template-columns:1fr 1fr;gap:4px 16px;padding:22px 0 28px}
+ footer .brand{grid-column:1/-1;margin-bottom:6px}
+ footer a:not(.brand){padding:10px 0}
+ footer .buy{gap:.3em}
+ summary{padding:18px 0}
+}
+@media(max-width:400px){
+ nav{gap:13px;font-size:13.5px}
+ .brand{font-size:17px}
+}
