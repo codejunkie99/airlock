@@ -1030,11 +1030,25 @@ export async function handle(request, deps = {}) {
     });
   }
 
+  if (pathname === "/api/ready" && method === "GET") {
+    const report = await healthReport(env, store);
+    return json(report.status, { ok: report.json.ok });
+  }
+
   if (pathname === "/api/health" && method === "GET") {
+    if (!healthAuthorized(env, headers)) return json(404, { error: "not_found" });
     return await healthReport(env, store);
   }
 
   return json(404, { error: "not_found" });
+}
+
+function healthAuthorized(env, headers) {
+  const expected = typeof env.HEALTH_CHECK_TOKEN === "string" ? env.HEALTH_CHECK_TOKEN.trim() : "";
+  if (!expected) return false;
+  const provided = bearer(headers);
+  if (!provided) return false;
+  return safeEqual(provided, expected);
 }
 
 async function healthReport(env, store) {

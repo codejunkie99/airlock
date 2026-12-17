@@ -30,24 +30,43 @@ code() {
 }
 
 health_code="$(code "$API/api/health")"
-need "GET /api/health" "$health_code" "200"
-if [[ "$health_code" == "200" || "$health_code" == "503" ]]; then
+need "GET /api/health without a token" "$health_code" "404"
+ready_code="$(code "$API/api/ready")"
+need "GET /api/ready" "$ready_code" "200"
+if [[ "$ready_code" == "200" || "$ready_code" == "503" ]]; then
   BODY="$BODY" node -e '
     const fs = require("fs");
     const body = fs.readFileSync(process.env.BODY, "utf8");
     let data;
-    try { data = JSON.parse(body); } catch { console.log("fail  health body is not JSON"); process.exit(2); }
-    const checks = Array.isArray(data.checks) ? data.checks : [];
-    for (const item of checks) {
-      const mark = item.ok ? "pass" : "fail";
-      console.log(mark + "  env " + item.name);
-    }
-    if (body.includes("whsec_") || /Bearer [A-Za-z0-9]/.test(body)) {
-      console.log("fail  health response looks like it includes a secret");
+    try { data = JSON.parse(body); } catch { console.log("fail  readiness body is not JSON"); process.exit(2); }
+    if (Object.hasOwn(data, "checks") || body.includes("whsec_") || /Bearer [A-Za-z0-9]/.test(body)) {
+      console.log("fail  readiness response exposes configuration or a secret");
       process.exit(2);
     }
     if (!data.ok) process.exit(2);
   ' || fail=1
+fi
+if [[ -n "${TOKENMAXX_HEALTH_TOKEN:-}" ]]; then
+  detail_code="$(code -H "Authorization: Bearer ${TOKENMAXX_HEALTH_TOKEN}" "$API/api/health")"
+  need "GET /api/health with a token" "$detail_code" "200"
+  if [[ "$detail_code" == "200" || "$detail_code" == "503" ]]; then
+    BODY="$BODY" node -e '
+      const fs = require("fs");
+      const body = fs.readFileSync(process.env.BODY, "utf8");
+      let data;
+      try { data = JSON.parse(body); } catch { console.log("fail  health body is not JSON"); process.exit(2); }
+      const checks = Array.isArray(data.checks) ? data.checks : [];
+      for (const item of checks) {
+        const mark = item.ok ? "pass" : "fail";
+        console.log(mark + "  env " + item.name);
+      }
+      if (body.includes("whsec_") || /Bearer [A-Za-z0-9]/.test(body)) {
+        console.log("fail  health response looks like it includes a secret");
+        process.exit(2);
+      }
+      if (!data.ok) process.exit(2);
+    ' || fail=1
+  fi
 fi
 
 need "GET /api/download/mac without a key" "$(code "$API/api/download/mac")" "401"
