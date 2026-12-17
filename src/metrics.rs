@@ -16,6 +16,35 @@ const MAX_LEDGER_BYTES: u64 = 8 * 1024 * 1024;
 const ROTATE_KEEP_LINES: usize = 2_000;
 const HOST_SPILL_CUTOFF_BYTES: u64 = 10_000;
 const LOOP_WINDOW_MS: u64 = 5 * 60 * 1_000;
+/// The most a native shell tool hands the model from one command: Claude Code's Bash
+/// tool stops at 30,000 characters. Output past this never reached the model even
+/// without tokenmaxx, so trimming it saves nothing.
+pub const HOST_OUTPUT_CAP_B: u64 = 30_000;
+
+/// Bytes this event kept out of the model's context, against what the agent's own
+/// shell tool would have passed on: each job in a batch would have been one capped call.
+pub fn event_saved_bytes(e: &MetricEvent) -> u64 {
+    let cap = HOST_OUTPUT_CAP_B.saturating_mul(u64::from(e.jobs.max(1)));
+    e.effective_raw_b.min(cap).saturating_sub(e.sent_b)
+}
+
+/// Turns the measured byte and request counts into tokens saved. With no measured
+/// model (no agent logs yet) trimming counts once and batching counts nothing.
+pub fn apply_savings_model(totals: &mut MeasuredTotals, model: &crate::usage_scan::SavingsModel) {
+    let (trim, batch) = savings_tokens(totals.bytes_saved, totals.turns_avoided, model);
+    totals.kept_out_tokens = totals.bytes_saved / 4;
+    totals.carry_multiplier = 1.0 + model.carry.max(0.0);
+    totals.trim_tokens_saved = trim;
+    totals.batch_tokens_saved = batch;
+    totals.est_tokens_saved = trim + batch;
+}
+
+/// Tokens saved by trimming `bytes_saved` and by `turns_avoided` fewer requests.
+fn savings_tokens(bytes_saved: u64, turns_avoided: u64, model: &crate::usage_scan::SavingsModel) -> (u64, u64) {
+    let trim = ((bytes_saved / 4) as f64 * (1.0 + model.carry.max(0.0))).round() as u64;
+    let per_request = model.avg_context_tokens.max(0.0) * (1.0 - model.parallel_share.clamp(0.0, 1.0));
+    (trim, (turns_avoided as f64 * per_request).round() as u64)
+}
 
 static ROTATE_TICK: AtomicU64 = AtomicU64::new(0);
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -106,7 +135,18 @@ pub struct MeasuredTotals {
     pub web_trimmed_b: u64,
     pub shell_trimmed_b: u64,
     pub compression_ratio: f64,
+    /// Every token this window saved: `trim_tokens_saved + batch_tokens_saved`.
     pub est_tokens_saved: u64,
+    /// Tokens trimming kept out of context, counted once (`bytes_saved / 4`).
+    pub kept_out_tokens: u64,
+    /// How many times a kept-out token would have been sent: once, plus the later
+    /// requests in its session before a compaction, measured from local agent logs.
+    pub carry_multiplier: f64,
+    /// `kept_out_tokens * carry_multiplier`.
+    pub trim_tokens_saved: u64,
+    /// Requests batching avoided, times the measured average context each one would
+    /// have re-sent, less the share the agent would have run in parallel anyway.
+    pub batch_tokens_saved: u64,
     pub median_ms: u64,
     pub p95_ms: u64,
     pub total_exec_ms: u64,
@@ -128,6 +168,8 @@ pub struct TimeBucket {
     pub sent_b: u64,
     pub spills: u64,
     pub failures: u64,
+    /// Same method as the totals' `est_tokens_saved`, for this bucket alone.
+    pub est_tokens_saved: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -968,7 +1010,7 @@ pub fn aggregate(
         totals.web_raw_b += e.web_raw_b;
         totals.sent_b += e.sent_b;
 
-        let ev_saved = e.effective_raw_b.saturating_sub(e.sent_b);
+        let ev_saved = event_saved_bytes(e);
         totals.bytes_saved += ev_saved;
         let ev_web_trimmed = e.web_raw_b.saturating_sub(e.sent_b).min(ev_saved);
         totals.web_trimmed_b += ev_web_trimmed;
@@ -999,7 +1041,8 @@ pub fn aggregate(
     } else {
         totals.compression_ratio = 1.0;
     }
-    totals.est_tokens_saved = totals.bytes_saved / 4;
+    let model = crate::pricing::load_savings_model();
+    apply_savings_model(&mut totals, &model);
     let usd_rate = crate::policy::usd_per_million_tokens(&crate::policy::load_policy().pricing_preset);
     totals.est_usd_saved = (totals.est_tokens_saved as f64 / 1_000_000.0) * usd_rate;
 
@@ -1014,7 +1057,11 @@ pub fn aggregate(
     }
 
     // Rolling time buckets
-    let buckets = build_buckets(&filtered, window, now_ms);
+    let mut buckets = build_buckets(&filtered, window, now_ms);
+    for b in &mut buckets {
+        let (trim, batch) = savings_tokens(b.bytes_saved, b.turns_avoided, &model);
+        b.est_tokens_saved = trim + batch;
+    }
 
     // Per-client comparison rows (merged with install.rs status)
     #[derive(Default)]
@@ -1035,7 +1082,7 @@ pub fn aggregate(
         if e.jobs > 1 {
             ent.turns_avoided += (e.jobs - 1) as u64;
         }
-        ent.bytes_saved += e.effective_raw_b.saturating_sub(e.sent_b);
+        ent.bytes_saved += event_saved_bytes(e);
         ent.ms_sum += e.ms;
         ent.failed += e.failed as u64;
         ent.last_seen = Some(ent.last_seen.map_or(e.ts, |prev| prev.max(e.ts)));
@@ -1096,7 +1143,7 @@ pub fn aggregate(
         let ent = proj_map.entry(e.project.clone()).or_default();
         ent.events += 1;
         ent.commands += e.jobs as u64;
-        ent.bytes_saved += e.effective_raw_b.saturating_sub(e.sent_b);
+        ent.bytes_saved += event_saved_bytes(e);
         ent.raw_b += e.effective_raw_b;
         ent.sent_b += e.sent_b;
         ent.failed += e.failed as u64;
@@ -1193,6 +1240,7 @@ fn build_buckets(events: &[&MetricEvent], window: TimeWindow, now_ms: u64) -> Ve
                 sent_b: 0,
                 spills: 0,
                 failures: 0,
+                est_tokens_saved: 0,
             }
         })
         .collect();
@@ -1208,7 +1256,7 @@ fn build_buckets(events: &[&MetricEvent], window: TimeWindow, now_ms: u64) -> Ve
         if ev.jobs > 1 {
             b.turns_avoided += (ev.jobs - 1) as u64;
         }
-        b.bytes_saved += ev.effective_raw_b.saturating_sub(ev.sent_b);
+        b.bytes_saved += event_saved_bytes(ev);
         b.sent_b += ev.sent_b;
         if ev.spilled || ev.host_spill_risk {
             b.spills += 1;
@@ -1416,10 +1464,13 @@ pub fn format_stats_cli(snap: &DashboardSnapshot) -> String {
         let est_spawn_s = (t.builtin_jobs as f64) * 0.25;
         let est_turn_s = (t.turns_avoided as f64) * 2.5;
         let est_mins = (est_spawn_s + est_turn_s) / 60.0;
-        let est_dollars_sonnet = (t.est_tokens_saved as f64 / 1_000_000.0) * 3.0;
         out.push_str(&format!(
-            "Savings         [ESTIMATED]: ~{:.1}m agent wait saved · ~${:.2} input-token spend (@ $3/M, 250ms/spawn, 2.5s/turn)\n",
-            est_mins, est_dollars_sonnet
+            "Savings         [ESTIMATED]: ~{:.1}m agent wait saved · ~${:.2} input-token spend (250ms/spawn, 2.5s/turn)\n",
+            est_mins, t.est_usd_saved
+        ));
+        out.push_str(&format!(
+            "  tokens:       {} kept out x{:.1} re-sends = {} from trimming · {} from {} fewer requests\n",
+            t.kept_out_tokens, t.carry_multiplier, t.trim_tokens_saved, t.batch_tokens_saved, t.turns_avoided
         ));
     }
 
@@ -1510,9 +1561,53 @@ mod tests {
         assert_eq!(ev.web_cached, 1);
 
         let snap = aggregate(&[ev], TimeWindow::H24, None, None, Vec::new(), now_unix_ms());
-        assert_eq!(snap.totals.bytes_saved, 146_000 - 2_420);
-        assert_eq!(snap.totals.web_trimmed_b, 146_000 - 2_420);
+        // Without tokenmaxx the agent's own tool passes on at most HOST_OUTPUT_CAP_B,
+        // so only the part of the page under that cap counts as saved.
+        assert_eq!(snap.totals.bytes_saved, HOST_OUTPUT_CAP_B - 2_420);
+        assert_eq!(snap.totals.web_trimmed_b, HOST_OUTPUT_CAP_B - 2_420);
         assert_eq!(snap.totals.shell_trimmed_b, 0);
+    }
+
+    fn ev_bytes(raw: u64, sent: u64, jobs: u32) -> MetricEvent {
+        let output = mk_run_out("ok", false, 0, 0, 0);
+        let fmt = FormattedOutput { text: "ok".into(), raw_bytes: 2, sent_bytes: 2, spilled: false };
+        let mut e = build_run_event("claude-code", "run", "echo ok", None, &output, &fmt);
+        e.effective_raw_b = raw;
+        e.sent_b = sent;
+        e.jobs = jobs;
+        e
+    }
+
+    #[test]
+    fn saved_bytes_stop_at_what_the_agents_own_shell_would_pass_on() {
+        // A 40 MB search the agent's Bash would have cut to 30 KB saved 30 KB, not 40 MB.
+        assert_eq!(event_saved_bytes(&ev_bytes(40_000_000, 8_000, 1)), HOST_OUTPUT_CAP_B - 8_000);
+        // A batch of 3 would have been 3 separate calls, each with its own cap.
+        assert_eq!(event_saved_bytes(&ev_bytes(200_000, 9_000, 3)), 3 * HOST_OUTPUT_CAP_B - 9_000);
+        // Under the cap nothing changes.
+        assert_eq!(event_saved_bytes(&ev_bytes(12_000, 8_800, 1)), 3_200);
+        assert_eq!(event_saved_bytes(&ev_bytes(500, 900, 1)), 0);
+    }
+
+    #[test]
+    fn savings_model_carries_trims_and_values_avoided_requests() {
+        let mut t = MeasuredTotals { bytes_saved: 400_000, turns_avoided: 10, ..Default::default() };
+        let model = crate::usage_scan::SavingsModel { carry: 49.0, avg_context_tokens: 200_000.0, parallel_share: 0.25, requests: 1 };
+        apply_savings_model(&mut t, &model);
+        assert_eq!(t.kept_out_tokens, 100_000);
+        assert_eq!(t.carry_multiplier, 50.0);
+        assert_eq!(t.trim_tokens_saved, 5_000_000);
+        assert_eq!(t.batch_tokens_saved, 1_500_000); // 10 x 200k x (1 - 0.25)
+        assert_eq!(t.est_tokens_saved, 6_500_000);
+    }
+
+    #[test]
+    fn with_no_measured_model_trims_count_once_and_batches_count_nothing() {
+        let mut t = MeasuredTotals { bytes_saved: 400_000, turns_avoided: 10, ..Default::default() };
+        apply_savings_model(&mut t, &crate::usage_scan::SavingsModel::default());
+        assert_eq!(t.carry_multiplier, 1.0);
+        assert_eq!(t.est_tokens_saved, 100_000);
+        assert_eq!(t.batch_tokens_saved, 0);
     }
 
     #[test]

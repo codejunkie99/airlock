@@ -1465,6 +1465,31 @@ pub fn usage_mix_path() -> PathBuf {
     pricing_path().with_file_name("pricing-weights-v2.json")
 }
 
+/// Re-send count, context size and parallel share from the same scan as the mix.
+pub fn savings_model_path() -> PathBuf {
+    pricing_path().with_file_name("savings-model.json")
+}
+
+pub fn load_savings_model() -> crate::usage_scan::SavingsModel {
+    load_savings_model_from(&savings_model_path())
+}
+
+pub fn load_savings_model_from(path: &Path) -> crate::usage_scan::SavingsModel {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn write_atomic(path: &Path, contents: &str) {
+    if let Some(parent) = path.parent() {
+        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+        if fs::create_dir_all(parent).is_ok() && fs::write(&tmp, contents).is_ok() && fs::rename(&tmp, path).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+}
+
 pub fn load_usage_mix_from(path: &Path) -> Vec<UsageMixRow> {
     fs::read_to_string(path)
         .ok()
@@ -1475,15 +1500,21 @@ pub fn load_usage_mix_from(path: &Path) -> Vec<UsageMixRow> {
 /// Rescans the agents' local logs when the saved mix is over an hour old. Returns true if it scanned.
 pub fn refresh_usage_mix_if_stale() -> bool {
     let path = usage_mix_path();
-    let fresh = fs::metadata(&path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.elapsed().ok())
-        .is_some_and(|age| age < USAGE_MIX_MAX_AGE);
+    // Both files come from one scan; a missing savings model (first run after an
+    // update) rescans now rather than waiting out the hour.
+    let fresh = savings_model_path().is_file()
+        && fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|age| age < USAGE_MIX_MAX_AGE);
     if fresh {
         return false;
     }
     let report = crate::usage_scan::scan_local_usage(USAGE_MIX_WINDOW);
+    if let Ok(json) = serde_json::to_string(&report.savings_model) {
+        write_atomic(&savings_model_path(), &json);
+    }
     let rows: Vec<UsageMixRow> = report
         .model_mix
         .into_iter()
@@ -1491,14 +1522,8 @@ pub fn refresh_usage_mix_if_stale() -> bool {
         .collect();
     // Written even when empty, so a machine with no agent logs doesn't rescan on every sync.
     // On a first run the folder may not exist yet: the catalog is saved after this.
-    if let (Ok(json), Some(parent)) = (serde_json::to_string(&rows), path.parent()) {
-        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-        if fs::create_dir_all(parent).is_ok()
-            && fs::write(&tmp, json).is_ok()
-            && fs::rename(&tmp, &path).is_err()
-        {
-            let _ = fs::remove_file(&tmp);
-        }
+    if let Ok(json) = serde_json::to_string(&rows) {
+        write_atomic(&path, &json);
     }
     true
 }

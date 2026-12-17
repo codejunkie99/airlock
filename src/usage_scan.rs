@@ -126,7 +126,7 @@ pub struct UsageScanReport {
     pub context_share_pct: f64,
     /// Airlock's measured output compression percentage from local ledger (or conservative 75% default).
     pub measured_compression_pct: f64,
-    /// Effective reduction applied to context tokens (`TOOL_CONTEXT_SHARE * measured_compression_pct`, clamped 18..28%).
+    /// Effective reduction applied to context tokens (`TOOL_CONTEXT_SHARE * measured_compression_pct`).
     pub savings_rate_pct: f64,
     /// Percentage of ALL tokens (input + cache + output) eliminated by Airlock.
     pub total_usage_saved_pct: f64,
@@ -145,6 +145,9 @@ pub struct UsageScanReport {
     /// only each provider's top models for display; pricing the mix needs all of them.
     #[serde(skip)]
     pub model_mix: Vec<(String, String, u64, u64, u64)>,
+    /// Re-send count, context size and parallel share measured from these logs.
+    #[serde(default)]
+    pub savings_model: SavingsModel,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -224,6 +227,26 @@ struct AggSource {
     context_spend_usd: f64,
 }
 
+/// What the ledger needs to turn trimmed bytes and avoided requests into tokens,
+/// measured from the agents' local logs.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavingsModel {
+    /// Average later requests that re-send a tool result before a compaction drops it.
+    pub carry: f64,
+    /// Average input-side tokens (fresh + cache reads + cache writes) per request.
+    pub avg_context_tokens: f64,
+    /// Share of tool-calling requests that already make two or more calls at once
+    /// (Claude Code logs). Batching only saves the requests the agent wouldn't have merged.
+    #[serde(default)]
+    pub parallel_share: f64,
+    /// Requests measured.
+    pub requests: u64,
+}
+
+/// A request whose context is below this share of the previous one follows a compaction:
+/// what came before is no longer re-sent in full.
+const COMPACTION_DROP: f64 = 0.7;
+
 #[derive(Default)]
 struct ScanAccumulator {
     providers: BTreeMap<String, AggProvider>,
@@ -231,9 +254,82 @@ struct ScanAccumulator {
     min_mtime_secs: Option<u64>,
     max_mtime_secs: Option<u64>,
     unknown_models: BTreeSet<String>,
+    seq_requests: u64,
+    seq_context_tokens: f64,
+    carry_weighted: f64,
+    tool_requests: u64,
+    multi_tool_requests: u64,
+    /// tokenmaxx's own tool results: how many, the later requests that re-sent them,
+    /// and the context of the request that called them.
+    own_results: u64,
+    own_carry: f64,
+    own_context: f64,
+}
+
+/// For each request, the index one past the last request before the next compaction.
+fn stretch_ends(contexts: &[u64]) -> Vec<usize> {
+    let mut ends = vec![contexts.len(); contexts.len()];
+    let mut start = 0;
+    for i in 1..contexts.len() {
+        if (contexts[i] as f64) < COMPACTION_DROP * contexts[i - 1] as f64 {
+            ends[start..i].fill(i);
+            start = i;
+        }
+    }
+    ends
+}
+
+/// tokenmaxx registers its MCP server as `airlock`.
+fn is_own_tool(name: &str) -> bool {
+    name.starts_with("mcp__airlock__")
 }
 
 impl ScanAccumulator {
+    /// Adds one session's input-side context size per request, in order.
+    fn record_request_sequence(&mut self, contexts: &[u64]) {
+        let mut seg = 0u64;
+        let flush = |len: u64, acc: &mut f64| *acc += (len * len.saturating_sub(1)) as f64 / 2.0;
+        for (i, &c) in contexts.iter().enumerate() {
+            if i > 0 && (c as f64) < COMPACTION_DROP * contexts[i - 1] as f64 {
+                flush(seg, &mut self.carry_weighted);
+                seg = 0;
+            }
+            seg += 1;
+            self.seq_context_tokens += c as f64;
+        }
+        flush(seg, &mut self.carry_weighted);
+        self.seq_requests += contexts.len() as u64;
+    }
+
+    fn savings_model(&self) -> SavingsModel {
+        if self.seq_requests == 0 {
+            return SavingsModel::default();
+        }
+        let n = self.seq_requests as f64;
+        SavingsModel {
+            // Results land uniformly through a stretch of L requests and are re-sent
+            // (L - 1) / 2 more times on average; longer stretches hold more results.
+            // Prefer what tokenmaxx's own results actually did: a fixed share of
+            // requests re-sends far less than the average request position implies.
+            carry: if self.own_results > 0 {
+                round1(self.own_carry / self.own_results as f64)
+            } else {
+                round1(self.carry_weighted / n)
+            },
+            avg_context_tokens: if self.own_results > 0 {
+                (self.own_context / self.own_results as f64).round()
+            } else {
+                (self.seq_context_tokens / n).round()
+            },
+            parallel_share: if self.tool_requests > 0 {
+                round4(self.multi_tool_requests as f64 / self.tool_requests as f64)
+            } else {
+                0.0
+            },
+            requests: self.seq_requests,
+        }
+    }
+
     fn note_timestamp_secs(&mut self, secs: u64) {
         if secs == 0 {
             return;
@@ -426,6 +522,9 @@ fn scan_claude_code_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAc
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut line = String::new();
     let mut per_message: HashMap<String, (String, TokenBucket)> = HashMap::new();
+    let mut order: Vec<String> = Vec::new();
+    let mut tool_calls: HashMap<String, u32> = HashMap::new();
+    let mut own_calls: HashMap<String, u32> = HashMap::new();
     let mut anon_counter: u64 = 0;
 
     loop {
@@ -478,6 +577,26 @@ fn scan_claude_code_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAc
                 format!("anon_{anon_counter}")
             }
         };
+        let tool_names: Vec<&str> = msg
+            .get("content")
+            .and_then(Value::as_array)
+            .map(|c| {
+                c.iter()
+                    .filter(|b| b.get("type").and_then(Value::as_str) == Some("tool_use"))
+                    .map(|b| b.get("name").and_then(Value::as_str).unwrap_or(""))
+                    .collect()
+            })
+            .unwrap_or_default();
+        if !tool_names.is_empty() {
+            *tool_calls.entry(key.clone()).or_default() += tool_names.len() as u32;
+            let own = tool_names.iter().filter(|n| is_own_tool(n)).count() as u32;
+            if own > 0 {
+                *own_calls.entry(key.clone()).or_default() += own;
+            }
+        }
+        if !per_message.contains_key(&key) {
+            order.push(key.clone());
+        }
         per_message
             .entry(key)
             .and_modify(|existing| {
@@ -490,6 +609,23 @@ fn scan_claude_code_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAc
 
     if !per_message.is_empty() {
         acc.note_mtime(path);
+        let contexts: Vec<u64> = order
+            .iter()
+            .filter_map(|k| per_message.get(k))
+            .map(|(_, b)| b.input + b.cached_read + b.cache_write)
+            .collect();
+        acc.record_request_sequence(&contexts);
+        let ends = stretch_ends(&contexts);
+        for (i, k) in order.iter().enumerate() {
+            if let Some(&n) = own_calls.get(k) {
+                // Its result goes out with request i + 1 and every later one in the stretch.
+                acc.own_results += u64::from(n);
+                acc.own_carry += f64::from(n) * ends[i].saturating_sub(i + 1) as f64;
+                acc.own_context += f64::from(n) * contexts[i] as f64;
+            }
+        }
+        acc.tool_requests += tool_calls.len() as u64;
+        acc.multi_tool_requests += tool_calls.values().filter(|&&n| n > 1).count() as u64;
         let mut seen_providers: Vec<&str> = Vec::new();
         for (_, (model, bucket)) in per_message {
             let pid = classify_provider(&model, Some("anthropic"));
@@ -511,6 +647,7 @@ fn scan_codex_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAccumula
     let mut line = String::new();
     let mut session_model = String::from("codex");
     let mut last_usage: Option<TokenBucket> = None;
+    let mut contexts: Vec<u64> = Vec::new();
 
     loop {
         line.clear();
@@ -541,6 +678,16 @@ fn scan_codex_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAccumula
             }
         }
         if has_usage {
+            if let Some(input) = v
+                .get("payload")
+                .and_then(|p| p.get("info"))
+                .and_then(|i| i.get("last_token_usage"))
+                .and_then(|u| u.get("input_tokens"))
+                .and_then(Value::as_u64)
+                .filter(|&n| n > 0)
+            {
+                contexts.push(input);
+            }
             if let Some(u) = v
                 .get("payload")
                 .and_then(|p| p.get("info"))
@@ -571,6 +718,7 @@ fn scan_codex_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAccumula
         }
     }
 
+    acc.record_request_sequence(&contexts);
     if let Some(bucket) = last_usage {
         acc.note_mtime(path);
         let pid = classify_provider(&session_model, Some("openai"));
@@ -588,6 +736,7 @@ fn scan_antigravity_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAc
     let mut line = String::new();
     let mut seen_providers: Vec<&str> = Vec::new();
     let mut any_usage = false;
+    let mut contexts: Vec<u64> = Vec::new();
 
     loop {
         line.clear();
@@ -618,6 +767,7 @@ fn scan_antigravity_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAc
         if bucket.total() == 0 {
             continue;
         }
+        contexts.push(input + cache_read);
         let model = v
             .get("model")
             .and_then(Value::as_str)
@@ -630,6 +780,7 @@ fn scan_antigravity_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAc
         any_usage = true;
     }
 
+    acc.record_request_sequence(&contexts);
     if any_usage {
         acc.note_mtime(path);
         acc.record_session("antigravity", "Antigravity", &seen_providers);
@@ -770,6 +921,7 @@ pub fn scan_local_usage(window_raw: &str) -> UsageScanReport {
 }
 
 fn finalize_report(acc: ScanAccumulator, window: ScanWindow, scan_ms: u64) -> UsageScanReport {
+    let savings_model = acc.savings_model();
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -798,11 +950,13 @@ fn finalize_report(acc: ScanAccumulator, window: ScanWindow, scan_ms: u64) -> Us
         .bytes_saved
         .saturating_add(ledger_snap.totals.sent_b);
     let measured_trim_ratio = if ledger_total_b >= 64 * 1024 {
-        (ledger_snap.totals.bytes_saved as f64 / ledger_total_b as f64).clamp(0.55, 0.90)
+        // bytes_saved is already capped at what the agent's own shell would have passed on.
+        (ledger_snap.totals.bytes_saved as f64 / ledger_total_b as f64).clamp(0.0, 1.0)
     } else {
         DEFAULT_TRIM_RATIO
     };
-    let context_savings_ratio = (TOOL_CONTEXT_SHARE * measured_trim_ratio).clamp(0.18, 0.27);
+    // No floor or ceiling: the projection follows what the ledger measured.
+    let context_savings_ratio = (TOOL_CONTEXT_SHARE * measured_trim_ratio).clamp(0.0, 0.9);
 
     let days_observed = match (acc.min_mtime_secs, acc.max_mtime_secs) {
         (Some(min_s), Some(max_s)) => {
@@ -969,7 +1123,12 @@ fn finalize_report(acc: ScanAccumulator, window: ScanWindow, scan_ms: u64) -> Us
         providers,
         model_mix,
         sources,
+        savings_model,
     }
+}
+
+fn round4(val: f64) -> f64 {
+    (val * 10_000.0).round() / 10_000.0
 }
 
 fn round1(val: f64) -> f64 {
@@ -983,6 +1142,49 @@ fn round2(val: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn request_sequences_measure_resends_up_to_each_compaction() {
+        let mut acc = ScanAccumulator::default();
+        // 5 requests, a compaction (100k -> 30k), then 3 more: stretches of 5 and 3.
+        acc.record_request_sequence(&[20_000, 40_000, 60_000, 80_000, 100_000, 30_000, 50_000, 70_000]);
+        let m = acc.savings_model();
+        assert_eq!(m.requests, 8);
+        // (5*4/2 + 3*2/2) / 8 = 13 / 8
+        assert_eq!(m.carry, 1.6);
+        assert_eq!(m.avg_context_tokens, 56_250.0);
+        assert_eq!(SavingsModel::default(), ScanAccumulator::default().savings_model());
+        assert_eq!(stretch_ends(&[20_000, 40_000, 60_000, 80_000, 100_000, 30_000, 50_000, 70_000]), vec![5, 5, 5, 5, 5, 8, 8, 8]);
+    }
+
+    #[test]
+    fn own_results_set_the_carry_from_where_they_actually_landed() {
+        let dir = std::env::temp_dir().join(format!("airlock-carry-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("s.jsonl");
+        let line = |id: &str, ctx: u64, tool: Option<&str>| {
+            let content = tool.map_or(String::from("[]"), |t| format!(r#"[{{"type":"tool_use","id":"t{id}","name":"{t}"}}]"#));
+            format!(r#"{{"type":"assistant","message":{{"id":"{id}","model":"claude-opus-5-5","content":{content},"usage":{{"input_tokens":{ctx},"output_tokens":5}}}}}}"#)
+        };
+        // A tokenmaxx call at request 2 of 6, then 3 more requests re-send it; a compaction
+        // at request 5 drops it, so it rides along 3 times. Bash calls don't count.
+        let lines = [
+            line("a", 10_000, Some("Bash")),
+            line("b", 20_000, Some("mcp__airlock__run")),
+            line("c", 30_000, None),
+            line("d", 40_000, Some("Bash")),
+            line("e", 50_000, None),
+            line("f", 5_000, None),
+        ];
+        std::fs::write(&path, lines.join("\n")).unwrap();
+        let mut acc = ScanAccumulator::default();
+        scan_claude_code_file(&path, None, &mut acc);
+        let m = acc.savings_model();
+        assert_eq!(m.carry, 3.0);
+        assert_eq!(m.avg_context_tokens, 20_000.0);
+        assert_eq!(m.requests, 6);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     use std::io::Write;
 
     #[test]

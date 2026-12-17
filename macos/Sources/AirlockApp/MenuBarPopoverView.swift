@@ -426,11 +426,13 @@ extension Formatters {
 extension AirlockStatusPayload {
     var traySavingsPoints: [SparkPoint] {
         let totals = snapshot.totals
-        // Allocate the estimate by trimmed bytes to avoid rounding tokens per bucket.
-        let rate = totals.bytesSaved > 0 ? totals.estUsdSaved / Double(totals.bytesSaved) : 0
+        // Each bucket's tokens come from the engine (trimming carried through later
+        // requests, plus requests batching avoided); dollars follow at the window's rate.
+        let rate = totals.estTokensSaved > 0 ? totals.estUsdSaved / Double(totals.estTokensSaved) : 0
         return zip(activityPoints, snapshot.buckets).map { point, bucket in
-            let amount = Double(bucket.bytesSaved) * rate
-            let tokens = Formatters.compactTokens(bucket.bytesSaved / 4)
+            let saved = bucket.estTokensSaved ?? bucket.bytesSaved / 4
+            let amount = Double(saved) * rate
+            let tokens = Formatters.compactTokens(saved)
             let label = "\(AirlockFormat.compactCount(bucket.commands)) cmds · \(Formatters.compactBytes(bucket.bytesSaved)) · \(tokens) tokens · ~\(Formatters.savedUSD(amount)) saved"
             return SparkPoint(id: point.id, date: point.date, value: point.value,
                               label: label, detail: point.detail, tone: point.tone)
