@@ -358,13 +358,15 @@ fn intercept_upstream_line(
 
             // 1. Scrub secrets BEFORE spilling/compressing so raw secrets never touch temp files.
             //    Escape sequences go first so a secret split by them cannot be reassembled later.
+            //    The text without them is kept whether or not a secret matched: one hidden
+            //    inside an escape sequence is gone once the sequences are removed.
             if redact_enabled {
                 let rep = redact::redact_visible_text(&text, &[]);
+                item_changed |= text != rep.text;
+                text = rep.text;
                 if rep.count > 0 {
-                    text = rep.text;
                     secrets_scrubbed += rep.count as usize;
                     categories.extend(rep.categories);
-                    item_changed = true;
                 }
             }
 
@@ -389,12 +391,16 @@ fn intercept_upstream_line(
     if redact_enabled {
         if let Some(err_obj) = msg.get_mut("error").and_then(Value::as_object_mut) {
             if let Some(err_msg) = err_obj.get("message").and_then(Value::as_str) {
+                // As with the text blocks, the message without escape sequences is kept
+                // whether or not a secret matched.
                 let rep = redact::redact_visible_text(err_msg, &[]);
+                if rep.text != err_msg {
+                    err_obj.insert("message".to_string(), Value::String(rep.text));
+                    modified = true;
+                }
                 if rep.count > 0 {
                     secrets_scrubbed += rep.count as usize;
                     categories.extend(rep.categories);
-                    err_obj.insert("message".to_string(), Value::String(rep.text));
-                    modified = true;
                 }
             }
         }
@@ -831,6 +837,70 @@ mod tests {
         assert!(!message.contains("SuperSecretPass99"), "{message:?}");
         assert!(!message.contains('\x1b'), "{message:?}");
         assert!(message.contains("postgres://admin:[REDACTED:URL_SECRET]@db:5432/app"));
+    }
+
+    /// A secret hidden inside an escape sequence leaves with the sequence, so nothing is
+    /// left to match. The text without escape sequences is kept all the same: handing back
+    /// the original would hand back the secret.
+    #[test]
+    fn keeps_text_without_escape_sequences_when_no_secret_matched() {
+        let pending = Mutex::new(HashMap::new());
+        pending.lock().unwrap().insert(
+            "s:8".to_string(),
+            PendingToolCall {
+                tool: "bash".to_string(),
+                client: "cursor".to_string(),
+                args_preview: "{}".to_string(),
+                started: Instant::now(),
+            },
+        );
+        let hidden_key = "AKIAIOSFODNN7EXAMPLE";
+        let in_title = format!("\x1b]0;{hidden_key}\x07");
+
+        // Text block.
+        let raw_text = format!("before{in_title}after\nstatus=ok");
+        let text_resp = format!(
+            "{}\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": "8",
+                "result": { "content": [ { "type": "text", "text": raw_text } ] }
+            })
+        );
+        let outcome =
+            intercept_upstream_line(&text_resp, "billing", &pending, true, MAX_MCP_TEXT_BYTES);
+        assert_ne!(outcome.output_line, text_resp, "the response is rewritten");
+        let parsed: Value = serde_json::from_str(outcome.output_line.trim()).unwrap();
+        let text = parsed["result"]["content"][0]["text"].as_str().unwrap();
+        assert_eq!(text, "beforeafter\nstatus=ok");
+        assert!(!text.contains(hidden_key), "{text:?}");
+        assert!(!text.contains('\x1b'), "{text:?}");
+
+        // Error message.
+        pending.lock().unwrap().insert(
+            "s:8".to_string(),
+            PendingToolCall {
+                tool: "bash".to_string(),
+                client: "cursor".to_string(),
+                args_preview: "{}".to_string(),
+                started: Instant::now(),
+            },
+        );
+        let error_resp = format!(
+            "{}\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": "8",
+                "error": { "code": -1, "message": format!("connection to db failed{in_title}") }
+            })
+        );
+        let outcome =
+            intercept_upstream_line(&error_resp, "billing", &pending, true, MAX_MCP_TEXT_BYTES);
+        assert_ne!(outcome.output_line, error_resp, "the response is rewritten");
+        let parsed: Value = serde_json::from_str(outcome.output_line.trim()).unwrap();
+        let message = parsed["error"]["message"].as_str().unwrap();
+        assert_eq!(message, "connection to db failed");
+        assert!(!message.contains(hidden_key), "{message:?}");
     }
 
     #[test]

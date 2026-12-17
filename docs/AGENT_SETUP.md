@@ -23,6 +23,8 @@ airlock install --with-rules --no-hooks
 airlock install --root /path/to/repo --with-rules
 ```
 
+A command that changes tokenmaxx's own settings (`airlock install`, `airlock uninstall`, `airlock agent enable` and `disable`, `airlock policy set` and `init-repo`, `airlock vault set` and `delete`, `airlock checkpoint rewind`, `airlock mcp-servers unwrap`) needs your approval in tokenmaxx however it is written: tokenmaxx shows its prompt, you approve with Touch ID or your login password, and only then does the command run. Without an approval it stops with exit status `126` and changes nothing. Run these from your own Terminal; inside a command that tokenmaxx supervises, such as one started by an agent, they never run. tokenmaxx.app does not ask about the changes you make in its own window, because it starts those commands itself. `--dry-run` asks for nothing.
+
 Or manage individual agents directly:
 
 ```bash
@@ -169,7 +171,7 @@ airlock vault list --json
 | `AIRLOCK_NO_REDACT` | Disable pattern-based secret redaction (injected Ghost Secrets still scrub) | `1` |
 | `AIRLOCK_DISABLE_HOOK` | Bypass `airlock hook` enforcement | `1` |
 | `AIRLOCK_APPROVAL_SOCK` | Override Touch ID approval HUD Unix socket path | `/tmp/airlock-approval.sock` |
-| `AIRLOCK_NO_IPC` | Disable Unix socket IPC to the approval HUD | `1` |
+| `AIRLOCK_NO_IPC` | Disable Unix socket IPC to the approval HUD (a change to tokenmaxx's own settings is still approved in the app) | `1` |
 | `AIRLOCK_CHECKPOINTS_DIR` | Override APFS checkpoints storage directory | `/path/to/checkpoints` |
 | `AIRLOCK_MCP_EVENTS_PATH` | Override proxied MCP traffic ledger path | `/path/to/mcp_events.jsonl` |
 | `BRAVE_API_KEY` / `TAVILY_API_KEY` / `EXA_API_KEY` / `SEARXNG_URL` | Enable `websearch` (first configured wins) | `your-api-key` |

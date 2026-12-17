@@ -1115,8 +1115,18 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn session_start_runs_the_process_under_the_kernel_sandbox() {
-        let base = std::env::temp_dir().join(format!("alses_{}", std::process::id()));
+        /// Removes the folder when the check ends, including when an assertion fails.
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        // A space in the folder's name: a temporary directory can have one too.
+        let base = std::env::temp_dir().join(format!("alses_{} with spaces", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        let _cleanup = RemoveOnDrop(base.clone());
         let allowed = base.join("allowed");
         let home = base.join("home");
         std::fs::create_dir_all(&allowed).unwrap();
@@ -1131,14 +1141,13 @@ mod tests {
             app_support_dir: base.join("as"),
         };
         let mgr = SessionManager::new();
-        let cmd = format!(
-            "sh -c 'echo x > \"$1\"; echo finished' _ {}",
-            outside.display()
-        );
+        // The session starts in `allowed`, so the file is named relative to it and no path
+        // goes into the command text, where a space would split it.
+        let cmd = "sh -c 'echo x > ../home/escape.txt; echo finished'";
         let cwd = allowed.to_string_lossy().into_owned();
         let start = |sandbox: Option<&crate::sandbox::SandboxConfig>| {
             let out = mgr
-                .start_with_root_opts(&cmd, Some(&cwd), None, Some("finished"), Some(5_000), sandbox)
+                .start_with_root_opts(cmd, Some(&cwd), None, Some("finished"), Some(5_000), sandbox)
                 .unwrap();
             let id = out.split_whitespace().nth(1).unwrap().to_string();
             format!("{out}{}", mgr.kill(&id).unwrap())
@@ -1149,7 +1158,5 @@ mod tests {
         assert!(fenced.contains("Operation not permitted"), "{fenced}");
         assert!(fenced.contains("finished"), "{fenced}");
         assert!(!outside.exists());
-
-        let _ = std::fs::remove_dir_all(&base);
     }
 }

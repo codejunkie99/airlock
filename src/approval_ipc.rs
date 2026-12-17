@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,11 @@ pub struct ApprovalRequest {
     pub ts: u64,
     #[serde(default)]
     pub requires_touch_id: bool,
+    /// The command that asks changes tokenmaxx's own protection settings. The app answers
+    /// such a request itself when it started the engine that asks; any other engine gets
+    /// the regular prompt.
+    #[serde(default)]
+    pub changes_settings: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -63,21 +68,30 @@ pub fn is_hud_connected() -> bool {
 }
 
 pub fn request_approval(req: &ApprovalRequest) -> Result<ApprovalResponse, String> {
-    if std::env::var("AIRLOCK_NO_IPC")
-        .ok()
-        .map(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
-        .unwrap_or(false)
-    {
+    if ipc_disabled_by(std::env::var("AIRLOCK_NO_IPC").ok().as_deref()) {
         return Err("IPC disabled by AIRLOCK_NO_IPC".to_string());
     }
+    send_request(&approval_socket_path(), req)
+}
 
+/// Asks the app to approve `req`, and nothing in the engine's environment skips the
+/// question. `AIRLOCK_NO_IPC` only turns prompts off; it never spares the engine an
+/// approval it needs before it changes its own settings.
+pub fn request_required_approval(req: &ApprovalRequest) -> Result<ApprovalResponse, String> {
+    send_request(&approval_socket_path(), req)
+}
+
+fn ipc_disabled_by(value: Option<&str>) -> bool {
+    value.is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
+}
+
+fn send_request(sock_path: &Path, req: &ApprovalRequest) -> Result<ApprovalResponse, String> {
     #[cfg(unix)]
     {
         use std::io::{BufRead, BufReader, Write};
         use std::os::unix::net::UnixStream;
 
-        let sock_path = approval_socket_path();
-        let mut stream = UnixStream::connect(&sock_path)
+        let mut stream = UnixStream::connect(sock_path)
             .map_err(|e| format!("tokenmaxx HUD socket unavailable ({}): {e}", sock_path.display()))?;
         let timeout = Duration::from_millis(req.timeout_ms.clamp(1_000, 120_000));
         let _ = stream.set_read_timeout(Some(timeout));
@@ -104,7 +118,7 @@ pub fn request_approval(req: &ApprovalRequest) -> Result<ApprovalResponse, Strin
 
     #[cfg(not(unix))]
     {
-        let _ = req;
+        let _ = (sock_path, req);
         Err("Unix approval socket is unsupported on this OS".to_string())
     }
 }
@@ -157,6 +171,7 @@ mod tests {
             timeout_ms: 5_000,
             ts: 1,
             requires_touch_id: true,
+            changes_settings: false,
         };
         let payload = serde_json::to_string(&req).unwrap();
         stream.write_all(format!("{payload}\n").as_bytes()).unwrap();
@@ -175,5 +190,90 @@ mod tests {
         let legacy = r#"{"id":"r1","client":"cursor","cmd":"rm -rf x","raw_cmd":"rm -rf x","cwd":"/tmp","project":"demo","risk_level":"critical","reasons":[],"suggested_pattern":"rm -rf","timeout_ms":5000,"ts":1}"#;
         let parsed: ApprovalRequest = serde_json::from_str(legacy).unwrap();
         assert!(!parsed.requires_touch_id);
+        assert!(!parsed.changes_settings);
+    }
+
+    #[test]
+    fn only_an_explicit_setting_turns_ipc_off() {
+        assert!(!ipc_disabled_by(None));
+        assert!(!ipc_disabled_by(Some("")));
+        assert!(!ipc_disabled_by(Some("0")));
+        assert!(ipc_disabled_by(Some("1")));
+        assert!(ipc_disabled_by(Some(" true ")));
+    }
+
+    /// A settings change request carries its mark on the wire, and the app's answer
+    /// comes back as sent.
+    #[cfg(unix)]
+    #[test]
+    fn a_settings_change_request_reaches_the_app_and_its_answer_comes_back() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::thread;
+
+        let sock_path = std::env::temp_dir().join(format!(
+            "airlock_ipc_required_{}.sock",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&sock_path);
+        let listener = UnixListener::bind(&sock_path).unwrap();
+        let server = thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(conn.try_clone().unwrap())
+                .read_line(&mut line)
+                .unwrap();
+            let req: ApprovalRequest = serde_json::from_str(line.trim()).unwrap();
+            assert!(req.changes_settings);
+            conn.write_all(b"{\"decision\":\"deny\",\"reason\":\"not now\"}\n")
+                .unwrap();
+        });
+
+        let req = ApprovalRequest {
+            id: "req_2".into(),
+            client: "cli".into(),
+            cmd: "airlock policy set --mode paused".into(),
+            raw_cmd: "airlock policy set --mode paused".into(),
+            cwd: "/tmp".into(),
+            project: "demo".into(),
+            risk_level: "critical".into(),
+            reasons: vec!["Changes tokenmaxx's own protection settings".into()],
+            suggested_pattern: String::new(),
+            timeout_ms: 5_000,
+            ts: 1,
+            requires_touch_id: true,
+            changes_settings: true,
+        };
+        // The socket is addressed directly, so the process environment stays untouched
+        // while other tests run.
+        let resp = send_request(&sock_path, &req).unwrap();
+        server.join().unwrap();
+        let _ = std::fs::remove_file(&sock_path);
+        assert_eq!(resp.decision, ApprovalDecision::Deny);
+        assert_eq!(resp.reason.as_deref(), Some("not now"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreachable_app_is_an_error_not_an_approval() {
+        let req = ApprovalRequest {
+            id: "req_3".into(),
+            client: "cli".into(),
+            cmd: "airlock policy set".into(),
+            raw_cmd: "airlock policy set".into(),
+            cwd: "/tmp".into(),
+            project: "demo".into(),
+            risk_level: "critical".into(),
+            reasons: Vec::new(),
+            suggested_pattern: String::new(),
+            timeout_ms: 5_000,
+            ts: 1,
+            requires_touch_id: true,
+            changes_settings: true,
+        };
+        let missing = std::env::temp_dir().join("airlock_ipc_missing_socket_9f3c4b16.sock");
+        let _ = std::fs::remove_file(&missing);
+        let err = send_request(&missing, &req).unwrap_err();
+        assert!(err.contains("HUD socket unavailable"), "{err}");
     }
 }

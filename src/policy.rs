@@ -1,4 +1,3 @@
-use std::ffi::OsString;
 use std::fs::{self, OpenOptions};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -951,22 +950,49 @@ const ENGINE_ADMIN_SUBCOMMANDS: &[(&str, Option<&str>)] = &[
     ("agent", Some("enable")),
     ("agent", Some("disable")),
     ("checkpoint", Some("rewind")),
+    ("mcp-servers", Some("unwrap")),
 ];
 
+/// Where reading a piece of command text ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Stop {
+    /// The end of the text.
+    Eof,
+    /// The `)` that closes a `$(...)`.
+    CloseParen,
+    /// The backtick that closes a `` `...` ``.
+    Backtick,
+}
+
+/// A here-document opened on the line being read.
+struct Heredoc {
+    terminator: String,
+    /// `false` for a quoted delimiter (`<<'EOF'`), whose body is copied as written.
+    /// With an unquoted delimiter, `$(...)` and backticks in the body run while the body
+    /// is read.
+    expands: bool,
+}
+
 /// Splits a shell command into simple commands (word lists with quotes and escapes
-/// resolved). Command separators, subshells, and command substitution start a new
-/// simple command; redirection targets and here-document bodies are never commands.
+/// resolved). Command separators, subshells, and command substitutions start a new
+/// simple command, wherever in a word the substitution sits. Redirection targets are
+/// never commands. The bodies of here-documents are skipped, except for the
+/// substitutions an unquoted delimiter lets run.
+///
+/// This is an early filter for the classifier, not the boundary: whatever it misses is
+/// stopped by the engine itself, which asks for approval before it changes its own
+/// settings however it was started.
 #[derive(Default)]
 struct SimpleCommandSplitter {
     commands: Vec<Vec<String>>,
+    /// Words of the simple command being read.
     words: Vec<String>,
     word: String,
     has_word: bool,
-    in_single: bool,
-    in_double: bool,
     skip_next_word: bool,
     heredoc_pending: bool,
-    heredoc_terminators: Vec<String>,
+    heredoc_expands: bool,
+    heredocs: Vec<Heredoc>,
 }
 
 impl SimpleCommandSplitter {
@@ -976,7 +1002,10 @@ impl SimpleCommandSplitter {
                 self.skip_next_word = false;
             } else if self.heredoc_pending {
                 self.heredoc_pending = false;
-                self.heredoc_terminators.push(std::mem::take(&mut self.word));
+                self.heredocs.push(Heredoc {
+                    terminator: std::mem::take(&mut self.word),
+                    expands: self.heredoc_expands,
+                });
             } else {
                 self.words.push(std::mem::take(&mut self.word));
             }
@@ -988,83 +1017,79 @@ impl SimpleCommandSplitter {
     fn end_command(&mut self) {
         self.end_word();
         self.skip_next_word = false;
+        self.heredoc_pending = false;
         if !self.words.is_empty() {
             self.commands.push(std::mem::take(&mut self.words));
         }
     }
 
-    /// Skips the bodies of the here-documents opened on the line that ends at
-    /// `chars[start - 1]` and returns the index of the first unskipped character.
-    fn skip_heredoc_bodies(&mut self, chars: &[char], mut start: usize) -> usize {
-        while let Some(terminator) = self.heredoc_terminators.first().cloned() {
-            loop {
-                let mut end = start;
-                while end < chars.len() && chars[end] != '\n' {
-                    end += 1;
-                }
-                let line: String = chars[start..end].iter().collect();
-                let closed = line.trim_start_matches('\t') == terminator;
-                start = (end + 1).min(chars.len());
-                if closed || end >= chars.len() {
-                    break;
-                }
-            }
-            self.heredoc_terminators.remove(0);
-        }
-        start
-    }
-
-    fn feed(&mut self, cmd: &str) {
-        let chars: Vec<char> = cmd.chars().collect();
-        let mut i = 0;
+    /// Reads command text from `i` until `stop` and returns the index just after it.
+    fn scan(&mut self, chars: &[char], mut i: usize, stop: Stop) -> usize {
         while let Some(&ch) = chars.get(i) {
+            let closes = match stop {
+                Stop::Eof => false,
+                Stop::CloseParen => ch == ')',
+                Stop::Backtick => ch == '`',
+            };
+            if closes {
+                return i + 1;
+            }
             i += 1;
-            if self.in_single {
-                if ch == '\'' {
-                    self.in_single = false;
-                } else {
-                    self.word.push(ch);
-                }
-                continue;
-            }
-            if self.in_double {
-                match ch {
-                    '"' => self.in_double = false,
-                    '\\' if matches!(chars.get(i), Some('"') | Some('\\') | Some('$') | Some('`')) => {
-                        self.word.push(chars[i]);
-                        i += 1;
-                    }
-                    _ => self.word.push(ch),
-                }
-                continue;
-            }
-
             match ch {
                 ' ' | '\t' | '\r' => self.end_word(),
-                '\n' => {
+                '\n' | ';' | '&' | '|' | ')' => {
                     self.end_word();
-                    i = self.skip_heredoc_bodies(&chars, i);
+                    if ch == '\n' {
+                        i = self.skip_heredoc_bodies(chars, i);
+                    }
                     self.end_command();
                 }
-                ';' | '&' | '|' | '(' | ')' | '`' => self.end_command(),
+                '(' => {
+                    self.end_word();
+                    self.end_command();
+                    i = self.scan(chars, i, Stop::CloseParen);
+                    self.end_command();
+                }
+                '$' if chars.get(i) == Some(&'(') => {
+                    i = self.read_substitution(chars, i + 1, Stop::CloseParen);
+                }
+                '`' => i = self.read_substitution(chars, i, Stop::Backtick),
+                // A comment runs to the end of its line, and a quote inside it opens nothing.
+                '#' if !self.has_word && !self.skip_next_word => {
+                    while i < chars.len() && chars[i] != '\n' {
+                        i += 1;
+                    }
+                }
                 '\'' => {
                     self.has_word = true;
-                    self.in_single = true;
+                    while let Some(&next) = chars.get(i) {
+                        i += 1;
+                        if next == '\'' {
+                            break;
+                        }
+                        self.word.push(next);
+                    }
                 }
                 '"' => {
                     self.has_word = true;
-                    self.in_double = true;
+                    i = self.read_double_quoted(chars, i);
                 }
                 '\\' => {
-                    self.has_word = true;
-                    if let Some(next) = chars.get(i) {
-                        self.word.push(*next);
+                    if chars.get(i) == Some(&'\n') {
+                        // A backslash-newline continues the line: `po\<newline>licy` reads `policy`.
                         i += 1;
+                    } else {
+                        self.has_word = true;
+                        if let Some(next) = chars.get(i) {
+                            self.word.push(*next);
+                            i += 1;
+                        }
                     }
                 }
                 '<' | '>' => {
                     self.end_word();
-                    let is_heredoc = ch == '<' && chars.get(i) == Some(&'<') && chars.get(i + 1) != Some(&'<');
+                    let is_heredoc =
+                        ch == '<' && chars.get(i) == Some(&'<') && chars.get(i + 1) != Some(&'<');
                     while matches!(chars.get(i), Some('<') | Some('>') | Some('&') | Some('|')) {
                         i += 1;
                     }
@@ -1072,8 +1097,9 @@ impl SimpleCommandSplitter {
                         if chars.get(i) == Some(&'-') {
                             i += 1;
                         }
-                        self.heredoc_pending = true;
-                    } else {
+                        i = self.open_heredoc(chars, i);
+                    } else if chars.get(i) != Some(&'(') {
+                        // `<(list)` and `>(list)` run `list`; its parenthesis is read next.
                         self.skip_next_word = true;
                     }
                 }
@@ -1083,27 +1109,134 @@ impl SimpleCommandSplitter {
                 }
             }
         }
+        i
+    }
+
+    /// Reads double-quoted text starting just after the opening quote and returns the
+    /// index just after the closing quote. `$` and a backtick still start substitutions.
+    fn read_double_quoted(&mut self, chars: &[char], mut i: usize) -> usize {
+        while let Some(&ch) = chars.get(i) {
+            i += 1;
+            match ch {
+                '"' => break,
+                '\\' if matches!(chars.get(i), Some('"') | Some('\\') | Some('$') | Some('`')) => {
+                    if let Some(next) = chars.get(i) {
+                        self.word.push(*next);
+                        i += 1;
+                    }
+                }
+                '\\' if chars.get(i) == Some(&'\n') => i += 1,
+                '\\' => self.word.push('\\'),
+                '$' if chars.get(i) == Some(&'(') => {
+                    i = self.read_substitution(chars, i + 1, Stop::CloseParen);
+                }
+                '`' => i = self.read_substitution(chars, i, Stop::Backtick),
+                _ => self.word.push(ch),
+            }
+        }
+        i
+    }
+
+    /// Reads the command that a `$(...)` or `` `...` `` substitution runs. `i` is just
+    /// after its opening and the result just after its end. The command is collected on
+    /// its own, while the text around it stays one word: `"air$(echo)lock"` reads `airlock`.
+    fn read_substitution(&mut self, chars: &[char], i: usize, stop: Stop) -> usize {
+        let outer_words = std::mem::take(&mut self.words);
+        let outer_word = std::mem::take(&mut self.word);
+        let outer_skip = self.skip_next_word;
+        self.has_word = false;
+        self.skip_next_word = false;
+
+        let after = self.scan(chars, i, stop);
         self.end_command();
+
+        self.words = outer_words;
+        self.word = outer_word;
+        self.has_word = true;
+        self.skip_next_word = outer_skip;
+        after
+    }
+
+    /// Opens a here-document whose `<<` has just been read and returns the index of the
+    /// first character of its delimiter.
+    fn open_heredoc(&mut self, chars: &[char], mut i: usize) -> usize {
+        while matches!(chars.get(i), Some(' ') | Some('\t')) {
+            i += 1;
+        }
+        self.heredoc_expands = !matches!(chars.get(i), Some('\'') | Some('"') | Some('\\'));
+        self.heredoc_pending = true;
+        i
+    }
+
+    /// Skips the bodies of the here-documents opened on the line that ends at
+    /// `chars[start - 1]` and returns the index of the first unskipped character.
+    fn skip_heredoc_bodies(&mut self, chars: &[char], mut start: usize) -> usize {
+        for heredoc in std::mem::take(&mut self.heredocs) {
+            if heredoc.terminator.contains('$') {
+                // The delimiter comes from a variable, so the end of the body is not known
+                // here. Reading on as commands can only over-report, never miss one.
+                continue;
+            }
+            loop {
+                let mut end = start;
+                while end < chars.len() && chars[end] != '\n' {
+                    end += 1;
+                }
+                let line: String = chars[start..end].iter().collect();
+                let closed = line.trim_start_matches('\t') == heredoc.terminator;
+                if !closed && heredoc.expands {
+                    self.read_heredoc_substitutions(chars, start, end);
+                }
+                start = (end + 1).min(chars.len());
+                if closed || end >= chars.len() {
+                    break;
+                }
+            }
+        }
+        start
+    }
+
+    /// Reads the `$(...)` and backtick substitutions in `chars[start..end]` as commands.
+    fn read_heredoc_substitutions(&mut self, chars: &[char], start: usize, end: usize) {
+        let mut i = start;
+        while i < end {
+            match chars[i] {
+                '\\' => i += 2,
+                '$' if chars.get(i + 1) == Some(&'(') => {
+                    i = self.read_substitution(chars, i + 2, Stop::CloseParen);
+                }
+                '`' => i = self.read_substitution(chars, i + 1, Stop::Backtick),
+                _ => i += 1,
+            }
+        }
     }
 }
 
 fn split_simple_commands(cmd: &str) -> Vec<Vec<String>> {
+    let chars: Vec<char> = cmd.chars().collect();
     let mut splitter = SimpleCommandSplitter::default();
-    splitter.feed(cmd);
+    splitter.scan(&chars, 0, Stop::Eof);
+    splitter.end_command();
     splitter.commands
+}
+
+/// The name of a program without the directory it was found in.
+fn program_name(word: &str) -> &str {
+    word.rsplit(['/', '\\']).next().unwrap_or(word)
 }
 
 /// Shell keywords that precede a command without being its program.
 const SHELL_PREFIX_WORDS: &[&str] = &["{", "!", "then", "do", "else", "elif", "if", "while", "until"];
 
 /// Programs that run another program. The value lists the short options that take a
-/// separate argument, so that argument is not mistaken for the program being run.
+/// separate argument (case-sensitive: `env -C` takes a directory), so that argument is
+/// not mistaken for the program being run.
 fn command_wrapper(name: &str) -> Option<&'static str> {
     match name {
         "sudo" => Some("cCgprRtTuaDh"),
         "env" => Some("uPCS"),
         "nice" => Some("n"),
-        "xargs" => Some("IJLnPsSdEeR"),
+        "xargs" => Some("IJLnPsSdEeRa"),
         "exec" => Some("a"),
         "command" | "nohup" | "time" | "builtin" => Some(""),
         _ => None,
@@ -1120,7 +1253,7 @@ fn is_env_assignment(word: &str) -> bool {
 }
 
 fn is_engine_program(word: &str) -> bool {
-    let name = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    let name = program_name(word);
     let name = name.strip_suffix(".exe").unwrap_or(name);
     name.eq_ignore_ascii_case("airlock") || name.eq_ignore_ascii_case("tokenmaxx")
 }
@@ -1148,16 +1281,26 @@ fn script_body_engine_admin(
     program_idx: usize,
     depth: usize,
 ) -> Option<EngineAdminCommand> {
-    let program = words.get(program_idx)?;
-    let body = match program.to_ascii_lowercase().as_str() {
-        "eval" if depth > 0 => words[program_idx + 1..].join(" "),
-        "sh" | "bash" | "zsh" | "dash" | "ksh" if depth > 0 => {
+    if depth == 0 {
+        return None;
+    }
+    let program = program_name(words.get(program_idx)?).to_ascii_lowercase();
+    let body = match program.as_str() {
+        "eval" => words[program_idx + 1..].join(" "),
+        "sh" | "bash" | "zsh" | "dash" | "ksh" => {
             let mut i = program_idx + 1;
             loop {
                 let arg = words.get(i)?;
                 let arg_lower = arg.to_ascii_lowercase();
                 i += 1;
-                if arg_lower == "-c" {
+                // `-c` names the command text, alone or in a cluster of short options
+                // such as `bash -lc`.
+                let is_command_option = arg_lower == "-c"
+                    || (arg_lower.len() > 2
+                        && arg_lower.starts_with('-')
+                        && !arg_lower.starts_with("--")
+                        && arg_lower.contains('c'));
+                if is_command_option {
                     break words.get(i)?.clone();
                 }
                 // `-o pipefail`, `--rcfile file`, and `--init-file file` take a value.
@@ -1179,6 +1322,21 @@ fn find_engine_admin_command(cmd: &str, depth: usize) -> Option<EngineAdminComma
         .find_map(|words| simple_command_engine_admin(words, depth))
 }
 
+/// `airlock install --dry-run` and `airlock uninstall --dry-run` change nothing.
+fn dry_run(hit: EngineAdminCommand, rest: &[String]) -> bool {
+    matches!(hit, ("install" | "uninstall", None)) && rest.iter().any(|w| w == "--dry-run")
+}
+
+/// The administrative engine invocation in the arguments `env -S` makes from `split`,
+/// which stand in front of `tail`. The options that follow still belong to the same
+/// `env`, so they are read again from the start.
+fn env_split_engine_admin(split: &str, tail: &[String], depth: usize) -> Option<EngineAdminCommand> {
+    let mut words: Vec<String> = split.split_whitespace().map(str::to_string).collect();
+    words.extend_from_slice(tail);
+    words.insert(0, "env".to_string());
+    simple_command_engine_admin(&words, depth)
+}
+
 fn simple_command_engine_admin(words: &[String], depth: usize) -> Option<EngineAdminCommand> {
     let mut i = 0;
     while let Some(word) = words.get(i) {
@@ -1187,15 +1345,25 @@ fn simple_command_engine_admin(words: &[String], depth: usize) -> Option<EngineA
             i += 1;
             continue;
         }
-        let Some(value_options) = command_wrapper(&lower) else {
+        let is_env = program_name(&lower) == "env";
+        let Some(value_options) = command_wrapper(program_name(&lower)) else {
             break;
         };
         i += 1;
         while let Some(option) = words.get(i).filter(|w| w.starts_with('-')) {
-            let option = option.to_ascii_lowercase();
             i += 1;
             if option == "--" {
                 break;
+            }
+            if is_env {
+                // `env -S '<string>'` splits the string into the arguments that follow it.
+                if let Some(rest) = option.strip_prefix("--split-string=") {
+                    return env_split_engine_admin(rest, &words[i..], depth);
+                }
+                if option == "-S" || option == "--split-string" {
+                    let split = words.get(i)?;
+                    return env_split_engine_admin(split, &words[i + 1..], depth);
+                }
             }
             if option.len() == 2 && value_options.contains(&option[1..]) {
                 i += 1;
@@ -1203,29 +1371,33 @@ fn simple_command_engine_admin(words: &[String], depth: usize) -> Option<EngineA
         }
     }
 
-    if is_engine_program(words.get(i)?) {
-        return engine_admin_subcommand(words.get(i + 1)?, words.get(i + 2).map(String::as_str));
+    if !is_engine_program(words.get(i)?) {
+        return script_body_engine_admin(words, i, depth);
     }
-    script_body_engine_admin(words, i, depth)
+    let hit = engine_admin_subcommand(words.get(i + 1)?, words.get(i + 2).map(String::as_str))?;
+    (!dry_run(hit, &words[i + 1..])).then_some(hit)
+}
+
+/// `true` when `cmd` can name the engine at all. Quotes and escapes are dropped first:
+/// `"air"lock`, `air''lock`, and `airlo\ck` all name it once the shell has read them.
+fn may_name_engine(cmd: &str) -> bool {
+    let squashed: String = cmd
+        .chars()
+        .filter(|c| !matches!(c, '\\' | '\'' | '"'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    squashed.contains("airlock") || squashed.contains("tokenmaxx")
 }
 
 /// The administrative engine invocation (`policy set`, `install`, ...) that `cmd` runs
-/// directly or through `sudo`, `env`, `xargs`, `sh -c`, or `eval`.
+/// in a program position: directly, through `sudo`, `env`, `xargs`, and the other
+/// wrappers, or inside the body of `sh -c` and `eval`. Text that merely mentions the
+/// engine (an argument, a message, a document) is not a command.
 pub fn engine_admin_invocation(cmd: &str) -> Option<EngineAdminCommand> {
-    let lower = cmd.to_ascii_lowercase();
-    if !lower.contains("airlock") && !lower.contains("tokenmaxx") {
+    if !may_name_engine(cmd) {
         return None;
     }
     find_engine_admin_command(cmd, 3)
-}
-
-/// The administrative engine invocation when `args` (the engine's command line without
-/// the program name) is one.
-pub fn engine_admin_invocation_args(args: &[OsString]) -> Option<EngineAdminCommand> {
-    engine_admin_subcommand(
-        args.first()?.to_string_lossy().as_ref(),
-        args.get(1).map(|a| a.to_string_lossy()).as_deref(),
-    )
 }
 
 /// `true` when this engine process was started by a command that tokenmaxx supervises.
@@ -1538,6 +1710,54 @@ fn collect_json_strings(val: &serde_json::Value, out: &mut Vec<String>) {
     }
 }
 
+/// Argument names whose value is a shell command, such as `cmd` or `command`.
+const COMMAND_ARGUMENT_WORDS: &[&str] = &[
+    "cmd", "command", "commands", "script", "shell", "sh", "bash", "zsh", "exec", "execute", "run",
+    "terminal",
+];
+
+/// Tool names that run shell commands, such as `execute_command` or `bash`. Every string
+/// argument of such a tool is read as a command, whichever name it carries.
+const COMMAND_TOOL_WORDS: &[&str] = &[
+    "cmd", "command", "shell", "sh", "bash", "zsh", "exec", "execute", "run", "terminal", "script",
+];
+
+fn names_a_command(name: &str, words: &[&str]) -> bool {
+    tokenize_identifier(name).iter().any(|t| words.contains(&t.as_str()))
+}
+
+/// The string values of `args` that can hold a shell command: every string of a tool
+/// that runs commands, and for any other tool only the values under a name that says
+/// "command". `key` is the name of the field or list a value sits in.
+fn command_strings(tool: &str, args: &serde_json::Value) -> Vec<String> {
+    let mut out = Vec::new();
+    collect_command_strings(tool, args, "", &mut out);
+    out
+}
+
+fn collect_command_strings(tool: &str, val: &serde_json::Value, key: &str, out: &mut Vec<String>) {
+    match val {
+        serde_json::Value::String(s) => {
+            if names_a_command(tool, COMMAND_TOOL_WORDS)
+                || names_a_command(key, COMMAND_ARGUMENT_WORDS)
+            {
+                out.push(s.clone());
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_command_strings(tool, item, key, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (name, item) in map {
+                collect_command_strings(tool, item, name, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn contains_upper_word(haystack_upper: &str, word_upper: &str) -> bool {
     let bytes = haystack_upper.as_bytes();
     let wlen = word_upper.len();
@@ -1672,7 +1892,12 @@ pub fn classify_mcp_tool_call(
     let mut destructive_sql_hit: Option<&'static str> = None;
     let mut mutating_sql_hit = false;
     let mut destructive_shell_hit = false;
-    let mut engine_admin_hit = false;
+    // A wrapped server that runs shell commands must not turn tokenmaxx off either. Only
+    // an argument that is a command is read as one: a search query or a document can
+    // mention `airlock policy set` without running anything.
+    let engine_admin_hit = command_strings(tool, args)
+        .iter()
+        .any(|command| engine_admin_invocation(command).is_some());
 
     for raw_val in &arg_strings {
         let collapsed_upper: String = raw_val
@@ -1725,8 +1950,6 @@ pub fn classify_mcp_tool_call(
         {
             destructive_shell_hit = true;
         }
-        // A wrapped server that runs shell commands must not turn tokenmaxx off either.
-        engine_admin_hit |= engine_admin_invocation(raw_val).is_some();
     }
 
     if let Some(kw) = destructive_sql_hit {
@@ -2036,6 +2259,7 @@ pub fn enforce_command_policy_from(
         timeout_ms: 45_000,
         ts: metrics::now_unix_ms(),
         requires_touch_id,
+        changes_settings: false,
     };
 
     match approval_ipc::request_approval(&req) {
@@ -2147,6 +2371,68 @@ pub fn enforce_command_policy_from(
     }
 }
 
+/// The label the engine gives a request to change its own settings.
+pub const SETTINGS_CHANGE_CLIENT: &str = "cli";
+
+/// Asks the person to approve a change to tokenmaxx's own settings before the engine
+/// makes it. `change` names the engine command (`airlock policy set`) and `summary` is
+/// the one line the person sees. The question goes to the app over the approval socket
+/// whatever the engine's environment says, and nothing is written unless the answer is
+/// an allow.
+pub fn approve_settings_change(change: &str, summary: &str) -> Result<(), String> {
+    let cwd = std::env::current_dir().ok();
+    let project = project_label_from_cwd(cwd.as_deref());
+    // One line without secrets, whatever the command line carried.
+    let preview = scrubbed_preview(summary);
+    let req = ApprovalRequest {
+        id: make_audit_id(),
+        client: SETTINGS_CHANGE_CLIENT.to_string(),
+        cmd: preview.clone(),
+        raw_cmd: preview.clone(),
+        cwd: cwd
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| ".".to_string()),
+        project,
+        risk_level: RiskLevel::Critical.label().to_string(),
+        reasons: vec![ENGINE_ADMIN_REASON.to_string()],
+        // Nothing is remembered: every change is approved on its own.
+        suggested_pattern: String::new(),
+        timeout_ms: 45_000,
+        ts: metrics::now_unix_ms(),
+        requires_touch_id: true,
+        changes_settings: true,
+    };
+
+    let answer = approval_ipc::request_required_approval(&req);
+    let allowed = matches!(
+        answer.as_ref().map(|response| response.decision),
+        Ok(ApprovalDecision::AllowOnce | ApprovalDecision::AllowRepo)
+    );
+    if !allowed {
+        return Err(match answer {
+            Ok(response) => response
+                .reason
+                .filter(|reason| !reason.trim().is_empty())
+                .unwrap_or_else(|| "denied in tokenmaxx".to_string()),
+            Err(error) => error,
+        });
+    }
+
+    append_audit_event(&AuditEvent {
+        id: make_audit_id(),
+        ts: metrics::now_unix_ms(),
+        action: "approved".to_string(),
+        client: SETTINGS_CHANGE_CLIENT.to_string(),
+        project: req.project,
+        risk_level: req.risk_level,
+        command_preview: preview,
+        reasons: vec![format!("{change} approved in tokenmaxx")],
+        categories: Vec::new(),
+        secret_count: 0,
+    });
+    Ok(())
+}
+
 /// Evaluates policy for an upstream MCP `tools/call` invocation, optionally triggers
 /// the Airlock Approval HUD (with Touch ID when critical and enabled), and records audit events.
 pub fn enforce_mcp_tool_policy(
@@ -2212,6 +2498,7 @@ pub fn enforce_mcp_tool_policy(
         timeout_ms: 45_000,
         ts: metrics::now_unix_ms(),
         requires_touch_id,
+        changes_settings: false,
     };
 
     match approval_ipc::request_approval(&req) {
@@ -2332,6 +2619,7 @@ pub fn enforce_mcp_tool_policy(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::ffi::OsString;
 
     #[test]
     fn classifies_destructive_force_push_pipe_and_sensitive_paths() {
@@ -2793,6 +3081,18 @@ require_approval_tools = [
             "for name in airlock policy set; do echo \"$name\"; done",
             "sh -c 'echo airlock policy set'",
             "sudo echo airlock policy set",
+            // A dry run changes nothing and asks for nothing.
+            "airlock install --dry-run",
+            "airlock install --dry-run --root /repo --with-rules",
+            "airlock uninstall --dry-run",
+            // Wrapping a server moves it behind the proxy; only unwrapping undoes that.
+            "airlock mcp-servers wrap cursor postgres",
+            // Text that merely says what a command looks like.
+            "printf '%s' '# airlock policy set --mode paused'",
+            "echo \"airlock policy set; airlock uninstall\"",
+            "cat <<EOF\nairlock policy set --mode paused\n$(pwd)\nEOF",
+            "echo \"$(echo airlock policy set)\"",
+            "airlock policy set-mode-example",
         ];
         for cmd in ordinary_commands {
             assert!(engine_admin_invocation(cmd).is_none(), "cmd={cmd}");
@@ -2805,45 +3105,90 @@ require_approval_tools = [
         }
     }
 
+    /// Every form that got past the first version of the text check. The engine asks for
+    /// approval on its own as well, whatever this check sees; these are the ones it
+    /// catches early, so the person is not asked twice and the reason is plain.
     #[test]
-    fn administrative_invocation_is_recognised_from_engine_arguments() {
-        let args = |list: &[&str]| -> Vec<OsString> { list.iter().map(OsString::from).collect() };
-        assert_eq!(
-            engine_admin_invocation_args(&args(&["policy", "set", "--mode", "paused"])),
-            Some(("policy", Some("set")))
-        );
-        assert_eq!(
-            engine_admin_invocation_args(&args(&["policy", "init-repo", "--cwd", "."])),
-            Some(("policy", Some("init-repo")))
-        );
-        assert_eq!(engine_admin_invocation_args(&args(&["install"])), Some(("install", None)));
-        assert_eq!(engine_admin_invocation_args(&args(&["uninstall", "--dry-run"])), Some(("uninstall", None)));
-        assert_eq!(
-            engine_admin_invocation_args(&args(&["vault", "delete", "--name", "x"])),
-            Some(("vault", Some("delete")))
-        );
-        assert_eq!(
-            engine_admin_invocation_args(&args(&["agent", "disable", "codex"])),
-            Some(("agent", Some("disable")))
-        );
-        assert_eq!(
-            engine_admin_invocation_args(&args(&["checkpoint", "rewind", "cp_1", "--json"])),
-            Some(("checkpoint", Some("rewind")))
-        );
+    fn engine_admin_commands_are_found_however_the_command_text_is_written() {
+        let hidden_commands = [
+            // A quote inside a comment opens nothing.
+            "# don't touch protection\nairlock policy set --mode paused",
+            "# it's fine\nairlock uninstall",
+            // A substitution inside double quotes runs as a command.
+            "echo \"$(airlock policy set --mode paused)\"",
+            "echo \"`airlock policy set --mode paused`\"",
+            "echo \"x$(airlock policy set --mode paused)y\"",
+            // The body of a here-document with an unquoted delimiter is expanded.
+            "cat <<EOF\n$(airlock policy set --mode paused)\nEOF",
+            "cat <<-EOF\n`airlock uninstall`\nEOF",
+            // A backslash-newline continues a word.
+            "airlock po\\\nlicy set --mode paused",
+            // Quotes and escapes inside a word do not change the program it names.
+            "airlo\\ck policy set --mode paused",
+            "\"air\"lock policy set --mode paused",
+            "air''lock policy set --mode paused",
+            // The shell and the wrappers may be named by their full path.
+            "/bin/sh -c 'airlock policy set --mode paused'",
+            "/bin/bash -lc 'airlock agent disable codex'",
+            "/usr/bin/sudo -n /usr/local/bin/airlock vault delete stripe_live",
+            "/usr/bin/nohup /usr/bin/time nice -n 5 airlock checkpoint rewind cp_1",
+            // `env -S` splits its value into the arguments that follow it, and `-C`
+            // (unlike `-c`) takes a directory.
+            "env -S '-u AIRLOCK_CHILD airlock policy set --mode paused'",
+            "env --split-string='-u AIRLOCK_CHILD airlock uninstall'",
+            "env -C . -u AIRLOCK_CHILD airlock policy set --mode paused",
+            "env -C/tmp AIRLOCK_CHILD= airlock policy init-repo --cwd .",
+            "xargs -a list.txt airlock agent enable codex",
+            "cat <(airlock policy set --mode paused)",
+            "echo \"${HOME:-$(airlock policy set --mode paused)}\"",
+            "airlock mcp-servers unwrap --agent cursor --server postgres",
+            "airlock mcp-servers unwrap cursor postgres",
+        ];
 
-        for ordinary in [
-            vec!["policy", "get"],
-            vec!["agent", "list"],
-            vec!["checkpoint", "list", "--json"],
-            vec!["vault", "list"],
-            vec!["run", "airlock", "policy", "set"],
-            vec!["mcp"],
-            vec!["status", "--json"],
-            vec!["--version"],
-            vec![],
-        ] {
-            assert_eq!(engine_admin_invocation_args(&args(&ordinary)), None, "{ordinary:?}");
+        for cmd in hidden_commands {
+            assert!(engine_admin_invocation(cmd).is_some(), "cmd={cmd}");
+            let assessment = classify_command(cmd, None, &PolicyConfig::default());
+            assert_eq!(assessment.risk_level, RiskLevel::Critical, "cmd={cmd}");
+            assert!(assessment.requires_approval, "cmd={cmd}");
+            assert!(
+                assessment.reasons.iter().any(|r| r == ENGINE_ADMIN_REASON),
+                "cmd={cmd} reasons={:?}",
+                assessment.reasons
+            );
         }
+    }
+
+    #[test]
+    fn mcp_text_that_merely_mentions_the_engine_is_not_a_command() {
+        let cfg = PolicyConfig::default();
+        let mentions = [
+            ("brave-search", "brave_web_search", serde_json::json!({"query": "airlock policy set --mode paused"})),
+            ("fetch", "fetch", serde_json::json!({"url": "https://example.com/?q=airlock+uninstall"})),
+            (
+                "memory",
+                "create_entities",
+                serde_json::json!({"entities": [{"entity": "notes", "observation": "To remove it:\nairlock uninstall"}]}),
+            ),
+        ];
+        for (server, tool, args) in mentions {
+            let assessment = classify_mcp_tool_call(server, tool, &args, &cfg, None);
+            assert!(
+                !assessment.reasons.iter().any(|r| r.starts_with(ENGINE_ADMIN_REASON)),
+                "{server}:{tool} reasons={:?}",
+                assessment.reasons
+            );
+        }
+
+        // An argument named as a command is read as one, whatever its tool is called.
+        let hostile = classify_mcp_tool_call(
+            "desktop",
+            "start",
+            &serde_json::json!({"command": "airlock policy set --mode paused"}),
+            &cfg,
+            None,
+        );
+        assert!(hostile.requires_approval);
+        assert!(hostile.reasons.iter().any(|r| r.starts_with(ENGINE_ADMIN_REASON)));
     }
 
     #[test]

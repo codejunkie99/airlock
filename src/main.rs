@@ -710,9 +710,11 @@ fn apply_secret_redaction(
         return 0;
     }
     // Escape sequences go first: a secret split by them must be whole while it is matched.
+    // The text without them is kept whether or not a secret matched: one hidden inside an
+    // escape sequence is gone once the sequences are removed and must not come back.
     let rep = redact::redact_visible_text(output, vault_redact_pairs);
+    *output = rep.text;
     if rep.count > 0 {
-        *output = rep.text;
         policy::record_redaction_audit(client, cwd, cmd_preview, rep.count, &rep.categories);
     }
     rep.count
@@ -730,12 +732,11 @@ fn redact_run_streams(
         if stream.is_empty() {
             continue;
         }
+        // As in `apply_secret_redaction`, the text without escape sequences is always kept.
         let rep = redact::redact_visible_text(stream, vault_redact_pairs);
-        if rep.count > 0 {
-            *stream = rep.text;
-            total += rep.count;
-            categories.extend(rep.categories);
-        }
+        *stream = rep.text;
+        total += rep.count;
+        categories.extend(rep.categories);
     }
     (total, categories)
 }
@@ -1207,6 +1208,100 @@ fn resolve_cli_root(root_flag: Option<String>) -> anyhow::Result<Option<PathBuf>
     }
 }
 
+/// The engine command that changes tokenmaxx's own settings when `command` is one, and
+/// `None` for everything else. It is read from what the engine parsed, so the way the
+/// command was written cannot change the answer. The matches list every variant: a new
+/// command does not compile until it is sorted into one of the two groups.
+fn settings_change(command: Option<&Commands>) -> Option<&'static str> {
+    Some(match command? {
+        Commands::Policy { action } => match action {
+            PolicyAction::Get => return None,
+            PolicyAction::Set { .. } => "airlock policy set",
+            PolicyAction::InitRepo { .. } => "airlock policy init-repo",
+        },
+        Commands::Vault { action } => match action {
+            VaultAction::List { .. } => return None,
+            VaultAction::Set { .. } => "airlock vault set",
+            VaultAction::Delete { .. } => "airlock vault delete",
+        },
+        Commands::Agent { action } => match action {
+            AgentAction::List { .. } => return None,
+            AgentAction::Enable { .. } => "airlock agent enable",
+            AgentAction::Disable { .. } => "airlock agent disable",
+        },
+        Commands::Checkpoint { action } => match action {
+            CheckpointAction::Rewind { .. } => "airlock checkpoint rewind",
+            CheckpointAction::List { .. } | CheckpointAction::Create { .. } | CheckpointAction::Diff { .. } => {
+                return None
+            }
+        },
+        Commands::McpServers { action } => match action {
+            McpServersAction::Unwrap { .. } => "airlock mcp-servers unwrap",
+            // Wrapping a server moves it behind the proxy, so it changes nothing to undo.
+            McpServersAction::List { .. } | McpServersAction::Wrap { .. } => return None,
+        },
+        Commands::Install { dry_run: false, .. } => "airlock install",
+        Commands::Uninstall { dry_run: false, .. } => "airlock uninstall",
+        // A dry run changes nothing, and every other command only reads, runs a command
+        // of its own, or serves the agent.
+        Commands::Install { dry_run: true, .. }
+        | Commands::Uninstall { dry_run: true, .. }
+        | Commands::Run { .. }
+        | Commands::Batch { .. }
+        | Commands::Doctor { .. }
+        | Commands::Hook { .. }
+        | Commands::EngineSync { .. }
+        | Commands::Mcp { .. }
+        | Commands::Stats { .. }
+        | Commands::UsageScan { .. }
+        | Commands::Ui { .. }
+        | Commands::Status { .. }
+        | Commands::Pricing { .. }
+        | Commands::Proxy { .. }
+        | Commands::Audit { .. }
+        | Commands::Redact { .. }
+        | Commands::TestApproval { .. }
+        | Commands::Licenses => return None,
+    })
+}
+
+/// Quotes a word of the engine's command line when a reader would take part of it for a
+/// separator.
+fn quoted_word(word: &str) -> String {
+    if word.is_empty()
+        || word
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '\'' | '"' | '\\'))
+    {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    } else {
+        word.to_string()
+    }
+}
+
+/// The engine's command line as one line, shown to the person who approves it. `program`
+/// is the name the engine was started under, without its directory.
+fn command_line_summary(
+    program: &str,
+    args: impl IntoIterator<Item = impl AsRef<std::ffi::OsStr>>,
+) -> String {
+    std::iter::once(quoted_word(program))
+        .chain(args.into_iter().map(|arg| quoted_word(&arg.as_ref().to_string_lossy())))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Stops the engine (exit status 126) unless the owner approved `change` in tokenmaxx.
+fn require_settings_change_approval(change: &str, summary: &str) {
+    if let Err(detail) = policy::approve_settings_change(change, summary) {
+        let detail: String = detail.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+        eprintln!(
+            "[blocked by tokenmaxx: `{change}` changes tokenmaxx's own protection settings ({detail}). Open tokenmaxx and approve the change, or make it in the app.]"
+        );
+        std::process::exit(126);
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     if std::env::args_os().len() == 1 && ui::launched_by_explorer_double_click() {
         if ui::spawn_detached_ui().is_ok() {
@@ -1218,21 +1313,29 @@ fn main() -> anyhow::Result<()> {
     }
 
     let cli = Cli::parse();
-    // An engine started by a command tokenmaxx supervises (a script that calls `airlock`)
-    // may not change tokenmaxx's own configuration, however the command text was phrased.
-    if policy::is_supervised_child() {
-        let engine_args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
-        if let Some((sub, subsub)) = policy::engine_admin_invocation_args(&engine_args) {
-            let name = match subsub {
-                Some(subsub) => format!("{sub} {subsub}"),
-                None => sub.to_string(),
-            };
+    // A command that changes tokenmaxx's own settings is known from what the engine
+    // parsed, never from the command text. An engine that a supervised command started
+    // (a script that calls `airlock`) runs none of them. Any other engine asks the owner
+    // in the app first; the app answers its own calls, because it started them.
+    if let Some(change) = settings_change(cli.command.as_ref()) {
+        if policy::is_supervised_child() {
             eprintln!(
-                "[blocked by tokenmaxx: {}. `airlock {name}` cannot run inside a command that tokenmaxx supervises; run it from your own Terminal.]",
+                "[blocked by tokenmaxx: {}. `{change}` cannot run inside a command that tokenmaxx supervises; run it from your own Terminal.]",
                 policy::ENGINE_ADMIN_REASON
             );
             std::process::exit(126);
         }
+        let mut argv = std::env::args_os();
+        // The engine's own name, without the directory it was started from.
+        let program = argv
+            .next()
+            .and_then(|first| {
+                Path::new(&first)
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .unwrap_or_else(|| "airlock".to_string());
+        require_settings_change_approval(change, &command_line_summary(&program, argv));
     }
     if let Some(Commands::EngineSync { app_version }) = &cli.command {
         match install::sync_installed_engine(app_version.as_deref()) {
@@ -2173,6 +2276,239 @@ mod tests {
     }
 
     #[test]
+    fn the_summary_shows_the_whole_command_on_one_line() {
+        assert_eq!(
+            command_line_summary("airlock", ["policy", "set", "--mode", "paused"]),
+            "airlock policy set --mode paused"
+        );
+        assert_eq!(command_line_summary("airlock", Vec::<&str>::new()), "airlock");
+        // A word with a space or a quote in it stays one word.
+        assert_eq!(
+            command_line_summary(
+                "airlock",
+                ["policy", "set", "--add-root", "/Users/me/My Project", "it's"]
+            ),
+            "airlock policy set --add-root '/Users/me/My Project' 'it'\\''s'"
+        );
+    }
+
+    fn parsed(argv: &[&str]) -> Option<Commands> {
+        Cli::try_parse_from(argv.iter().copied())
+            .expect("command line parses")
+            .command
+    }
+
+    #[test]
+    fn parsed_commands_that_change_tokenmaxx_settings_need_approval() {
+        let changes = [
+            (vec!["airlock", "policy", "set", "--mode", "paused"], "airlock policy set"),
+            (vec!["airlock", "policy", "set"], "airlock policy set"),
+            (
+                vec!["airlock", "policy", "set", "--license-key", "sk_live_example"],
+                "airlock policy set",
+            ),
+            (
+                vec!["airlock", "policy", "init-repo", "--cwd", "."],
+                "airlock policy init-repo",
+            ),
+            (vec!["airlock", "install"], "airlock install"),
+            (
+                vec!["airlock", "install", "--root", "/repo", "--with-rules", "--no-hooks"],
+                "airlock install",
+            ),
+            (vec!["airlock", "uninstall"], "airlock uninstall"),
+            (
+                vec!["airlock", "vault", "set", "--name", "stripe_live", "--env", "STRIPE_API_KEY", "--value-stdin"],
+                "airlock vault set",
+            ),
+            (vec!["airlock", "vault", "delete", "stripe_live"], "airlock vault delete"),
+            (vec!["airlock", "vault", "delete", "--name", "stripe_live"], "airlock vault delete"),
+            (
+                vec!["airlock", "agent", "enable", "codex", "--with-rules"],
+                "airlock agent enable",
+            ),
+            (vec!["airlock", "agent", "disable", "codex"], "airlock agent disable"),
+            (vec!["airlock", "checkpoint", "rewind", "cp_1"], "airlock checkpoint rewind"),
+            (vec!["airlock", "checkpoint", "rewind", "--id", "cp_1", "--json"], "airlock checkpoint rewind"),
+            (
+                vec!["airlock", "mcp-servers", "unwrap", "--agent", "cursor", "--server", "postgres"],
+                "airlock mcp-servers unwrap",
+            ),
+            (vec!["airlock", "mcp-servers", "unwrap", "cursor", "postgres"], "airlock mcp-servers unwrap"),
+        ];
+        for (argv, change) in changes {
+            assert_eq!(settings_change(parsed(&argv).as_ref()), Some(change), "{argv:?}");
+        }
+
+        // A dry run changes nothing and asks for nothing.
+        for argv in [
+            vec!["airlock", "install", "--dry-run"],
+            vec!["airlock", "install", "--dry-run", "--root", "/repo", "--with-rules"],
+            vec!["airlock", "uninstall", "--dry-run"],
+        ] {
+            assert_eq!(settings_change(parsed(&argv).as_ref()), None, "{argv:?}");
+        }
+
+        // Everything else reads, runs a command of its own, or serves the agent.
+        for argv in [
+            vec!["airlock", "policy", "get"],
+            vec!["airlock", "agent", "list", "--json"],
+            vec!["airlock", "vault", "list", "--json"],
+            vec!["airlock", "checkpoint", "list", "--json"],
+            vec!["airlock", "checkpoint", "create", "--cwd", ".", "--cmd", "manual"],
+            vec!["airlock", "checkpoint", "diff", "cp_1", "--json"],
+            vec!["airlock", "mcp-servers", "list", "--json"],
+            vec!["airlock", "mcp-servers", "wrap", "cursor", "postgres"],
+            // A nested engine started by `airlock run` is a supervised command of its own.
+            vec!["airlock", "run", "airlock policy set --mode paused"],
+            vec!["airlock", "mcp"],
+            vec!["airlock", "status", "--json"],
+            vec!["airlock", "engine-sync", "--app-version", "1.0.0"],
+            vec!["airlock", "test-approval", "airlock policy set --mode paused"],
+            vec!["airlock", "hook", "claude-code"],
+            vec!["airlock", "pricing", "set-auto", "false"],
+            vec!["airlock", "redact", "airlock policy set"],
+            vec!["airlock", "licenses"],
+        ] {
+            assert_eq!(settings_change(parsed(&argv).as_ref()), None, "{argv:?}");
+        }
+        assert_eq!(settings_change(None), None);
+    }
+
+    /// Makes this test binary act as an engine about to change its settings. The parent
+    /// runs the fake app.
+    const SETTINGS_GATE_CHILD: &str = "AIRLOCK_TEST_SETTINGS_GATE_CHILD";
+
+    /// The engine asks the app over the approval socket and goes ahead only on an allow.
+    /// It exits with 126 when the app denies, cannot be reached, or does not answer, and
+    /// writes nothing in any of those cases. `AIRLOCK_NO_IPC` does not skip the question.
+    #[cfg(unix)]
+    #[test]
+    fn settings_change_asks_the_app_and_only_an_allow_lets_it_proceed() {
+        if std::env::var_os(SETTINGS_GATE_CHILD).is_some() {
+            let args = ["policy", "set", "--mode", "paused"].map(std::ffi::OsStr::new);
+            require_settings_change_approval("airlock policy set", &command_line_summary("airlock", args));
+            return;
+        }
+
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+
+        // `(what the app answers, AIRLOCK_NO_IPC is set, the engine may go ahead)`
+        let answers: [(&str, Option<&str>, bool, bool); 8] = [
+            ("allow_once", Some("{\"decision\":\"allow_once\"}\n"), false, true),
+            ("allow_repo", Some("{\"decision\":\"allow_repo\",\"pattern\":null}\n"), false, true),
+            ("allow_once_with_airlock_no_ipc", Some("{\"decision\":\"allow_once\"}\n"), true, true),
+            ("deny", Some("{\"decision\":\"deny\",\"reason\":\"not now\"}\n"), false, false),
+            (
+                "lock_read_only",
+                Some("{\"decision\":\"lock_read_only\"}\n"),
+                false,
+                false,
+            ),
+            ("not_a_decision", Some("{\"decision\":\"perhaps\"}\n"), false, false),
+            ("closed_without_a_decision", Some(""), false, false),
+            ("unreachable", None, false, false),
+        ];
+
+        for (index, (name, answer, no_ipc, may_proceed)) in answers.iter().enumerate() {
+            let home = std::env::temp_dir().join(format!("algate_{}_{index}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&home);
+            std::fs::create_dir_all(&home).unwrap();
+
+            // The fake app listens on its own socket, outside the engine's data directory.
+            let sock_path = std::env::temp_dir().join(format!("algate_{}_{index}.sock", std::process::id()));
+            let _ = std::fs::remove_file(&sock_path);
+            let listener = answer.map(|_| UnixListener::bind(&sock_path).unwrap());
+            let (tx, rx) = mpsc::channel();
+            let app = listener.map(|listener| {
+                let answer = answer.unwrap_or_default().to_string();
+                let name = name.to_string();
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    listener.set_nonblocking(true).unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(30);
+                    let mut conn = loop {
+                        match listener.accept() {
+                            Ok((conn, _)) => break conn,
+                            Err(_) if Instant::now() < deadline => {
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            Err(_) => panic!("the engine never asked the app ({name})"),
+                        }
+                    };
+                    let mut line = String::new();
+                    BufReader::new(conn.try_clone().unwrap())
+                        .read_line(&mut line)
+                        .unwrap();
+                    tx.send(line).unwrap();
+                    conn.write_all(answer.as_bytes()).unwrap();
+                })
+            });
+
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            // `--nocapture` leaves stderr alone, as it is when the engine really exits.
+            child
+                .args([
+                    "--exact",
+                    "--nocapture",
+                    "tests::settings_change_asks_the_app_and_only_an_allow_lets_it_proceed",
+                ])
+                .env(SETTINGS_GATE_CHILD, name)
+                .env("AIRLOCK_HOME", &home)
+                .env("AIRLOCK_APPROVAL_SOCK", &sock_path)
+                .env_remove("AIRLOCK_NO_IPC");
+            if *no_ipc {
+                child.env("AIRLOCK_NO_IPC", "1");
+            }
+            let output = child.output().unwrap();
+            let _ = std::fs::remove_file(&sock_path);
+
+            // The engine has returned, so the app has answered and the request is in.
+            let request = app.map(|app| {
+                app.join().unwrap();
+                let line = rx.try_recv().expect("the fake app received the request");
+                serde_json::from_str::<approval_ipc::ApprovalRequest>(line.trim()).unwrap()
+            });
+            let stderr = String::from_utf8_lossy(&output.stderr);
+
+            if *may_proceed {
+                assert!(output.status.success(), "{name}: {stderr}");
+                let request = request.expect("a reachable app was asked");
+                assert_eq!(request.risk_level, "critical", "{name}");
+                assert!(request.requires_touch_id, "{name}");
+                assert!(request.changes_settings, "{name}");
+                assert_eq!(request.reasons, [policy::ENGINE_ADMIN_REASON.to_string()], "{name}");
+                assert_eq!(request.cmd, "airlock policy set --mode paused", "{name}");
+                assert!(request.suggested_pattern.is_empty(), "{name}");
+                // The record of the approval is the only thing the engine wrote.
+                let written = std::fs::read_dir(&home)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect::<Vec<_>>();
+                assert_eq!(written, ["audit.jsonl"], "{name}");
+            } else {
+                assert_eq!(output.status.code(), Some(126), "{name}: {stderr}");
+                let lines = stderr.lines().collect::<Vec<_>>();
+                assert_eq!(lines.len(), 1, "{name}: one line on stderr, got {lines:?}");
+                assert!(
+                    stderr.contains("Open tokenmaxx and approve the change, or make it in the app"),
+                    "{name}: {stderr}"
+                );
+                assert!(stderr.contains("`airlock policy set`"), "{name}: {stderr}");
+                if request.is_none() {
+                    assert!(stderr.contains("HUD socket unavailable"), "{name}: {stderr}");
+                }
+                // Nothing is written before an approval: not a policy, not an audit event.
+                assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "{name}");
+            }
+            let _ = std::fs::remove_dir_all(&home);
+        }
+    }
+
+    #[test]
     fn v2_cli_subcommands_parse_all_documented_forms() {
         let pol_set = Cli::try_parse_from([
             "airlock",
@@ -2371,13 +2707,83 @@ mod tests {
         assert!(returned.contains("[REDACTED:AIRLOCK_VAULT_STRIPE_LIVE]"));
         assert!(returned.contains("AWS_ACCESS_KEY_ID=[REDACTED:AWS_KEY]"));
 
-        // Output without secrets keeps its bytes until formatting.
+        // Output without secrets also loses its escape sequences: that is the text the
+        // reader sees, and keeping the original would bring back anything hidden in them.
         let mut plain = shell::RunOutput {
             stdout: "\x1b[32mok\x1b[0m\n".to_string(),
             ..out
         };
         assert_eq!(redact_run_streams(&mut plain, &pairs).0, 0);
-        assert_eq!(plain.stdout, "\x1b[32mok\x1b[0m\n");
+        assert_eq!(plain.stdout, "ok\n");
+    }
+
+    /// `text` wrapped in a terminal hyperlink, where no reader sees it.
+    fn inside_hyperlink(text: &str) -> String {
+        format!("\x1b]8;;https://example.invalid/{text}\x07openh\x1b]8;;\x07")
+    }
+
+    #[test]
+    fn redaction_keeps_the_text_without_escape_sequences_when_no_secret_matched() {
+        let secret = "vault_secret_value_424242";
+        let pairs = vec![("stripe_live".to_string(), secret.to_string())];
+
+        // A secret hidden inside an escape sequence is removed with the sequence, so
+        // nothing matches afterwards. Returning the original text would return the secret.
+        let policy_config = policy::PolicyConfig::default();
+        for hidden in [
+            format!("link={}\n", inside_hyperlink(secret)),
+            format!("link={}\n", inside_hyperlink("AKIAIOSFODNN7EXAMPLE")),
+            "title=\x1b]0;hunter2pass\x07\n".to_string(),
+        ] {
+            let stripped = output::strip_ansi(&hidden);
+            for leaked in ["vault_secret_value_424242", "AKIAIOSFODNN7EXAMPLE", "hunter2pass"] {
+                assert!(!stripped.contains(leaked), "the escape sequence took it away: {stripped:?}");
+            }
+
+            let mut text = hidden.clone();
+            let count = apply_secret_redaction(
+                &policy_config,
+                "cli",
+                None,
+                "airlock status",
+                &mut text,
+                &pairs,
+            );
+            assert_eq!(count, 0, "nothing is left to match in: {hidden:?}");
+            assert_eq!(text, stripped);
+            assert!(!text.contains('\x1b'), "{text:?}");
+        }
+    }
+
+    #[test]
+    fn redaction_is_audited_only_when_something_matched() {
+        let Some(home) = isolated_engine_home("tests::redaction_is_audited_only_when_something_matched")
+        else {
+            return;
+        };
+        let pairs = vec![("stripe_live".to_string(), "vault_secret_value_424242".to_string())];
+        let policy_config = policy::PolicyConfig::default();
+
+        let mut hidden = format!("link={}\n", inside_hyperlink("vault_secret_value_424242"));
+        assert_eq!(
+            apply_secret_redaction(&policy_config, "cli", None, "hidden", &mut hidden, &pairs),
+            0
+        );
+        assert!(!home.join("audit.jsonl").exists(), "nothing matched, so nothing is recorded");
+
+        let mut visible = "token=vault_secret_value_424242\n\x1b[0m".to_string();
+        assert_eq!(
+            apply_secret_redaction(&policy_config, "cli", None, "visible", &mut visible, &pairs),
+            1
+        );
+        assert_eq!(visible, "token=[REDACTED:AIRLOCK_VAULT_STRIPE_LIVE]\n");
+        let events = policy::read_audit_events(10);
+        assert!(events
+            .iter()
+            .any(|event| event.action == "redacted" && event.command_preview == "visible"));
+        assert!(!events.iter().any(|event| event.command_preview == "hidden"));
+
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     /// Engine data directory of a check that runs with `isolated_engine_home`.

@@ -32,6 +32,7 @@
 - `airlock redact [text] [--stdin] [--json]`: Scrub secrets using tokenmaxx's compiled redaction engine
 - `airlock test-approval <cmd> [--client <name>] [--cwd <dir>]`: Trigger a test Touch ID / approval HUD request over `approval.sock`
 - `airlock licenses`: Print bundled open-source license notices
+- Settings changes need the owner: `install`, `uninstall`, `policy set`, `policy init-repo`, `vault set`, `vault delete`, `agent enable`, `agent disable`, `checkpoint rewind`, and `mcp-servers unwrap` ask the owner to approve the change in `tokenmaxx.app` before they run, however the command is written (`--dry-run` asks nothing). An engine started by a command that tokenmaxx supervises never runs them. Do not try to work around the prompt; ask the user to run these commands from their own Terminal or to make the change in the app.
 
 ## MCP Tools (`0` `anyOf`/`oneOf`)
 
