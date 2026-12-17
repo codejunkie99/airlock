@@ -143,101 +143,101 @@ enum SoftTone: String, CaseIterable, Hashable, Sendable {
     }
 }
 
-// MARK: - AffectUI Pure-Neutral Dual Light/Dark Design Tokens
+// MARK: - AffectUI Dual Light/Dark Design Tokens
 
-/// AffectUI-calibrated native macOS design system.
-/// Pure neutrals with zero blue-slate tint, dynamic Light + Dark appearance,
-/// tray-framed card elevation, monochrome inverted primary actions, and semantic soft tones.
+/// AffectUI-calibrated native macOS design system in the tokenmaxx.pro palette:
+/// slate-blue neutrals, navy ink, brand-blue (#1260F8) primary actions and accent,
+/// tray-framed card elevation, and semantic soft tones. Dark mode carries the same navy cast.
 enum AirlockTheme {
     // MARK: Surfaces & Chrome
-    static let windowBg = Color.dynamicHex(light: 0xF5F5F5, dark: 0x0C0C0D)
-    static let sidebarBg = Color.dynamicHex(light: 0xFCFCFC, dark: 0x121213)
-    static let trayBg = Color.dynamicHex(light: 0xF0F0F0, dark: 0x141416)
+    static let windowBg = Color.dynamicHex(light: 0xF4F7FB, dark: 0x0A0D13)
+    static let sidebarBg = Color.dynamicHex(light: 0xFAFCFE, dark: 0x0F131B)
+    static let trayBg = Color.dynamicHex(light: 0xEEF2F8, dark: 0x11161F)
     static let traySubtle = Color.dynamic(
-        light: .srgb(0, 0, 0, 0.03),
-        dark: .srgb(255, 255, 255, 0.04)
+        light: .srgb(37, 70, 129, 0.04),
+        dark: .srgb(200, 215, 245, 0.04)
     )
-    static let surface = Color.dynamicHex(light: 0xFFFFFF, dark: 0x1C1C1E)
-    static let overlay = Color.dynamicHex(light: 0xFFFFFF, dark: 0x1F1F22)
-    static let recessedBg = Color.dynamicHex(light: 0xFAFAFA, dark: 0x1F1F21)
-    static let rowStripe = Color.dynamicHex(light: 0xF9F9F9, dark: 0x202022)
+    static let surface = Color.dynamicHex(light: 0xFFFFFF, dark: 0x171D28)
+    static let overlay = Color.dynamicHex(light: 0xFFFFFF, dark: 0x1A2130)
+    static let recessedBg = Color.dynamicHex(light: 0xF5F8FC, dark: 0x1A202C)
+    static let rowStripe = Color.dynamicHex(light: 0xF7F9FD, dark: 0x1C2230)
     static let hoverBg = Color.dynamic(
-        light: .srgb(0, 0, 0, 0.05),
-        dark: .srgb(255, 255, 255, 0.07)
+        light: .srgb(37, 70, 129, 0.07),
+        dark: .srgb(200, 215, 245, 0.08)
     )
 
     // MARK: Borders & Hairlines
     static let border = Color.dynamic(
-        light: .srgb(0, 0, 0, 0.08),
-        dark: .srgb(255, 255, 255, 0.14)
+        light: .srgb(37, 70, 129, 0.15),
+        dark: .srgb(200, 215, 245, 0.14)
     )
     static let borderSubtle = Color.dynamic(
-        light: .srgb(0, 0, 0, 0.055),
-        dark: .srgb(255, 255, 255, 0.08)
+        light: .srgb(37, 70, 129, 0.10),
+        dark: .srgb(200, 215, 245, 0.08)
     )
     static let borderStrong = Color.dynamic(
-        light: .srgb(0, 0, 0, 0.13),
-        dark: .srgb(255, 255, 255, 0.20)
+        light: .srgb(37, 70, 129, 0.24),
+        dark: .srgb(200, 215, 245, 0.20)
     )
     static let cardStroke = Color.dynamic(
-        light: .srgb(10, 10, 10, 0.055),
-        dark: .srgb(255, 255, 255, 0.10)
+        light: .srgb(37, 70, 129, 0.10),
+        dark: .srgb(200, 215, 245, 0.10)
     )
-    static let panelStroke = Color.dynamicHex(light: 0xECECEC, dark: 0x222224)
+    static let panelStroke = Color.dynamicHex(light: 0xE3EAF3, dark: 0x1F2633)
 
     // MARK: Typography Ink
-    static let ink = Color.dynamicHex(light: 0x171717, dark: 0xEDEDED)
-    static let muted = Color.dynamicHex(light: 0x737373, dark: 0x8F8F92)
-    static let placeholder = Color.dynamicHex(light: 0x737378, dark: 0x89898F)
+    static let ink = Color.dynamicHex(light: 0x101622, dark: 0xE6EBF3)
+    static let muted = Color.dynamicHex(light: 0x5B6B82, dark: 0x8A96AB)
+    static let placeholder = Color.dynamicHex(light: 0x7A889E, dark: 0x7F8BA0)
 
-    // MARK: Monochrome Inverted Primary Action & Keycaps
-    static let primary = Color.dynamicHex(light: 0x171717, dark: 0xEDEDED)
-    static let primaryHover = Color.dynamicHex(light: 0x2E2E2E, dark: 0xFFFFFF)
-    static let onPrimary = Color.dynamicHex(light: 0xFFFFFF, dark: 0x161618)
+    // MARK: Brand-Blue Primary Action & Keycaps
+    static let primary = Color.dynamicHex(light: 0x1260F8, dark: 0x1F69F9)
+    static let primaryHover = Color.dynamicHex(light: 0x2A70FA, dark: 0x3A7FFB)
+    static let onPrimary = Color.white
 
-    static let primaryBevelTop = Color.dynamicHex(light: 0x323137, dark: 0xF4F4F5)
-    static let primaryBevelBottom = Color.dynamicHex(light: 0x201E25, dark: 0xE4E4E7)
-    static let primaryEdgeTop = Color.dynamicHex(light: 0x4B4951, dark: 0xFFFFFF)
-    static let primaryEdgeBottom = Color.dynamicHex(light: 0x18171B, dark: 0xD4D4D8)
+    static let primaryBevelTop = Color.dynamicHex(light: 0x2F74FA, dark: 0x3A7FFB)
+    static let primaryBevelBottom = Color.dynamicHex(light: 0x1159EA, dark: 0x1A63F0)
+    static let primaryEdgeTop = Color.dynamicHex(light: 0x5C93FB, dark: 0x6A9DFC)
+    static let primaryEdgeBottom = Color.dynamicHex(light: 0x0049D2, dark: 0x0B4FD8)
     static let primaryRing = Color.dynamic(
-        light: .srgbHex(0x0D0D0D, alpha: 1.0),
+        light: .srgbHex(0x0049D2, alpha: 1.0),
         dark: .srgb(0, 0, 0, 0.60)
     )
 
     static let primaryKbdBg = Color.dynamic(
         light: .srgb(255, 255, 255, 0.14),
-        dark: .srgb(0, 0, 0, 0.08)
+        dark: .srgb(255, 255, 255, 0.14)
     )
     static let primaryKbdFg = Color.dynamic(
         light: .srgb(255, 255, 255, 0.72),
-        dark: .srgb(25, 25, 27, 0.60)
+        dark: .srgb(255, 255, 255, 0.72)
     )
     static let quietKbdBg = Color.dynamic(
-        light: .srgb(0, 0, 0, 0.055),
-        dark: .srgb(255, 255, 255, 0.07)
+        light: .srgb(37, 70, 129, 0.07),
+        dark: .srgb(200, 215, 245, 0.07)
     )
 
     static let focusRing = Color.dynamic(
-        light: .srgb(0, 96, 226, 0.70),
+        light: .srgb(18, 96, 248, 0.60),
         dark: .srgb(77, 141, 255, 0.80)
     )
 
     // MARK: Shadows & Chart Tracks
     static let cardShadow = Color.dynamic(
-        light: .srgb(0, 0, 0, 0.05),
+        light: .srgb(37, 70, 129, 0.07),
         dark: .srgb(0, 0, 0, 0.40)
     )
     static let overlayShadow = Color.dynamic(
-        light: .srgb(0, 0, 0, 0.14),
+        light: .srgb(7, 24, 50, 0.16),
         dark: .srgb(0, 0, 0, 0.60)
     )
     static let overlayTightShadow = Color.dynamic(
-        light: .srgb(0, 0, 0, 0.06),
+        light: .srgb(7, 24, 50, 0.07),
         dark: .srgb(0, 0, 0, 0.35)
     )
     static let tickEmpty = Color.dynamic(
-        light: .srgb(0, 0, 0, 0.06),
-        dark: .srgb(255, 255, 255, 0.08)
+        light: .srgb(37, 70, 129, 0.08),
+        dark: .srgb(200, 215, 245, 0.08)
     )
 
     // MARK: Extra Categorical Chart Accents
@@ -261,7 +261,7 @@ enum AirlockTheme {
     static let textSecondary = muted
     static let textTertiary = placeholder
 
-    static let accent = SoftTone.success.dot
+    static let accent = Color.dynamicHex(light: 0x1260F8, dark: 0x4D8DFF)
     static let info = SoftTone.info.dot
     static let warning = SoftTone.warning.dot
     static let danger = SoftTone.danger.dot
@@ -2610,11 +2610,18 @@ struct NativeVibrancyView: NSViewRepresentable {
     }
 }
 
-/// Refined dual-appearance Airlock seal mark (interlocking split chamber arcs + live status jewel).
-struct ApertureEmblem: View {
+/// The tokenmaxx mascot on a tile, tinted with a status accent and optionally pulsing.
+struct MascotEmblem: View {
     let size: CGFloat
     let accent: Color
     let pulsing: Bool
+
+    private static let bodyPixels: [(CGFloat, CGFloat)] = [
+        (8, 1), (16, 1), (16, 3), (19, 3), (19, 6), (21, 6), (21, 10), (24, 10), (24, 15), (21, 15), (21, 13),
+        (20, 13), (20, 18), (16, 18), (16, 16), (14, 16), (14, 19), (10, 19), (10, 16), (8, 16), (8, 18), (4, 18),
+        (4, 13), (3, 13), (3, 15), (0, 15), (0, 10), (3, 10), (3, 6), (5, 6), (5, 3), (8, 3),
+    ]
+    private static let highlightPixels: [(CGFloat, CGFloat)] = [(8, 2), (15, 2), (15, 3), (8, 3), (8, 5), (6, 5), (6, 7), (5, 7), (5, 4), (8, 4)]
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulse = false
@@ -2627,8 +2634,6 @@ struct ApertureEmblem: View {
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-        let strokeW = max(1.5, size * 0.082)
-        let ringDiameter = size * 0.60
         let shouldPulse = pulsing && !reduceMotion && !AirlockTheme.isStaticPreview
 
         ZStack {
@@ -2657,49 +2662,22 @@ struct ApertureEmblem: View {
                 )
                 .frame(width: size, height: size)
 
-            // Precision interlocking upper & lower airlock seal arcs
+            // The website mascot (website/mark.svg) on its 24 x 20 grid, tinted with the status accent.
             Canvas { context, canvasSize in
-                let center = CGPoint(x: canvasSize.width * 0.5, y: canvasSize.height * 0.5)
-                let radius = ringDiameter * 0.5
-                let arcStyle = StrokeStyle(lineWidth: strokeW, lineCap: .round)
-
-                var upperArc = Path()
-                upperArc.addArc(
-                    center: center,
-                    radius: radius,
-                    startAngle: .degrees(-154),
-                    endAngle: .degrees(-26),
-                    clockwise: false
-                )
-                context.stroke(upperArc, with: .color(AirlockTheme.ink.opacity(0.84)), style: arcStyle)
-
-                var lowerArc = Path()
-                lowerArc.addArc(
-                    center: center,
-                    radius: radius,
-                    startAngle: .degrees(26),
-                    endAngle: .degrees(154),
-                    clockwise: false
-                )
-                context.stroke(lowerArc, with: .color(AirlockTheme.ink.opacity(0.84)), style: arcStyle)
-
-                // Opposing chamber gate ticks at 9 and 3 o'clock
-                let tickLen = max(2.0, size * 0.11)
-                let tickW = max(1.15, size * 0.058)
-                let leftX = center.x - radius - (tickLen * 0.25)
-                let rightX = center.x + radius - (tickLen * 0.75)
-                let tickY = center.y - (tickW * 0.5)
-                let leftTick = Path(roundedRect: CGRect(x: leftX, y: tickY, width: tickLen, height: tickW), cornerRadius: tickW * 0.5)
-                let rightTick = Path(roundedRect: CGRect(x: rightX, y: tickY, width: tickLen, height: tickW), cornerRadius: tickW * 0.5)
-                context.fill(leftTick, with: .color(AirlockTheme.muted.opacity(0.52)))
-                context.fill(rightTick, with: .color(AirlockTheme.muted.opacity(0.52)))
+                let unit = canvasSize.width * 0.64 / 24
+                let origin = CGPoint(x: canvasSize.width / 2 - 12 * unit, y: canvasSize.height / 2 - 10 * unit)
+                func fill(_ points: [(CGFloat, CGFloat)], _ shading: GraphicsContext.Shading) {
+                    var path = Path()
+                    path.addLines(points.map { CGPoint(x: origin.x + $0.0 * unit, y: origin.y + $0.1 * unit) })
+                    path.closeSubpath()
+                    context.fill(path, with: shading)
+                }
+                fill(Self.bodyPixels, .color(accent))
+                fill(Self.highlightPixels, .color(.white.opacity(0.38)))
+                fill([(7, 7), (10, 7), (10, 12), (7, 12)], .color(.white))
+                fill([(14, 7), (17, 7), (17, 12), (14, 12)], .color(.white))
             }
             .frame(width: size, height: size)
-
-            // Live status core jewel
-            Circle()
-                .fill(accent)
-                .frame(width: size * 0.25, height: size * 0.25)
         }
         .frame(width: size, height: size)
         .onChange(of: pulsing) { _, isPulsing in

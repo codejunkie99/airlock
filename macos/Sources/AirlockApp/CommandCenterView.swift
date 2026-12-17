@@ -412,7 +412,7 @@ struct OverviewTabView: View {
 
     private var firstRunBannerCopy: some View {
         HStack(spacing: 14) {
-            ApertureEmblem(size: 26, accent: AirlockTheme.accent)
+            MascotEmblem(size: 26, accent: AirlockTheme.accent)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(

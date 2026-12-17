@@ -196,7 +196,7 @@ struct OnboardingFlowView: View {
     private func topBar(isCompact: Bool, isNarrow: Bool) -> some View {
         HStack(spacing: isCompact ? 8 : 14) {
             HStack(spacing: 7) {
-                ApertureEmblem(size: 19, accent: AirlockTheme.accent, pulsing: appState.isScanningUsage)
+                MascotEmblem(size: 19, accent: AirlockTheme.accent, pulsing: appState.isScanningUsage)
                 if !isNarrow {
                     Text("tokenmaxx")
                         .airlockType(.panelTitle)
@@ -268,7 +268,7 @@ struct OnboardingFlowView: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
-                    ApertureEmblem(size: 24, accent: AirlockTheme.info, pulsing: true)
+                    MascotEmblem(size: 24, pulsing: true)
                     AffectShimmerText(
                         text: "Scanning local Claude Code, Antigravity, Codex, and OpenCode logs...",
                         fontSize: 12,

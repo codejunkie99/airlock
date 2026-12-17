@@ -31,12 +31,12 @@ enum SidebarMetrics {
     static let gap: CGFloat = 8
     static let height: CGFloat = 28
     static let projectHeight: CGFloat = 24
-    static let projectLabel = Color.dynamicHex(light: 0x494949, dark: 0xC9C9C9)
+    static let projectLabel = Color.dynamicHex(light: 0x364E6A, dark: 0xB8C3D4)
 
-    static let surface = Color.dynamicHex(light: 0xF6F6F6, dark: 0x212121)
-    static let foreground = Color.dynamicHex(light: 0x333333, dark: 0xD4D4D4)
-    static let secondary = Color.dynamicHex(light: 0x707070, dark: 0xA0A0A0)
-    static let selection = Color.dynamicHex(light: 0xE5E5E5, dark: 0x323232)
+    static let surface = Color.dynamicHex(light: 0xEEF3FA, dark: 0x0D1119)
+    static let foreground = Color.dynamicHex(light: 0x29384C, dark: 0xD3DBE8)
+    static let secondary = Color.dynamicHex(light: 0x5B6B82, dark: 0x8A96AB)
+    static let selection = Color.dynamicHex(light: 0xDCE6F5, dark: 0x1E2738)
 }
 
 struct SidebarDivider: View {
@@ -280,7 +280,7 @@ struct CommandSidebar: View {
                         .frame(width: 20, height: 20)
                         .accessibilityHidden(true)
                 } else {
-                    ApertureEmblem(size: 18, accent: AirlockTheme.accent)
+                    MascotEmblem(size: 18, accent: AirlockTheme.accent)
                         .accessibilityHidden(true)
                 }
                 Text("tokenmaxx")

@@ -58,7 +58,12 @@ final class ConnectedWorkspacesTests: XCTestCase {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("agent-\(UUID().uuidString.prefix(8))")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: folder.appendingPathComponent("airlock").path)
+        let helper = folder.appendingPathComponent("airlock").path
+        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: helper)
+        // A moved Apple platform binary is SIGKILLed at launch unless it is re-signed.
+        let sign = try Process.run(URL(fileURLWithPath: "/usr/bin/codesign"), arguments: ["-f", "-s", "-", helper])
+        sign.waitUntilExit()
+        XCTAssertEqual(sign.terminationStatus, 0)
         // Orphan the helper so it is not this process's child, as when Claude Code launches it.
         let shell = Process()
         shell.executableURL = URL(fileURLWithPath: "/bin/sh")
@@ -72,8 +77,15 @@ final class ConnectedWorkspacesTests: XCTestCase {
         let pid = try XCTUnwrap(pid_t(printed.trimmingCharacters(in: .whitespacesAndNewlines)))
         defer { kill(pid, SIGTERM) }
 
-        let names = await ConnectedWorkspaces.load().names
-        XCTAssertTrue(names.contains(ConnectedWorkspaces.metricLabel(folder.lastPathComponent)), "\(names)")
+        // `$!` is printed before the forked child finishes exec'ing into `airlock`.
+        let label = ConnectedWorkspaces.metricLabel(folder.lastPathComponent)
+        var names = Set<String>()
+        for _ in 0..<40 {
+            names = await ConnectedWorkspaces.load().names
+            if names.contains(label) { break }
+            try await Task.sleep(nanoseconds: 50_000_000)
+        }
+        XCTAssertTrue(names.contains(label), "\(names)")
     }
 
     func testUnavailableMetadataDoesNotCreateAStore() throws {

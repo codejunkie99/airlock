@@ -33,160 +33,75 @@ func renderIcon(pixels: Int) -> Data {
     ctx.setShouldAntialias(true)
     ctx.interpolationQuality = .high
 
+    func hex(_ rgb: UInt32, _ alpha: CGFloat = 1) -> CGColor {
+        CGColor(colorSpace: colorSpace, components: [
+            CGFloat((rgb >> 16) & 0xFF) / 255, CGFloat((rgb >> 8) & 0xFF) / 255, CGFloat(rgb & 0xFF) / 255, alpha,
+        ])!
+    }
+
     // 1. Native macOS squircle inset (~8.5% padding)
     let inset = size * 0.085
     let rect = CGRect(x: inset, y: inset, width: size - inset * 2, height: size - inset * 2)
     let cornerRadius = rect.width * 0.225
     let squircle = CGPath(roundedRect: rect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
 
-    // Subtle grounded drop shadow
     ctx.saveGState()
-    ctx.setShadow(
-        offset: CGSize(width: 0, height: -size * 0.016),
-        blur: size * 0.036,
-        color: CGColor(colorSpace: colorSpace, components: [0, 0, 0, 0.42])
-    )
+    ctx.setShadow(offset: CGSize(width: 0, height: -size * 0.012), blur: size * 0.03, color: hex(0x254681, 0.28))
     ctx.addPath(squircle)
-    ctx.setFillColor(CGColor(colorSpace: colorSpace, components: [0.06, 0.06, 0.065, 1.0])!)
+    ctx.setFillColor(hex(0xEEF4FD))
     ctx.fillPath()
     ctx.restoreGState()
 
-    // 2. Clip inside squircle for pure-neutral charcoal obsidian body (zero blue cast)
+    // 2. The website's pale blue field.
     ctx.saveGState()
     ctx.addPath(squircle)
     ctx.clip()
-
-    let bgColors = [
-        CGColor(colorSpace: colorSpace, components: [0.155, 0.155, 0.165, 1.0])!, // #27272A
-        CGColor(colorSpace: colorSpace, components: [0.085, 0.085, 0.092, 1.0])!, // #161618
-        CGColor(colorSpace: colorSpace, components: [0.047, 0.047, 0.051, 1.0])!, // #0C0C0D
-    ] as CFArray
-    if let bgGrad = CGGradient(colorsSpace: colorSpace, colors: bgColors, locations: [0.0, 0.54, 1.0]) {
-        ctx.drawLinearGradient(
-            bgGrad,
-            start: CGPoint(x: rect.midX, y: rect.maxY),
-            end: CGPoint(x: rect.midX, y: rect.minY),
-            options: []
-        )
+    let field = [hex(0xF7FAFF), hex(0xE6EFFD), hex(0xD9E7FC)] as CFArray
+    if let gradient = CGGradient(colorsSpace: colorSpace, colors: field, locations: [0, 0.55, 1]) {
+        ctx.drawLinearGradient(gradient, start: CGPoint(x: rect.minX, y: rect.maxY), end: CGPoint(x: rect.maxX, y: rect.minY), options: [])
     }
 
-    let center = CGPoint(x: size * 0.5, y: size * 0.5)
-
-    // Restrained AffectUI emerald ambient wash behind center jewel
-    let glowColors = [
-        CGColor(colorSpace: colorSpace, components: [0.373, 0.784, 0.541, 0.22])!, // #5FC88A
-        CGColor(colorSpace: colorSpace, components: [0.490, 0.812, 0.624, 0.06])!, // #7DCF9F
-        CGColor(colorSpace: colorSpace, components: [0.0, 0.0, 0.0, 0.0])!,
-    ] as CFArray
-    if let glowGrad = CGGradient(colorsSpace: colorSpace, colors: glowColors, locations: [0.0, 0.45, 1.0]) {
-        ctx.drawRadialGradient(
-            glowGrad,
-            startCenter: center,
-            startRadius: 0,
-            endCenter: center,
-            endRadius: rect.width * 0.44,
-            options: []
-        )
+    // 3. Sparkles around the mascot, as on the website hero. Too small to read below 64 px.
+    if pixels >= 64 {
+        func plus(_ x: CGFloat, _ y: CGFloat, _ arm: CGFloat, _ color: CGColor) {
+            let c = CGPoint(x: rect.minX + rect.width * x, y: rect.maxY - rect.height * y)
+            let a = rect.width * arm, t = a * 0.34
+            ctx.setFillColor(color)
+            ctx.fill(CGRect(x: c.x - a, y: c.y - t / 2, width: a * 2, height: t))
+            ctx.fill(CGRect(x: c.x - t / 2, y: c.y - a, width: t, height: a * 2))
+        }
+        plus(0.17, 0.27, 0.052, hex(0x5B95F7, 0.85))
+        plus(0.85, 0.24, 0.026, hex(0x8DB8FA, 0.8))
+        plus(0.82, 0.76, 0.034, hex(0x8DB8FA, 0.85))
     }
 
-    // 3. Machined pure-neutral titanium aperture ring
-    let outerR = rect.width * 0.345
-    let innerR = rect.width * 0.252
+    // 4. The mascot from website/mark.svg, on its 24 x 20 pixel grid.
+    let unit = rect.width * 0.58 / 24
+    let origin = CGPoint(x: rect.midX - 12 * unit, y: rect.midY - 10.6 * unit)
+    func shape(_ points: [(CGFloat, CGFloat)], _ color: CGColor) {
+        let path = CGMutablePath()
+        path.addLines(between: points.map { CGPoint(x: origin.x + $0.0 * unit, y: origin.y + (20 - $0.1) * unit) })
+        path.closeSubpath()
+        ctx.addPath(path)
+        ctx.setFillColor(color)
+        ctx.fillPath()
+    }
     ctx.saveGState()
-    let ringPath = CGMutablePath()
-    ringPath.addArc(center: center, radius: outerR, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-    ringPath.addArc(center: center, radius: innerR, startAngle: 0, endAngle: .pi * 2, clockwise: true)
-    ctx.addPath(ringPath)
-    ctx.clip(using: .evenOdd)
-
-    let metalColors = [
-        CGColor(colorSpace: colorSpace, components: [0.929, 0.929, 0.933, 0.96])!, // #EDEDEE
-        CGColor(colorSpace: colorSpace, components: [0.561, 0.561, 0.573, 0.96])!, // #8F8F92
-        CGColor(colorSpace: colorSpace, components: [0.165, 0.165, 0.180, 0.98])!, // #2A2A2E
-        CGColor(colorSpace: colorSpace, components: [0.680, 0.680, 0.695, 0.94])!, // #ADADB1
-    ] as CFArray
-    if let metalGrad = CGGradient(colorsSpace: colorSpace, colors: metalColors, locations: [0.0, 0.36, 0.72, 1.0]) {
-        ctx.drawLinearGradient(
-            metalGrad,
-            start: CGPoint(x: center.x - outerR * 0.7, y: center.y + outerR),
-            end: CGPoint(x: center.x + outerR * 0.7, y: center.y - outerR),
-            options: []
-        )
-    }
+    ctx.setShadow(offset: CGSize(width: 0, height: -unit * 0.7), blur: unit * 1.6, color: hex(0x0049D2, 0.28))
+    shape([(8, 1), (16, 1), (16, 3), (19, 3), (19, 6), (21, 6), (21, 10), (24, 10), (24, 15), (21, 15), (21, 13),
+           (20, 13), (20, 18), (16, 18), (16, 16), (14, 16), (14, 19), (10, 19), (10, 16), (8, 16), (8, 18), (4, 18),
+           (4, 13), (3, 13), (3, 15), (0, 15), (0, 10), (3, 10), (3, 6), (5, 6), (5, 3), (8, 3)], hex(0x1260FA))
+    ctx.restoreGState()
+    shape([(8, 2), (15, 2), (15, 3), (8, 3), (8, 5), (6, 5), (6, 7), (5, 7), (5, 4), (8, 4)], hex(0x69AEFF))
+    shape([(7, 7), (10, 7), (10, 12), (7, 12)], hex(0xFFFFFF))
+    shape([(14, 7), (17, 7), (17, 12), (14, 12)], hex(0xFFFFFF))
     ctx.restoreGState()
 
-    // 4. Six recessed mechanical locking notches around the bezel
-    ctx.saveGState()
-    ctx.setStrokeColor(CGColor(colorSpace: colorSpace, components: [0.05, 0.05, 0.055, 0.88])!)
-    ctx.setLineWidth(max(1.1, size * 0.014))
-    for k in 0..<6 {
-        let angle = CGFloat(k) * (.pi / 3.0) + (.pi / 6.0)
-        let p1 = CGPoint(
-            x: center.x + cos(angle) * (innerR - size * 0.004),
-            y: center.y + sin(angle) * (innerR - size * 0.004)
-        )
-        let p2 = CGPoint(
-            x: center.x + cos(angle) * (outerR + size * 0.004),
-            y: center.y + sin(angle) * (outerR + size * 0.004)
-        )
-        ctx.move(to: p1)
-        ctx.addLine(to: p2)
-    }
-    ctx.strokePath()
-    ctx.restoreGState()
-
-    // 5. Six crisp monochrome silver-titanium iris aperture blades
-    let bladeR = innerR * 0.94
-    let coreR = rect.width * 0.112
-    for k in 0..<6 {
-        let a0 = CGFloat(k) * (.pi / 3.0)
-        let a1 = a0 + (.pi / 2.25)
-        let pStart = CGPoint(x: center.x + cos(a0) * coreR, y: center.y + sin(a0) * coreR)
-        let pEnd = CGPoint(x: center.x + cos(a1) * bladeR, y: center.y + sin(a1) * bladeR)
-        ctx.saveGState()
-        ctx.setStrokeColor(CGColor(colorSpace: colorSpace, components: [0.929, 0.929, 0.929, 0.44])!)
-        ctx.setLineWidth(max(1.0, size * 0.013))
-        ctx.setLineCap(.round)
-        ctx.move(to: pStart)
-        ctx.addLine(to: pEnd)
-        ctx.strokePath()
-        ctx.restoreGState()
-    }
-
-    // 6. Hairline inner seal ring + restrained AffectUI Success core jewel
-    ctx.saveGState()
-    ctx.setStrokeColor(CGColor(colorSpace: colorSpace, components: [0.929, 0.929, 0.929, 0.32])!)
-    ctx.setLineWidth(max(1.0, size * 0.014))
-    ctx.addArc(center: center, radius: coreR * 1.18, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-    ctx.strokePath()
-    ctx.restoreGState()
-
-    let orbColors = [
-        CGColor(colorSpace: colorSpace, components: [0.76, 0.94, 0.83, 1.0])!,     // soft specular highlight
-        CGColor(colorSpace: colorSpace, components: [0.490, 0.812, 0.624, 1.0])!, // #7DCF9F
-        CGColor(colorSpace: colorSpace, components: [0.118, 0.541, 0.310, 1.0])!, // #1E8A4F
-    ] as CFArray
-    if let orbGrad = CGGradient(colorsSpace: colorSpace, colors: orbColors, locations: [0.0, 0.52, 1.0]) {
-        ctx.saveGState()
-        ctx.addArc(center: center, radius: coreR * 0.74, startAngle: 0, endAngle: .pi * 2, clockwise: false)
-        ctx.clip()
-        ctx.drawRadialGradient(
-            orbGrad,
-            startCenter: CGPoint(x: center.x - coreR * 0.2, y: center.y + coreR * 0.22),
-            startRadius: 0,
-            endCenter: center,
-            endRadius: coreR * 0.78,
-            options: []
-        )
-        ctx.restoreGState()
-    }
-
-    // Subtle top bevel highlight along inner squircle rim
-    ctx.restoreGState()
+    // Hairline rim so the light tile holds its edge on a white Dock or Finder.
     ctx.saveGState()
     ctx.addPath(squircle)
-    ctx.setStrokeColor(CGColor(colorSpace: colorSpace, components: [1.0, 1.0, 1.0, 0.14])!)
-    ctx.setLineWidth(max(1.0, size * 0.009))
+    ctx.setStrokeColor(hex(0x254681, 0.14))
+    ctx.setLineWidth(max(1.0, size * 0.006))
     ctx.strokePath()
     ctx.restoreGState()
 

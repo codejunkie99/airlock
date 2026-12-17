@@ -21,16 +21,15 @@ struct MenuBarPopoverView: View {
 
     var body: some View {
         let mode = appState.policy.mode
-        let modeAccent = AirlockTheme.color(for: mode)
         let totals = appState.totals
         let savings = Formatters.savedUSD(totals.estUsdSaved)
         let summary = "\(AirlockFormat.plural(totals.estTokensSaved, singular: "token")) saved across \(AirlockFormat.plural(totals.commands, singular: "command")) · \(savings) estimated"
 
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 10) {
-                ApertureEmblem(
+                MascotEmblem(
                     size: 24,
-                    accent: appState.activeApproval != nil ? SoftTone.warning.dot : modeAccent,
+                    accent: appState.activeApproval != nil ? SoftTone.warning.dot : AirlockTheme.accent,
                     pulsing: appState.activeApproval != nil
                 )
 

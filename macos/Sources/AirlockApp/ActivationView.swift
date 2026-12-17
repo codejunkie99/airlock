@@ -61,7 +61,7 @@ struct ActivationView: View {
 
     private func intro(titleSize: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            ApertureEmblem(size: 28, pulsing: model.isBusy)
+            MascotEmblem(size: 28, pulsing: model.isBusy)
 
             Text("Activate tokenmaxx")
                 .font(.system(size: titleSize, weight: .semibold))

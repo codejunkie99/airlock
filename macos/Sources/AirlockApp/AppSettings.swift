@@ -254,7 +254,7 @@ struct AppPreferences: Equatable, Sendable {
     var hasCompletedOnboarding: Bool
 
     static let defaults = AppPreferences(
-        appearance: .system,
+        appearance: .light,
         openWindowOnLaunch: true,
         showMenuBarMetric: false,
         pollInterval: .balanced,
@@ -267,7 +267,8 @@ struct AppPreferences: Equatable, Sendable {
     )
 
     private enum Keys {
-        static let appearance = "airlock.pref.appearance"
+        // New key so installs that saved the old System/Dark default start on Light once.
+        static let appearance = "airlock.pref.theme"
         static let openWindowOnLaunch = "airlock.pref.openWindowOnLaunch"
         static let showMenuBarMetric = "airlock.pref.showMenuBarMetric"
         static let pollInterval = "airlock.pref.pollInterval"
