@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import vm from "node:vm";
 import test from "node:test";
+import { countryFrom } from "../api/geo.js";
 import { withPreviousWindows } from "../scripts/upload-release.mjs";
 
 test("public installer files are gone and the site calls the API host", async () => {
@@ -32,6 +34,97 @@ test("section links scroll again when the hash is already set", async () => {
   assert.match(app, /catch\{return null\}/);
   assert.match(app, /scrollIntoView\(\{block:'start'/);
 });
+
+test("Indian visitors see ₹400 and other plan prices stay in dollars", async () => {
+  const index = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  const currency = await readFile(new URL("../currency.js", import.meta.url), "utf8");
+  const css = await readFile(new URL("../style.css", import.meta.url), "utf8");
+  assert.match(css, /html\[data-currency="INR"\] \.price-usd\{display:none\}/);
+  assert.match(currency, /Asia\/Kolkata/);
+  assert.match(currency, /Asia\/Calcutta/);
+  assert.match(currency, /\/api\/geo/);
+  assert.equal(index.includes('src="currency.js"'), true);
+  assert.equal(index.includes("<header>"), true);
+  assert.ok(index.indexOf('src="currency.js"') < index.indexOf("<header>"));
+  for (const price of ["$100/mo", "$200/mo", "$99.99/mo", "$199.99/mo"]) {
+    assert.equal(index.includes(price), true, price);
+  }
+  assert.equal(index.includes('price-inr">$'), false);
+  const shown = index.match(/class="price-inr">([^<]*)/g);
+  assert.ok(shown.filter((part) => part.includes("₹400")).length >= 5);
+  assert.equal(shown.some((part) => part.includes("$")), false);
+  const kolkata = await runCurrency({ timeZone: "Asia/Kolkata", country: "US" });
+  assert.equal(kolkata.currency, "INR");
+  await flush();
+  assert.equal(kolkata.currencyNow(), "USD");
+  assert.equal(kolkata.ld.offers.priceCurrency, "USD");
+  const indiaIp = await runCurrency({ timeZone: "America/New_York", country: "IN" });
+  assert.equal(indiaIp.currency, "USD");
+  await flush();
+  assert.equal(indiaIp.currencyNow(), "INR");
+  assert.equal(indiaIp.meta.content.includes("₹400"), true);
+  assert.equal(indiaIp.ld.offers.price, "400");
+  const locked = await runCurrency({ search: "?currency=inr", timeZone: "Europe/London", country: "US" });
+  assert.equal(locked.currency, "INR");
+  assert.equal(locked.fetches, 0);
+  const dollars = await runCurrency({ search: "?currency=USD", timeZone: "Asia/Calcutta", country: "IN" });
+  assert.equal(dollars.currency, "USD");
+  assert.equal(dollars.fetches, 0);
+  const offline = await runCurrency({ timeZone: "Asia/Kolkata", reject: true });
+  await flush();
+  assert.equal(offline.currencyNow(), "INR");
+});
+
+test("/api/geo stays on Vercel and reports the visitor country", async () => {
+  const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
+  const redirect = vercel.redirects.find((rule) => String(rule.destination).includes("api.tokenmaxx.pro"));
+  assert.match(redirect.source, /\(\?!geo\$\)/);
+  assert.equal(redirect.destination, "https://api.tokenmaxx.pro/api/:path*");
+  assert.equal(countryFrom({ "x-vercel-ip-country": "IN" }), "IN");
+  assert.equal(countryFrom({ "cf-ipcountry": "US" }), "US");
+  assert.equal(countryFrom({ "x-vercel-ip-country": ["", "DE"] }), "DE");
+  assert.equal(countryFrom({}), "");
+});
+
+function flush() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+async function runCurrency({ search = "", timeZone = "UTC", country = "", reject = false } = {}) {
+  const meta = {
+    tagName: "META",
+    attrs: { "data-price-usd": "tokenmaxx is $3.99", "data-price-inr": "tokenmaxx is ₹400", content: "tokenmaxx is $3.99" },
+    getAttribute(name) { return this.attrs[name]; },
+    setAttribute(name, value) { this.attrs[name] = value; },
+  };
+  const ld = { textContent: JSON.stringify({ offers: { price: "3.99", priceCurrency: "USD" } }) };
+  const doc = {
+    documentElement: { dataset: {} },
+    querySelectorAll: () => [meta],
+    querySelector: (selector) => selector.includes("ld+json") ? ld : null,
+  };
+  let fetches = 0;
+  const fetchImpl = () => {
+    fetches += 1;
+    if (reject) return Promise.reject(new Error("offline"));
+    return Promise.resolve({ ok: true, json: async () => ({ country }) });
+  };
+  const code = await readFile(new URL("../currency.js", import.meta.url), "utf8");
+  vm.runInNewContext(code, {
+    location: { search },
+    document: doc,
+    fetch: fetchImpl,
+    URLSearchParams,
+    Intl: { DateTimeFormat: () => ({ resolvedOptions: () => ({ timeZone }) }) },
+  });
+  return {
+    get currency() { return doc.documentElement.dataset.currency; },
+    currencyNow: () => doc.documentElement.dataset.currency,
+    get fetches() { return fetches; },
+    meta: meta.attrs,
+    get ld() { return JSON.parse(ld.textContent); },
+  };
+}
 
 test("a Mac-only publish keeps the Windows installer already in the manifest", () => {
   const previous = { version: "1.0.0", windows: { blob_path: "releases/1.0.0/tokenmaxx.exe", sha256: "abc", size: 9 } };

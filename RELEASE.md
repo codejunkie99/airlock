@@ -9,7 +9,7 @@ The license API is `backend/`. It runs on Railway project **tokenmaxx** (`b46de2
 1. Vercel → team serein-az → project tokenmaxx → Settings → Git.
 2. Connect GitHub `codejunkie99/airlock`.
 3. Root directory: `website`. Production branch: `main`.
-4. Leave framework preset as Other. `/api/*` on the site redirects to `https://api.tokenmaxx.pro`. The functions are not on Vercel.
+4. Leave framework preset as Other. `/api/*` on the site redirects to `https://api.tokenmaxx.pro`, except `/api/geo`, the Vercel function that returns the visitor country for pricing.
 
 Until that connection exists, deploy by hand from `main` with the Vercel CLI, root `website`.
 
