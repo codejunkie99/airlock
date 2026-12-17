@@ -90,6 +90,15 @@ Set these on the Railway service unless noted. `railway.json` already references
 
 No Polar sandbox token was available in this environment, so a live sandbox purchase was not run. With `POLAR_ENVIRONMENT=sandbox`, `POLAR_ACCESS_TOKEN` from the sandbox org, `POLAR_PRODUCT_ID=7dc5f009-57be-4f19-b237-2a1c0ca4bd76`, and `POLAR_LICENSE_BENEFIT_ID=854a08a2-0d0d-4316-83d6-4744287724bd`, card `4242 4242 4242 4242` completes a sandbox checkout.
 
+## Protect the release job
+
+`release.yml` starts on any pushed `v*` tag and loads the signing secrets. The workflow now uses a read-only GitHub token, does not leave that token on the runner, and pins every action to a commit. Two settings need the repository's admin, and are not in this file:
+
+1. In Settings, Environments, create `release`, add a required reviewer, and allow only `v*` tags to deploy to it. Then add `environment: release` to the `build-macos-arm64` job. A workflow changed to drop that line gets no environment secrets. The reviewer cannot be the account that pushed the tag, so use a second account.
+2. In Settings, Rules, Rulesets, add a rule that only the owner can create tags matching `v*`.
+
+Run `scripts/gen-keys.sh` only in your own terminal. It writes new private keys to files under your home directory and never prints them.
+
 ## Bypass audit
 
 | Path | Status |
@@ -100,8 +109,8 @@ No Polar sandbox token was available in this environment, so a live sandbox purc
 | Offline edit or patched app | Closed in code for editing the grace file: the grace token is Ed25519-signed and the app rejects a bad signature or an expired `valid_until` (7 days). Residual: a determined person can patch the binary to skip the check. Hardened runtime, notarization, and server-gated updates raise that cost. They do not make a desktop app uncrackable. The Rust engine in debug builds does not enforce the license so tests can run; release builds are the ones that ship. |
 | Refund or chargeback | Closed in code when `POLAR_WEBHOOK_SECRET` and `REDIS_URL` are set: `order.refunded`, refund events, and `benefit_grant.revoked` mark the key revoked and the next validate returns 403. Closed by config until those secrets exist (the webhook returns 503 and does not pretend to record the refund). |
 | Webhook spoofing | Closed in code. The Standard Webhooks signature is required. A bad signature returns 403. |
-| Update feed | Closed in code. `/api/update/appcast.xml` and the JSON feed return 401 without a valid key bound to that device. |
-| API abuse | Closed in code. Activate is limited to 15 requests per 10 minutes per IP, validate to 60. Tests cover the activate limit. |
+| Update feed | Closed in code. `/api/update/appcast.xml` and the JSON feed return 401 without a valid key bound to that device. The feed hands out a streamed `download/file` URL, so the updater's licence headers never reach Blob storage. |
+| API abuse | Closed in code for the application layer. Per IP: activate 15, validate 60, deactivate 15, download, update and file 120, claim 120, checkout creation 10 (POST only), checkout status 600, release 120, and 600 requests across every other public route, each per 10 minutes. `/api/ready` and `/api/polar/webhook` are outside that ceiling. Only POST bodies to API routes are read (16 KiB, 64 KiB for the webhook) and at most three webhook signatures are checked per request. Residual: nothing at the network edge; a volumetric flood still needs a CDN or WAF in front of `api.tokenmaxx.pro`. |
 
 ## Owner acceptance test
 
