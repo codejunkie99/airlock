@@ -71,21 +71,67 @@ pub fn request_approval(req: &ApprovalRequest) -> Result<ApprovalResponse, Strin
     if ipc_disabled_by(std::env::var("AIRLOCK_NO_IPC").ok().as_deref()) {
         return Err("IPC disabled by AIRLOCK_NO_IPC".to_string());
     }
-    send_request(&approval_socket_path(), req)
+    send_request(&approval_socket_path(), req, false)
 }
 
 /// Asks the app to approve `req`, and nothing in the engine's environment skips the
 /// question. `AIRLOCK_NO_IPC` only turns prompts off; it never spares the engine an
 /// approval it needs before it changes its own settings.
 pub fn request_required_approval(req: &ApprovalRequest) -> Result<ApprovalResponse, String> {
-    send_request(&approval_socket_path(), req)
+    // A release build takes an answer from tokenmaxx itself and from nobody else. Anything that
+    // controls this process could otherwise point it at a socket of its own that says yes.
+    send_request(&approval_socket_path(), req, crate::license::ENFORCED)
+}
+
+/// What the process that answers an approval has to be: the tokenmaxx app, signed by its
+/// developer. An ad-hoc signature can be given to any program, so it is not enough here.
+#[cfg(target_os = "macos")]
+const TOKENMAXX_REQUIREMENT: &str =
+    "identifier \"com.airlock.mac\" and certificate leaf[subject.OU] = \"Z4TS3CNN32\"";
+
+/// Checks that the process at the other end of `stream` is signed code that satisfies
+/// `requirement`. `None` when the peer cannot be identified.
+#[cfg(target_os = "macos")]
+pub fn responder_satisfies(stream: &std::os::unix::net::UnixStream, requirement: &str) -> Result<(), String> {
+    use std::os::unix::io::AsRawFd;
+
+    let mut pid: libc::pid_t = 0;
+    let mut size = std::mem::size_of::<libc::pid_t>() as libc::socklen_t;
+    // SOL_LOCAL (0) and LOCAL_PEERPID (2) have no names in libc's macOS bindings.
+    let found = unsafe {
+        libc::getsockopt(stream.as_raw_fd(), 0, 0x0002, (&mut pid as *mut libc::pid_t).cast(), &mut size)
+    } == 0;
+    if !found || pid <= 0 {
+        return Err("the process that answered the approval socket could not be identified".to_string());
+    }
+    code_satisfies(pid, requirement)
+}
+
+/// Checks that the running process `pid` is signed code that satisfies `requirement`.
+#[cfg(target_os = "macos")]
+pub fn code_satisfies(pid: libc::pid_t, requirement: &str) -> Result<(), String> {
+    use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode, SecRequirement};
+    use std::str::FromStr;
+
+    let requirement = SecRequirement::from_str(requirement)
+        .map_err(|e| format!("tokenmaxx's own requirement is not valid: {e}"))?;
+    let mut attributes = GuestAttributes::new();
+    attributes.set_pid(pid);
+    let code = SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE)
+        .map_err(|_| "the process that answered the approval socket is not signed code that could be checked".to_string())?;
+    code.check_validity(Flags::NONE, &requirement)
+        .map_err(|_| "the process that answered the approval socket is not tokenmaxx".to_string())
 }
 
 fn ipc_disabled_by(value: Option<&str>) -> bool {
     value.is_some_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes"))
 }
 
-fn send_request(sock_path: &Path, req: &ApprovalRequest) -> Result<ApprovalResponse, String> {
+fn send_request(
+    sock_path: &Path,
+    req: &ApprovalRequest,
+    trusted_responder_only: bool,
+) -> Result<ApprovalResponse, String> {
     #[cfg(unix)]
     {
         use std::io::{BufRead, BufReader, Write};
@@ -93,6 +139,12 @@ fn send_request(sock_path: &Path, req: &ApprovalRequest) -> Result<ApprovalRespo
 
         let mut stream = UnixStream::connect(sock_path)
             .map_err(|e| format!("tokenmaxx HUD socket unavailable ({}): {e}", sock_path.display()))?;
+        #[cfg(target_os = "macos")]
+        if trusted_responder_only {
+            responder_satisfies(&stream, TOKENMAXX_REQUIREMENT)?;
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = trusted_responder_only;
         let timeout = Duration::from_millis(req.timeout_ms.clamp(1_000, 120_000));
         let _ = stream.set_read_timeout(Some(timeout));
         let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
@@ -126,6 +178,63 @@ fn send_request(sock_path: &Path, req: &ApprovalRequest) -> Result<ApprovalRespo
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    mod responder {
+        use super::*;
+
+        /// A copy of a system tool, ad-hoc signed under a made-up identity, started by this test.
+        fn signed_process(identifier: &str) -> (std::process::Child, std::path::PathBuf) {
+            let dir = std::env::temp_dir().join(format!(
+                "airlock-responder-{}-{}",
+                std::process::id(),
+                identifier.rsplit('.').next().unwrap_or(identifier)
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let program = dir.join("helper");
+            std::fs::copy("/bin/sleep", &program).unwrap();
+            let output = std::process::Command::new("/usr/bin/codesign")
+                .args(["--force", "--sign", "-", "--identifier", identifier])
+                .arg(&program)
+                .output()
+                .expect("codesign is part of macOS");
+            assert!(
+                output.status.success(),
+                "codesign failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let child = std::process::Command::new(&program).arg("60").spawn().unwrap();
+            (child, dir)
+        }
+
+        #[test]
+        fn an_answer_counts_only_from_code_that_meets_the_requirement() {
+            const MADE_UP: &str = "identifier \"com.airlock.mac.test\"";
+            let (mut child, dir) = signed_process("com.airlock.mac.test");
+            let result = code_satisfies(child.id() as libc::pid_t, MADE_UP);
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&dir);
+            result.expect("a process signed for the requirement satisfies it");
+        }
+
+        #[test]
+        fn an_ad_hoc_signature_cannot_stand_in_for_the_app() {
+            // Signed with the app's own identifier, but ad hoc: anyone can do that.
+            let (mut child, dir) = signed_process("com.airlock.mac");
+            let result = code_satisfies(child.id() as libc::pid_t, TOKENMAXX_REQUIREMENT);
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_dir_all(&dir);
+            assert!(result.is_err());
+        }
+
+        #[test]
+        fn this_test_binary_is_not_the_app() {
+            assert!(code_satisfies(std::process::id() as libc::pid_t, TOKENMAXX_REQUIREMENT).is_err());
+        }
+    }
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
     use std::thread;
@@ -246,7 +355,7 @@ mod tests {
         };
         // The socket is addressed directly, so the process environment stays untouched
         // while other tests run.
-        let resp = send_request(&sock_path, &req).unwrap();
+        let resp = send_request(&sock_path, &req, false).unwrap();
         server.join().unwrap();
         let _ = std::fs::remove_file(&sock_path);
         assert_eq!(resp.decision, ApprovalDecision::Deny);
@@ -273,7 +382,7 @@ mod tests {
         };
         let missing = std::env::temp_dir().join("airlock_ipc_missing_socket_9f3c4b16.sock");
         let _ = std::fs::remove_file(&missing);
-        let err = send_request(&missing, &req).unwrap_err();
+        let err = send_request(&missing, &req, false).unwrap_err();
         assert!(err.contains("HUD socket unavailable"), "{err}");
     }
 }
