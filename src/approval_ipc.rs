@@ -117,10 +117,29 @@ pub fn code_satisfies(pid: libc::pid_t, requirement: &str) -> Result<(), String>
         .map_err(|e| format!("tokenmaxx's own requirement is not valid: {e}"))?;
     let mut attributes = GuestAttributes::new();
     attributes.set_pid(pid);
-    let code = SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE)
-        .map_err(|_| "the process that answered the approval socket is not signed code that could be checked".to_string())?;
+    // A process that has only just started is not registered as signed code for a moment,
+    // so looking it up is tried a few times while the process is still running.
+    let mut code = None;
+    for attempt in 0..40 {
+        if let Ok(found) = SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE) {
+            code = Some(found);
+            break;
+        }
+        if attempt == 39 || !process_is_running(pid) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let code = code
+        .ok_or_else(|| "the process that answered the approval socket is not signed code that could be checked".to_string())?;
     code.check_validity(Flags::NONE, &requirement)
         .map_err(|_| "the process that answered the approval socket is not tokenmaxx".to_string())
+}
+
+/// Whether `pid` still names a process this user can signal.
+#[cfg(target_os = "macos")]
+fn process_is_running(pid: libc::pid_t) -> bool {
+    unsafe { libc::kill(pid, 0) == 0 }
 }
 
 fn ipc_disabled_by(value: Option<&str>) -> bool {
