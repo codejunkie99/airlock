@@ -285,13 +285,6 @@ struct MenuBarPopoverView: View {
                 }
                 .buttonStyle(BeveledPrimaryButtonStyle(fullWidth: true))
 
-                Button("Test HUD") {
-                    appState.simulateThreat(cmd: "rm -rf ./build && git push --force origin main")
-                }
-                .buttonStyle(QuietSecondaryButtonStyle())
-                .fixedSize()
-                .help("Preview the floating firewall approval HUD")
-
                 Button {
                     appState.openSettings()
                 } label: {
