@@ -292,9 +292,12 @@ struct TimeBucket: Codable, Identifiable, Sendable {
     let sentB: UInt64
     let spills: UInt64
     let failures: UInt64
+    /// Missing from engines older than the carry-aware savings math.
+    var estTokensSaved: UInt64? = nil
 
     enum CodingKeys: String, CodingKey {
         case events, commands, spills, failures
+        case estTokensSaved = "est_tokens_saved"
         case startMs = "start_ms"
         case endMs = "end_ms"
         case turnsAvoided = "turns_avoided"
