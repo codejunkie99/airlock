@@ -2,13 +2,13 @@
   "schema_version": 1,
   "source": "models.dev",
   "source_url": "https://models.dev/api.json",
-  "etag": "\"6270deb88e3c06d095ba43b814dcba35\"",
+  "etag": "\"ffa5fc0f78723fac814f07db231228da\"",
   "last_modified": null,
-  "checked_at_ms": 1796938913793,
-  "updated_at_ms": 1796938913793,
+  "checked_at_ms": 1797510612185,
+  "updated_at_ms": 1797510612185,
   "ttl_hours": 24,
   "auto_sync": true,
-  "last_trigger": "initial_seed",
+  "last_trigger": "github_schedule",
   "tools": [
     {
       "id": "all-tools",
@@ -258,6 +258,12 @@
       "cached_read_per_m": 0.0024,
       "cache_write_per_m": 0.12,
       "output_per_m": 0.48
+    },
+    "deepseek-v4.1-flash-fast": {
+      "input_per_m": 0.6,
+      "cached_read_per_m": 0.012,
+      "cache_write_per_m": 0.6,
+      "output_per_m": 2.4
     },
     "deepseek-v4.1-flash-free": {
       "input_per_m": 0.0,
@@ -602,10 +608,10 @@
       "output_per_m": 0.6
     },
     "gpt-5": {
-      "input_per_m": 1.25,
-      "cached_read_per_m": 0.125,
-      "cache_write_per_m": 1.25,
-      "output_per_m": 10.0
+      "input_per_m": 1.07,
+      "cached_read_per_m": 0.107,
+      "cache_write_per_m": 1.07,
+      "output_per_m": 8.5
     },
     "gpt-5-codex": {
       "input_per_m": 1.07,
@@ -613,23 +619,11 @@
       "cache_write_per_m": 1.07,
       "output_per_m": 8.5
     },
-    "gpt-5-mini": {
-      "input_per_m": 0.25,
-      "cached_read_per_m": 0.025,
-      "cache_write_per_m": 0.25,
-      "output_per_m": 2.0
-    },
     "gpt-5-nano": {
       "input_per_m": 0.05,
       "cached_read_per_m": 0.005,
       "cache_write_per_m": 0.05,
       "output_per_m": 0.4
-    },
-    "gpt-5-pro": {
-      "input_per_m": 15.0,
-      "cached_read_per_m": 1.5,
-      "cache_write_per_m": 15.0,
-      "output_per_m": 120.0
     },
     "gpt-5.1": {
       "input_per_m": 1.25,
@@ -763,6 +757,12 @@
       "cache_write_per_m": 0.125,
       "output_per_m": 0.5
     },
+    "gpt-6-luna-healthcare": {
+      "input_per_m": 0.1,
+      "cached_read_per_m": 0.01,
+      "cache_write_per_m": 0.125,
+      "output_per_m": 0.5
+    },
     "gpt-6-sol": {
       "input_per_m": 2.0,
       "cached_read_per_m": 0.2,
@@ -782,6 +782,12 @@
       "output_per_m": 10.0
     },
     "gpt-6.1-terra": {
+      "input_per_m": 1.0,
+      "cached_read_per_m": 0.05,
+      "cache_write_per_m": 1.25,
+      "output_per_m": 5.0
+    },
+    "gpt-6.1-terra-healthcare": {
       "input_per_m": 1.0,
       "cached_read_per_m": 0.05,
       "cache_write_per_m": 1.25,
@@ -810,6 +816,18 @@
       "cached_read_per_m": 0.1,
       "cache_write_per_m": 2.5,
       "output_per_m": 10.0
+    },
+    "gpt-6.3-astra": {
+      "input_per_m": 8.0,
+      "cached_read_per_m": 0.4,
+      "cache_write_per_m": 10.0,
+      "output_per_m": 40.0
+    },
+    "gpt-6.3-astra-healthcare": {
+      "input_per_m": 8.0,
+      "cached_read_per_m": 0.4,
+      "cache_write_per_m": 10.0,
+      "output_per_m": 40.0
     },
     "gpt-daybreak-blue-latest": {
       "input_per_m": 5.0,
@@ -1164,18 +1182,6 @@
       "cached_read_per_m": 0.0,
       "cache_write_per_m": 0.0,
       "output_per_m": 0.0
-    },
-    "o3": {
-      "input_per_m": 2.0,
-      "cached_read_per_m": 0.5,
-      "cache_write_per_m": 2.0,
-      "output_per_m": 8.0
-    },
-    "o3-pro": {
-      "input_per_m": 20.0,
-      "cached_read_per_m": 2.0,
-      "cache_write_per_m": 20.0,
-      "output_per_m": 80.0
     },
     "pulse-alpha-free": {
       "input_per_m": 0.0,
