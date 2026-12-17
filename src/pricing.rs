@@ -33,8 +33,10 @@ pub struct DynamicModelRates {
     pub cache_write_quoted: bool,
 }
 
+/// Pricing files written before these flags existed can't say which cache prices were guessed,
+/// so they count as unlisted until the next full sync (see `load_catalog_from`).
 fn quoted_by_default() -> bool {
-    true
+    false
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -277,6 +279,13 @@ pub fn load_catalog_from(path: &Path) -> PricingCatalog {
         return embedded_baseline_catalog();
     };
     let mut cat: PricingCatalog = serde_json::from_str(&raw).unwrap_or_default();
+    if !cat.models.is_empty() && !raw.contains("\"cache_read_quoted\"") {
+        // Written before cache prices were flagged: drop the validators so the next sync
+        // downloads full prices instead of keeping these on an HTTP 304.
+        cat.etag = None;
+        cat.last_modified = None;
+        cat.checked_at_ms = 0;
+    }
     if cat.tools.is_empty() {
         cat.tools = embedded_baseline_catalog().tools;
     }
@@ -1432,19 +1441,18 @@ pub fn refresh_usage_mix_if_stale() -> bool {
     }
     let report = crate::usage_scan::scan_local_usage(USAGE_MIX_WINDOW);
     let rows: Vec<UsageMixRow> = report
-        .providers
-        .iter()
-        .flat_map(|p| {
-            p.models.iter().map(move |m| {
-                (p.id.clone(), m.model.clone(), m.input_tokens, m.cached_read_tokens, m.cache_write_tokens)
-            })
-        })
+        .model_mix
+        .into_iter()
         .filter(|(_, _, fresh, reads, writes)| fresh + reads + writes > 0)
         .collect();
     // Written even when empty, so a machine with no agent logs doesn't rescan on every sync.
-    if let Ok(json) = serde_json::to_string(&rows) {
+    // On a first run the folder may not exist yet: the catalog is saved after this.
+    if let (Ok(json), Some(parent)) = (serde_json::to_string(&rows), path.parent()) {
         let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-        if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, &path).is_err() {
+        if fs::create_dir_all(parent).is_ok()
+            && fs::write(&tmp, json).is_ok()
+            && fs::rename(&tmp, &path).is_err()
+        {
             let _ = fs::remove_file(&tmp);
         }
     }
@@ -1654,7 +1662,25 @@ mod tests {
         assert!(!r.cache_read_quoted && !r.cache_write_quoted);
         let listed = parsed.models["claude-opus-9"];
         assert!(listed.cache_read_quoted && listed.cache_write_quoted);
-        let old: DynamicModelRates = serde_json::from_str(r#"{"input_per_m":1,"cached_read_per_m":0.1,"cache_write_per_m":1,"output_per_m":5}"#).unwrap();
-        assert!(old.cache_read_quoted && old.cache_write_quoted);
+    }
+
+    #[test]
+    fn legacy_pricing_files_count_cache_as_unlisted_and_refetch_in_full() {
+        let dir = std::env::temp_dir().join(format!("airlock-legacy-pricing-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pricing.json");
+        fs::write(&path, r#"{"etag":"\"abc\"","last_modified":"x","checked_at_ms":5,"models":{"claude-opus-9":{"input_per_m":5,"cached_read_per_m":0.5,"cache_write_per_m":6.25,"output_per_m":25}}}"#).unwrap();
+        let cat = load_catalog_from(&path);
+        let r = cat.models["claude-opus-9"];
+        assert!(!r.cache_read_quoted && !r.cache_write_quoted);
+        assert!(cat.etag.is_none() && cat.last_modified.is_none() && cat.is_stale(1));
+
+        // Once saved with the flags, it loads as written.
+        save_catalog_to(&path, &cat).unwrap();
+        let mut flagged = load_catalog_from(&path);
+        flagged.models.get_mut("claude-opus-9").unwrap().cache_read_quoted = true;
+        save_catalog_to(&path, &flagged).unwrap();
+        assert!(load_catalog_from(&path).models["claude-opus-9"].cache_read_quoted);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
