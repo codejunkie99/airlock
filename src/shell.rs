@@ -2494,6 +2494,23 @@ pub(crate) fn root_has_gitignore(roots: &[PathBuf]) -> bool {
     })
 }
 
+/// Root entries a default walk skips: dotfiles, plus noise dirs when no ignore file decides.
+fn skipped_root_entries(roots: &[PathBuf], hidden: bool, no_ignore: bool, apply_default_noise: bool) -> usize {
+    if hidden || no_ignore || roots.len() != 1 || !roots[0].is_dir() {
+        return 0;
+    }
+    fs::read_dir(&roots[0])
+        .map(|rd| {
+            rd.flatten()
+                .filter(|ent| {
+                    let n = ent.file_name().to_string_lossy().into_owned();
+                    n.starts_with('.') || (apply_default_noise && is_default_noise_dir(&n))
+                })
+                .count()
+        })
+        .unwrap_or(0)
+}
+
 fn emit_skipped_hint(stats: &ExecStats, skipped: usize, flag_hint: &str) {
     if skipped > 0 {
         if let Ok(mut h) = stats.hint.lock() {
@@ -3922,15 +3939,8 @@ fn run_rg_files(
         None
     };
     let record_tree = walk_ticket.is_some();
-    let wb = build_walk(
-        roots,
-        true,
-        hidden,
-        no_ignore,
-        max_depth,
-        !no_ignore && !root_has_gitignore(roots),
-        permit.threads(),
-    );
+    let apply_default_noise = !no_ignore && !root_has_gitignore(roots);
+    let wb = build_walk(roots, true, hidden, no_ignore, max_depth, apply_default_noise, permit.threads());
 
     let files = Arc::new(Mutex::new(Vec::<String>::new()));
     let tree_entries = Arc::new(Mutex::new(Vec::<CachedFileEntry>::new()));
@@ -4005,10 +4015,12 @@ fn run_rg_files(
         })
     });
 
+    let skipped = skipped_root_entries(roots, hidden, no_ignore, apply_default_noise);
     if let Some(ticket) = walk_ticket {
         let t = std::mem::take(&mut *tree_entries.lock().unwrap_or_else(|e| e.into_inner()));
-        cache.put_tree(&roots[0], hidden, no_ignore, max_depth, t, 0, Some(ticket));
+        cache.put_tree(&roots[0], hidden, no_ignore, max_depth, t, skipped, Some(ticket));
     }
+    emit_skipped_hint(stats, skipped, "--hidden --no-ignore");
 
     let mut list = files.lock().map_err(|_| (2, "lock poisoned".to_string()))?;
     list.sort();
@@ -4486,21 +4498,7 @@ fn run_fd_sync(args: &[String], cwd: &Path, ctx: &ExecCtx) -> Result<(i32, Strin
         })
     });
 
-    // Quick root check for skipped hidden/ignored notice when !hidden && !no_ignore
-    let skipped_note = if !hidden && !no_ignore && roots.len() == 1 && roots[0].is_dir() {
-        let mut hidden_root_count = 0usize;
-        if let Ok(rd) = fs::read_dir(&roots[0]) {
-            for ent in rd.flatten() {
-                let n = ent.file_name().to_string_lossy().into_owned();
-                if n.starts_with('.') || (apply_default_noise && is_default_noise_dir(&n)) {
-                    hidden_root_count += 1;
-                }
-            }
-        }
-        hidden_root_count
-    } else {
-        0
-    };
+    let skipped_note = skipped_root_entries(&roots, hidden, no_ignore, apply_default_noise);
 
     if let Some(ticket) = walk_ticket {
         let t = std::mem::take(&mut *tree_entries.lock().unwrap_or_else(|e| e.into_inner()));
@@ -8602,6 +8600,20 @@ mod tests {
             }
         }
         let _ = fs::remove_dir_all(&root_dir);
+    }
+
+    #[tokio::test]
+    async fn rg_files_hints_skipped_entries_on_a_cold_walk() {
+        let base = std::env::temp_dir().join(format!("airlock_rg_cold_hint_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        fs::write(base.join("visible.txt"), "x\n").unwrap();
+        fs::write(base.join(".hidden"), "x\n").unwrap();
+        let cwd = base.to_string_lossy().into_owned();
+        let res = run_command("rg --files", Some(&cwd), None).await.unwrap();
+        assert_eq!(res.stdout.replace("\r\n", "\n"), "visible.txt\n");
+        assert!(res.hint.as_deref().unwrap_or("").contains("--hidden --no-ignore"), "hint: {:?}", res.hint);
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[tokio::test]
