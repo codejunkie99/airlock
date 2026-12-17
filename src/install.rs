@@ -270,7 +270,6 @@ const AGENT_RULE_CONTENT: &str = r#"# tokenmaxx Usage
 - Built-ins (0ms spawn, 64 MB cached): `rg --counts -F -e pat1 -e pat2`, `fd -e py . | xargs wc -l | grep -v ' total$' | sort -rn | head -n 5`, `awk`, `jq`, `cut`, `tr`, `outline`, `slice file:a-b`, `diff`.
 - Web docs: `fetch <url>` then drill from 1h cache via `--query`, `--find`, `--section`, or `--lines A-B`.
 - Background servers/REPLs: `session(action="start", wait_for="READY"|"port:3000")`, then `read`, `write`, `kill`.
-- Include `# allow-shell` only when an interactive TTY or host-only shell environment variable is strictly required.
 "#;
 
 const AGY_ALWAYS_ON_RULE_CONTENT: &str = r#"---
@@ -284,21 +283,24 @@ description: "Always route local shell commands, searches, git, builds, and web 
 - Built-ins (0ms spawn, 64 MB cached): `rg --counts -F -e pat1 -e pat2`, `fd -e py . | xargs wc -l | grep -v ' total$' | sort -rn | head -n 5`, `awk`, `jq`, `cut`, `tr`, `outline`, `slice file:a-b`, `diff`.
 - Web docs: `fetch <url>` then drill from 1h cache via `--query`, `--find`, `--section`, or `--lines A-B`.
 - Background servers/REPLs: `session(action="start", wait_for="READY"|"port:3000")`, then `read`, `write`, `kill`.
-- Include `# allow-shell` only when an interactive TTY or host-only shell environment variable is strictly required.
 "#;
 
 const RULE_BLOCK_START: &str = "<!-- airlock:start -->";
 const RULE_BLOCK_END: &str = "<!-- airlock:end -->";
 
+/// Command text that lets a safe command run in the agent host's own shell, where it is
+/// neither sandboxed nor scrubbed.
 const NATIVE_SHELL_ALLOW_TOKENS: &[&str] = &[
-    "# allow-shell",
-    "airlock_allow_shell",
     "antigravity_",
     "airlock.exe",
     "airlock ",
     "airlock install",
     "airlock uninstall",
 ];
+
+/// Opt-out markers an agent can write into its own command text. They only count for a
+/// person typing in an interactive shell, never for a command an agent authored.
+const NATIVE_SHELL_MARKER_TOKENS: &[&str] = &["# allow-shell", "airlock_allow_shell"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookHost {
@@ -358,16 +360,16 @@ fn allow_outcome(host: HookHost) -> HookOutcome {
 fn mcp_redirect_reason(host: HookHost) -> &'static str {
     match host {
         HookHost::Antigravity => {
-            "Blocked by tokenmaxx hook: use the airlock MCP server (run, run_batch, or session) instead of built-in run_command for secret scrubbing and context savings. Include `# allow-shell` only if an interactive TTY or host-only shell env is strictly required."
+            "Blocked by tokenmaxx hook: use the airlock MCP server (run, run_batch, or session) instead of built-in run_command for secret scrubbing and context savings. Ask the user to run commands that need an interactive TTY or host-only shell environment variables."
         }
         HookHost::Cursor => {
-            "Blocked by tokenmaxx hook: use the airlock MCP server (run, run_batch, or session) instead of Cursor's built-in terminal for secret scrubbing and context savings. Include `# allow-shell` only if an interactive TTY is strictly required."
+            "Blocked by tokenmaxx hook: use the airlock MCP server (run, run_batch, or session) instead of Cursor's built-in terminal for secret scrubbing and context savings. Ask the user to run commands that need an interactive TTY."
         }
         HookHost::Windsurf => {
-            "Blocked by tokenmaxx hook: use the airlock MCP server (run, run_batch, or session) instead of Windsurf's built-in terminal for secret scrubbing and context savings. Include `# allow-shell` only if an interactive TTY is strictly required."
+            "Blocked by tokenmaxx hook: use the airlock MCP server (run, run_batch, or session) instead of Windsurf's built-in terminal for secret scrubbing and context savings. Ask the user to run commands that need an interactive TTY."
         }
         HookHost::ClaudeCode | HookHost::Codex => {
-            "Blocked by tokenmaxx hook: use the airlock MCP server (run, run_batch, or session) instead of built-in Bash for secret scrubbing and context savings. Include `# allow-shell` only if an interactive TTY is strictly required."
+            "Blocked by tokenmaxx hook: use the airlock MCP server (run, run_batch, or session) instead of built-in Bash for secret scrubbing and context savings. Ask the user to run commands that need an interactive TTY."
         }
     }
 }
@@ -430,13 +432,19 @@ fn is_firewall_only_hook() -> bool {
         .is_some_and(|v| v.trim().eq_ignore_ascii_case("firewall-only"))
 }
 
-fn should_allow_native_shell(cmd: &str, is_daemon: bool) -> bool {
+fn should_allow_native_shell(
+    cmd: &str,
+    is_daemon: bool,
+    origin: crate::policy::CommandOrigin,
+) -> bool {
     let trimmed = cmd.trim();
     if trimmed.is_empty() || is_daemon {
         return true;
     }
     let low = trimmed.to_ascii_lowercase();
     NATIVE_SHELL_ALLOW_TOKENS.iter().any(|tok| low.contains(tok))
+        || (origin.honors_text_markers()
+            && NATIVE_SHELL_MARKER_TOKENS.iter().any(|tok| low.contains(tok)))
 }
 
 struct HookInvocation<'a> {
@@ -645,8 +653,8 @@ where
         return allow_outcome(host);
     }
 
-    // Step 1: Always run Airlock's firewall policy FIRST so `# allow-shell` and background
-    // flags can never bypass Read-Only mode, Workspace Fence, or destructive HUD approvals.
+    // Step 1: Always run Airlock's firewall policy FIRST so background flags and in-text
+    // markers can never bypass Read-Only mode, Workspace Fence, or destructive HUD approvals.
     match enforce_policy(host.client_id(), inv.cmd, inv.cwd.as_deref()) {
         Err(block_reason) => return deny_outcome(host, &block_reason),
         Ok(crate::policy::PolicyEnforcement::Paused) => return allow_outcome(host),
@@ -656,7 +664,10 @@ where
 
     // Step 2: Safe commands either pass through on explicit escape hatches / firewall-only mode,
     // or steer the agent to tokenmaxx MCP for secret scrubbing and output compression.
-    if should_allow_native_shell(inv.cmd, inv.is_daemon) || is_firewall_only_hook() {
+    // A hook command is always agent-authored, so `# allow-shell` is only text the agent wrote.
+    if should_allow_native_shell(inv.cmd, inv.is_daemon, crate::policy::CommandOrigin::Automated)
+        || is_firewall_only_hook()
+    {
         return allow_outcome(host);
     }
     deny_outcome(host, mcp_redirect_reason(host))
@@ -674,10 +685,18 @@ pub fn run_hook(host_raw: &str) -> Result<HookOutcome, String> {
     let host = HookHost::parse(host_raw)?;
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
+    // A PreToolUse payload is an agent command, so in-text opt-out markers never apply to it.
     Ok(evaluate_hook_with_policy(
         host,
         &input,
-        crate::policy::enforce_command_policy_detailed,
+        |client, cmd, cwd| {
+            crate::policy::enforce_command_policy_from(
+                crate::policy::CommandOrigin::Automated,
+                client,
+                cmd,
+                cwd,
+            )
+        },
     ))
 }
 
@@ -3589,11 +3608,20 @@ mod tests {
         let agy_deny_v: Value = serde_json::from_str(&agy_deny).unwrap();
         assert_eq!(agy_deny_v["decision"], "deny");
 
-        let agy_allow_shell = evaluate_pre_tool_use_hook(
+        // A marker the agent writes into its own command is not a user opt-out.
+        let agy_marker = evaluate_pre_tool_use_hook(
             HookHost::Antigravity,
             r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"git push # allow-shell"}}}"#,
         );
-        assert_eq!(agy_allow_shell, r#"{"decision":"ask"}"#);
+        let agy_marker_v: Value = serde_json::from_str(&agy_marker).unwrap();
+        assert_eq!(agy_marker_v["decision"], "deny");
+        assert!(!agy_marker.contains("allow-shell"));
+        let agy_env_marker = evaluate_pre_tool_use_hook(
+            HookHost::Antigravity,
+            r#"{"toolCall":{"name":"run_command","args":{"CommandLine":"git push airlock_allow_shell"}}}"#,
+        );
+        let agy_env_marker_v: Value = serde_json::from_str(&agy_env_marker).unwrap();
+        assert_eq!(agy_env_marker_v["decision"], "deny");
 
         let agy_daemon = evaluate_pre_tool_use_hook(
             HookHost::Antigravity,
@@ -3937,7 +3965,7 @@ mod tests {
     fn cursor_codex_windsurf_hook_evaluation_and_firewall_enforcement() {
         use crate::policy::PolicyEnforcement;
 
-        // 1. Cursor beforeShellExecution: safe command steered to MCP; # allow-shell allowed when safe
+        // 1. Cursor beforeShellExecution: safe command steered to MCP
         let cur_steer = evaluate_hook_with_policy(
             HookHost::Cursor,
             r#"{"hook_event_name":"beforeShellExecution","command":"git status","cwd":"/tmp/demo"}"#,
@@ -4025,13 +4053,54 @@ mod tests {
         assert!(ws_blocked.stdout.is_empty());
         assert!(ws_blocked.stderr.as_deref().unwrap().contains("pipe to shell"));
 
-        let ws_allow = evaluate_hook_with_policy(
+        // 7. A marker the agent writes into its own command is not a user opt-out:
+        //    a safe command still goes to tokenmaxx MCP instead of the native shell.
+        let ws_marker = evaluate_hook_with_policy(
             HookHost::Windsurf,
             r#"{"agent_action_name":"pre_run_command","tool_info":{"command_line":"npm run dev # allow-shell"}}"#,
             |_, _, _| Ok(PolicyEnforcement::AllowedSafe),
         );
+        assert_eq!(ws_marker.exit_code, 2);
+        assert!(ws_marker.stdout.is_empty());
+        assert!(ws_marker.stderr.as_deref().unwrap().contains("tokenmaxx hook"));
+
+        // A background server still passes through to the host shell.
+        let ws_allow = evaluate_hook_with_policy(
+            HookHost::Windsurf,
+            r#"{"agent_action_name":"pre_run_command","tool_info":{"command_line":"npm run dev","background":true}}"#,
+            |_, _, _| Ok(PolicyEnforcement::AllowedSafe),
+        );
         assert_eq!(ws_allow.exit_code, 0);
         assert!(ws_allow.stderr.is_none());
+    }
+
+    #[test]
+    fn native_shell_markers_only_count_for_a_person_at_an_interactive_shell() {
+        use crate::policy::CommandOrigin;
+
+        for marker in ["# allow-shell", "AIRLOCK_ALLOW_SHELL=1 npm run dev"] {
+            assert!(!should_allow_native_shell(marker, false, CommandOrigin::Automated));
+            assert!(should_allow_native_shell(marker, false, CommandOrigin::InteractiveHuman));
+        }
+        // The other pass-through tokens keep working for agents, as do background commands.
+        for cmd in ["airlock run npm test", "echo $ANTIGRAVITY_FOO", ".\\airlock.exe install"] {
+            assert!(should_allow_native_shell(cmd, false, CommandOrigin::Automated));
+        }
+        assert!(should_allow_native_shell("npm run dev # allow-shell", true, CommandOrigin::Automated));
+
+        // The rules and hook messages installed for agents no longer advertise a marker.
+        for text in [AGENT_RULE_CONTENT, AGY_ALWAYS_ON_RULE_CONTENT] {
+            assert!(!text.contains("allow-shell"), "{text}");
+        }
+        for host in [
+            HookHost::Antigravity,
+            HookHost::ClaudeCode,
+            HookHost::Cursor,
+            HookHost::Codex,
+            HookHost::Windsurf,
+        ] {
+            assert!(!mcp_redirect_reason(host).contains("allow-shell"));
+        }
     }
 
     #[test]

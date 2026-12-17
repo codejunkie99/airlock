@@ -1,14 +1,30 @@
 import Darwin
 import Foundation
 
+/// How the app answers a request to change its own protection settings.
+enum SettingsChangeRoute: Equatable {
+    /// The engine that asked was started by the app itself, as it is for every setting
+    /// the owner changes in the app's window. There is nothing to ask.
+    case allow
+    /// The engine was started by anything else, such as a terminal, an agent, or a
+    /// script. The owner decides in the regular prompt, approving with Touch ID where
+    /// the Mac has it and with the login password otherwise.
+    case ask
+    /// The process that asked could not be identified, so it is refused.
+    case deny
+}
+
 final class ApprovalSocketServer: @unchecked Sendable {
     let socketPath: String
     private var serverFd: Int32 = -1
     private var running = false
+    /// An engine the app started has this process for its parent.
+    private let appPid: pid_t
     private let handler: (ApprovalRequest, @escaping (ApprovalResponse) -> Void) -> Void
 
     init(
         socketPath: String? = nil,
+        appPid: pid_t = ProcessInfo.processInfo.processIdentifier,
         handler: @escaping (ApprovalRequest, @escaping (ApprovalResponse) -> Void) -> Void
     ) {
         if let socketPath {
@@ -19,7 +35,36 @@ final class ApprovalSocketServer: @unchecked Sendable {
                 .appendingPathComponent("Library/Application Support/Airlock", isDirectory: true)
             self.socketPath = appSupport.appendingPathComponent("approval.sock").path
         }
+        self.appPid = appPid
         self.handler = handler
+    }
+
+    /// Decides how to answer a request that changes tokenmaxx's settings, from the
+    /// process that started the engine which asked. Only an engine the app itself
+    /// started is answered without a question: the processes of a coding agent are never
+    /// started by the app, so none of them can reach that answer, however the command
+    /// that runs the engine is written.
+    static func settingsChangeRoute(parentOfAsker: pid_t?, appPid: pid_t) -> SettingsChangeRoute {
+        guard let parentOfAsker else { return .deny }
+        return parentOfAsker == appPid ? .allow : .ask
+    }
+
+    /// The process at the other end of the local socket the app accepted.
+    static func peerPid(on fd: Int32) -> pid_t? {
+        var pid: pid_t = 0
+        var size = socklen_t(MemoryLayout<pid_t>.size)
+        let result = getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &size)
+        return result == 0 && pid > 0 ? pid : nil
+    }
+
+    /// The process that started `pid`.
+    static func parentPid(of pid: pid_t) -> pid_t? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size, info.pbi_ppid > 0 else {
+            return nil
+        }
+        return pid_t(info.pbi_ppid)
     }
 
     func start() {
@@ -98,6 +143,21 @@ final class ApprovalSocketServer: @unchecked Sendable {
         }
     }
 
+    private func writeResponse(_ response: ApprovalResponse, to fd: Int32) {
+        guard let outData = try? JSONEncoder().encode(response) else { return }
+        var lineData = outData
+        lineData.append(0x0A)
+        lineData.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            var written = 0
+            while written < lineData.count {
+                let n = write(fd, base.advanced(by: written), lineData.count - written)
+                if n <= 0 { break }
+                written += n
+            }
+        }
+    }
+
     private func handleClient(fd: Int32) {
         defer { close(fd) }
 
@@ -121,9 +181,35 @@ final class ApprovalSocketServer: @unchecked Sendable {
             .map(String.init),
             !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             let reqData = line.data(using: .utf8),
-            let req = try? JSONDecoder().decode(ApprovalRequest.self, from: reqData)
+            var req = try? JSONDecoder().decode(ApprovalRequest.self, from: reqData)
         else {
             return
+        }
+
+        if req.changesSettings {
+            let parentOfAsker = Self.peerPid(on: fd).flatMap { Self.parentPid(of: $0) }
+            switch Self.settingsChangeRoute(parentOfAsker: parentOfAsker, appPid: appPid) {
+            case .allow:
+                writeResponse(
+                    ApprovalResponse(decision: .allowOnce, pattern: nil, reason: "Started by tokenmaxx"),
+                    to: fd
+                )
+                return
+            case .deny:
+                writeResponse(
+                    ApprovalResponse(
+                        decision: .deny,
+                        pattern: nil,
+                        reason: "The process that asked could not be identified"
+                    ),
+                    to: fd
+                )
+                return
+            case .ask:
+                // Approving asks for the owner's Touch ID or the login password on a Mac
+                // without one, whatever the engine asked for.
+                req.requiresTouchId = true
+            }
         }
 
         let sem = DispatchSemaphore(value: 0)
@@ -148,18 +234,6 @@ final class ApprovalSocketServer: @unchecked Sendable {
         let waitMs = max(5_000, min(req.timeoutMs, 120_000))
         _ = sem.wait(timeout: .now() + .milliseconds(Int(waitMs)))
 
-        if let outData = try? JSONEncoder().encode(capturedResponse) {
-            var lineData = outData
-            lineData.append(0x0A)
-            lineData.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                var written = 0
-                while written < lineData.count {
-                    let n = write(fd, base.advanced(by: written), lineData.count - written)
-                    if n <= 0 { break }
-                    written += n
-                }
-            }
-        }
+        writeResponse(capturedResponse, to: fd)
     }
 }

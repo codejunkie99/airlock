@@ -15,7 +15,7 @@
 - `airlock mcp [--root <dir>]`: Start the 3-tool stdio MCP server (`run`, `run_batch`, `session`)
 - `airlock proxy --name <name> -- <cmd...>`: Run transparent stdio MCP firewall, secret scrubber, and response capper
 - `airlock mcp-servers <list [--json] | wrap <agent> <server> | unwrap <agent> <server>>`: Discover and proxy-wrap third-party stdio MCP servers
-- `airlock hook <antigravity|claude-code|cursor|codex|windsurf>`: Evaluate native shell `PreToolUse` JSON on stdin (`# allow-shell` or `AIRLOCK_DISABLE_HOOK=1` bypasses)
+- `airlock hook <antigravity|claude-code|cursor|codex|windsurf>`: Evaluate native shell `PreToolUse` JSON on stdin (`AIRLOCK_DISABLE_HOOK=1` bypasses)
 - `airlock checkpoint <list [--limit N] [--json] | create --cwd <dir> [--cmd <note>] [--client <name>] [--json] | diff <id> [--json] | rewind <id> [--json]>`: Manage zero-copy APFS workspace snapshots and atomic rewind
 - `airlock vault <list [--json] | set --name <name> --env <VAR> --value-stdin [--json] | delete <name> [--json]>`: Manage macOS Keychain Ghost Secrets (`com.airlock.mac.vault`)
 - `airlock policy <get | set [--mode active|strict|read_only|paused] [--secret-redaction bool] [--prompt-destructive bool] [--guard-force-push bool] [--guard-pipe-to-shell bool] [--guard-sensitive-paths bool] [--kernel-sandbox bool] [--touch-id-critical bool] [--auto-checkpoint bool] [--pricing <preset>] [--add-root <dir>] [--remove-root <dir>] [--remove-rule <id>] [--license-key <key>] | init-repo --cwd <dir>>`: Read/update global policy or create `airlock.toml`
@@ -32,6 +32,7 @@
 - `airlock redact [text] [--stdin] [--json]`: Scrub secrets using tokenmaxx's compiled redaction engine
 - `airlock test-approval <cmd> [--client <name>] [--cwd <dir>]`: Trigger a test Touch ID / approval HUD request over `approval.sock`
 - `airlock licenses`: Print bundled open-source license notices
+- Settings changes need the owner: `install`, `uninstall`, `policy set`, `policy init-repo`, `vault set`, `vault delete`, `agent enable`, `agent disable`, `checkpoint rewind`, and `mcp-servers unwrap` ask the owner to approve the change in `tokenmaxx.app` before they run, however the command is written (`--dry-run` asks nothing). An engine started by a command that tokenmaxx supervises never runs them. Do not try to work around the prompt; ask the user to run these commands from their own Terminal or to make the change in the app.
 
 ## MCP Tools (`0` `anyOf`/`oneOf`)
 

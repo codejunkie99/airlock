@@ -123,9 +123,11 @@ impl SessionManager {
         cwd: Option<&str>,
         root: Option<&Path>,
     ) -> Result<String, String> {
-        self.start_with_root_opts(cmd, cwd, root, None, None)
+        self.start_with_root_opts(cmd, cwd, root, None, None, None)
     }
 
+    /// Starts a background process. `sandbox` is the kernel sandbox configuration `run`
+    /// uses; when its guards are active the process starts under the same Seatbelt profile.
     pub fn start_with_root_opts(
         &self,
         cmd: &str,
@@ -133,6 +135,7 @@ impl SessionManager {
         root: Option<&Path>,
         wait_for: Option<&str>,
         timeout_ms: Option<u64>,
+        sandbox: Option<&crate::sandbox::SandboxConfig>,
     ) -> Result<String, String> {
         let t0 = Instant::now();
         let resolved_cwd = match (root, cwd) {
@@ -165,10 +168,13 @@ impl SessionManager {
 
         let mut spawned = match launch {
             SessionLaunch::Direct(program, args) => {
+                let (program, args) = sandbox
+                    .and_then(|cfg| crate::sandbox::wrap_for_sandbox_os(&program, &args, cfg))
+                    .unwrap_or((program, args));
                 runner_win::spawn_isolated(&program, &args, &resolved_cwd, &env)?
             }
             SessionLaunch::CmdRaw(raw_cmd) => {
-                runner_win::spawn_cmd_raw(&raw_cmd, &resolved_cwd, &env)?
+                runner_win::spawn_cmd_raw_sandboxed(&raw_cmd, &resolved_cwd, &env, sandbox)?
             }
         };
         let pid = spawned.pid;
@@ -1049,6 +1055,7 @@ mod tests {
                 None,
                 Some("BEFORE_TOKEN"),
                 Some(3000),
+                None,
             )
             .unwrap();
         assert!(out.contains("BEFORE_TOKEN"));
@@ -1076,6 +1083,7 @@ mod tests {
                 None,
                 None,
                 Some(200),
+                None,
             )
             .unwrap();
         let id = out
@@ -1102,5 +1110,53 @@ mod tests {
         );
         let write_res = writer_handle.join().unwrap();
         assert!(write_res.is_err(), "expected blocked write to fail once killed");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn session_start_runs_the_process_under_the_kernel_sandbox() {
+        /// Removes the folder when the check ends, including when an assertion fails.
+        struct RemoveOnDrop(PathBuf);
+        impl Drop for RemoveOnDrop {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        // A space in the folder's name: a temporary directory can have one too.
+        let base = std::env::temp_dir().join(format!("alses_{} with spaces", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let _cleanup = RemoveOnDrop(base.clone());
+        let allowed = base.join("allowed");
+        let home = base.join("home");
+        std::fs::create_dir_all(&allowed).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let outside = home.join("escape.txt");
+        let sandbox = crate::sandbox::SandboxConfig {
+            enabled: true,
+            read_only: false,
+            guard_sensitive_paths: true,
+            allowed_roots: vec![allowed.clone()],
+            home_dir: home.clone(),
+            app_support_dir: base.join("as"),
+        };
+        let mgr = SessionManager::new();
+        // The session starts in `allowed`, so the file is named relative to it and no path
+        // goes into the command text, where a space would split it.
+        let cmd = "sh -c 'echo x > ../home/escape.txt; echo finished'";
+        let cwd = allowed.to_string_lossy().into_owned();
+        let start = |sandbox: Option<&crate::sandbox::SandboxConfig>| {
+            let out = mgr
+                .start_with_root_opts(cmd, Some(&cwd), None, Some("finished"), Some(5_000), sandbox)
+                .unwrap();
+            let id = out.split_whitespace().nth(1).unwrap().to_string();
+            format!("{out}{}", mgr.kill(&id).unwrap())
+        };
+
+        // With the sandbox `run` uses, the session cannot write outside the workspace fence.
+        let fenced = start(Some(&sandbox));
+        assert!(fenced.contains("Operation not permitted"), "{fenced}");
+        assert!(fenced.contains("finished"), "{fenced}");
+        assert!(!outside.exists());
     }
 }

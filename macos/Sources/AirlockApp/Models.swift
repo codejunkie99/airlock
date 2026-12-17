@@ -767,7 +767,10 @@ struct ApprovalRequest: Codable, Identifiable, Sendable {
     let suggestedPattern: String
     let timeoutMs: UInt64
     let ts: UInt64
-    let requiresTouchId: Bool
+    /// The app turns this on for a request that changes its own settings.
+    var requiresTouchId: Bool
+    /// The command that asks changes tokenmaxx's own protection settings.
+    let changesSettings: Bool
 
     enum CodingKeys: String, CodingKey {
         case id, client, cmd, cwd, project, reasons, ts
@@ -776,6 +779,7 @@ struct ApprovalRequest: Codable, Identifiable, Sendable {
         case suggestedPattern = "suggested_pattern"
         case timeoutMs = "timeout_ms"
         case requiresTouchId = "requires_touch_id"
+        case changesSettings = "changes_settings"
     }
 
     init(
@@ -790,7 +794,8 @@ struct ApprovalRequest: Codable, Identifiable, Sendable {
         suggestedPattern: String,
         timeoutMs: UInt64,
         ts: UInt64,
-        requiresTouchId: Bool = false
+        requiresTouchId: Bool = false,
+        changesSettings: Bool = false
     ) {
         self.id = id
         self.client = client
@@ -804,6 +809,7 @@ struct ApprovalRequest: Codable, Identifiable, Sendable {
         self.timeoutMs = timeoutMs
         self.ts = ts
         self.requiresTouchId = requiresTouchId
+        self.changesSettings = changesSettings
     }
 
     init(from decoder: Decoder) throws {
@@ -820,6 +826,7 @@ struct ApprovalRequest: Codable, Identifiable, Sendable {
         self.timeoutMs = try c.decode(UInt64.self, forKey: .timeoutMs)
         self.ts = try c.decode(UInt64.self, forKey: .ts)
         self.requiresTouchId = try c.decodeIfPresent(Bool.self, forKey: .requiresTouchId) ?? false
+        self.changesSettings = try c.decodeIfPresent(Bool.self, forKey: .changesSettings) ?? false
     }
 }
 

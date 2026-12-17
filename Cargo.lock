@@ -41,6 +41,7 @@ dependencies = [
  "reqwest",
  "rmcp",
  "schemars",
+ "security-framework",
  "serde",
  "serde_json",
  "sha2",
