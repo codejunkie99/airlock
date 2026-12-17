@@ -829,6 +829,16 @@ enum PreviewRenderer {
                 rulesInstalled: false,
                 hooksInstalled: false,
                 supportsHooks: true
+            ),
+            AgentDetail(
+                id: "opencode",
+                name: "OpenCode",
+                detected: true,
+                configured: false,
+                configPath: "\(home)/.config/opencode/opencode.json",
+                rulesInstalled: false,
+                hooksInstalled: false,
+                supportsHooks: false
             )
         ]
 

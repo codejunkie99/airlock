@@ -372,6 +372,9 @@ fn resolve_mcp_client_with_env(
     if has_prefix("CODEX_") {
         return "codex".to_string();
     }
+    if has_prefix("OPENCODE") {
+        return "opencode".to_string();
+    }
     "other".to_string()
 }
 
@@ -401,6 +404,9 @@ pub fn normalize_client(raw: &str) -> String {
     if low.contains("codex") {
         return "codex".to_string();
     }
+    if low.contains("opencode") {
+        return "opencode".to_string();
+    }
     "other".to_string()
 }
 
@@ -412,6 +418,7 @@ fn client_display_name(id: &str) -> String {
         "cursor" => "Cursor".to_string(),
         "windsurf" => "Windsurf".to_string(),
         "codex" => "Codex CLI".to_string(),
+        "opencode" => "OpenCode".to_string(),
         "cli" => "CLI".to_string(),
         _ => "Other".to_string(),
     }

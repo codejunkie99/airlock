@@ -64,7 +64,7 @@ enum AgentAction {
     },
     /// Enable tokenmaxx MCP (and optional rules/hooks) for a specific agent
     Enable {
-        /// Agent ID (antigravity, claude-code, claude-desktop, cursor, windsurf, codex)
+        /// Agent ID (antigravity, claude-code, claude-desktop, cursor, windsurf, codex, opencode)
         id: String,
         /// Also write usage rules
         #[arg(long)]
