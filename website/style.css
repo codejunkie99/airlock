@@ -1,4 +1,7 @@
 *{box-sizing:border-box}
+.price-inr{display:none}
+html[data-currency="INR"] .price-usd{display:none}
+html[data-currency="INR"] .price-inr{display:inline}
 body{margin:0;color:#101622;font:16px -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif}
 header{isolation:isolate;position:relative;text-align:center;padding:0 5%}
 nav,footer,.row,.brand,.primary{display:flex;align-items:center}
