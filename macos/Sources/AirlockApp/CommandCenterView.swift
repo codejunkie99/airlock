@@ -26,6 +26,28 @@ enum CommandTab: String, CaseIterable, Identifiable {
     }
 }
 
+/// Which full-window surface Command Center shows.
+///
+/// Activation wins while the running app is locked, but it must not consume
+/// `showOnboarding`. That flag is set at launch from
+/// `airlock.pref.hasCompletedOnboarding` and stays pending behind the license
+/// gate. The wizard is the next surface once the key unlocks the Mac.
+enum CommandCenterPhase: Equatable {
+    case activation
+    case onboarding
+    case app
+
+    init(servicesEnabled: Bool, unlocked: Bool, showOnboarding: Bool) {
+        if servicesEnabled && !unlocked {
+            self = .activation
+        } else if showOnboarding {
+            self = .onboarding
+        } else {
+            self = .app
+        }
+    }
+}
+
 struct CommandCenterView: View {
     @ObservedObject var appState: AppState
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -35,25 +57,38 @@ struct CommandCenterView: View {
     @StateObject private var projectSearch = ProjectSearch()
     @State private var workspaceRoute: WorkspaceRoute?
     @State private var revealFence = false
-    @ObservedObject private var license = LicenseModel.shared
+    /// Owned here so an unlock publishes into this root view. A plain
+    /// `@ObservedObject` default on the `NSHostingView` root can miss the
+    /// `isUnlocked` flip, which leaves the license gate on screen.
+    @StateObject private var license = LicenseModel.shared
+
+    private var phase: CommandCenterPhase {
+        CommandCenterPhase(
+            servicesEnabled: appState.servicesEnabled,
+            unlocked: license.isUnlocked,
+            showOnboarding: appState.showOnboarding
+        )
+    }
 
     var body: some View {
         ZStack {
-            if appState.servicesEnabled && !license.isUnlocked {
+            switch phase {
+            case .activation:
                 ActivationView(model: license)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            } else if appState.showOnboarding {
-                OnboardingFlowView(appState: appState)
                     .transition(.opacity)
-            } else {
+            case .onboarding:
+                OnboardingFlowView(appState: appState)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .transition(.opacity)
+            case .app:
                 commandCenterShell
                     .transition(.opacity)
             }
         }
-        .animation(
-            reduceMotion ? nil : AirlockMotion.quick,
-            value: appState.showOnboarding
-        )
+        // Key the fade on `phase`. Unlocking does not change `showOnboarding`,
+        // and an opacity insertion armed by that other value stays at opacity 0.
+        .animation(reduceMotion ? nil : AirlockMotion.quick, value: phase)
         .frame(minWidth: 560, minHeight: 460)
         .controlSize(.small)
         .sheet(item: $workspaceRoute) { route in
