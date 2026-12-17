@@ -279,7 +279,9 @@ final class LicenseModel: ObservableObject {
                 token: token,
                 signature: signature,
                 validUntil: json["valid_until"] as? Int,
-                hardwareId: hardware
+                hardwareId: hardware,
+                binding: json["binding"] as? String,
+                bindingSignature: json["binding_signature"] as? String
             ))
             isUnlocked = LicenseStore.isUnlocked()
             scheduleExpiry()

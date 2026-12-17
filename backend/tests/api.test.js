@@ -15,6 +15,7 @@ import {
   priceForSales,
   publicKeyFromSeed,
   signLicenseToken,
+  verifyHardwareBinding,
   verifyLicenseToken,
   verifyWebhook,
 } from "../src/app.js";
@@ -1396,4 +1397,60 @@ test("a stalled release download is cut off; a slow but active one is not", asyn
   // The whole transfer lasted about 130 ms with no gap longer than 40 ms, four times the idle limit in total.
   assert.ok(received.length >= 6, `received ${received.length} chunks`);
   assert.ok([...received].every((byte) => byte === 2));
+});
+
+test("a grant carries a signed binding to the Mac's hardware for the engine to check", async () => {
+  const c = ctx();
+  const bound = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  assert.equal(bound.status, 200);
+  assert.match(bound.json.binding, new RegExp(`^v1\ndev-a\n${MAC_A}\n${bound.json.valid_until}\nhardware$`));
+  assert.equal(verifyHardwareBinding(publicKeyFromSeed(SEED), bound.json.binding, bound.json.binding_signature), true);
+  // Tampering with the binding is caught by the engine's key.
+  assert.equal(verifyHardwareBinding(publicKeyFromSeed(SEED), bound.json.binding.replace(MAC_A, MAC_B), bound.json.binding_signature), false);
+
+  // A license that predates hardware binding has no binding until the next request that carries one.
+  const legacy = ctx();
+  await call(legacy, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const validated = await call(legacy, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "act-1" } });
+  assert.equal(validated.status, 200);
+  assert.equal(validated.json.binding, undefined);
+  assert.equal(validated.json.binding_signature, undefined);
+  const upgraded = await call(legacy, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "act-1", hardware_id: MAC_A } });
+  assert.match(upgraded.json.binding, new RegExp(`^v1\ndev-a\n${MAC_A}\n`));
+});
+
+test("two Macs cannot bind the same license at the same time", async () => {
+  const c = ctx();
+  // A license activated before hardware binding, on the device both requests present.
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const validate = c.polar.validate.bind(c.polar);
+  let second;
+  let interleaved = false;
+  c.polar.validate = async (args) => {
+    // While the first request waits for Polar, a request from another Mac completes.
+    if (!interleaved) {
+      interleaved = true;
+      second = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "act-1", hardware_id: MAC_B } });
+    }
+    return validate(args);
+  };
+  const first = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "act-1", hardware_id: MAC_A } });
+  assert.equal(second.status, 200);
+  assert.equal(first.status, 403);
+  assert.equal(first.json.error, "device_mismatch");
+  assert.equal(first.json.token, undefined);
+  assert.equal((await storedLicense(c)).hardware_id, MAC_B);
+
+  // The compare-and-set itself refuses to overwrite a binding it did not see.
+  const store = createMemoryStore();
+  const key = `lic:${createHash("sha256").update("GOOD-KEY").digest("hex")}`;
+  await store.set(key, JSON.stringify({ key: "GOOD-KEY", device_id: "dev-a", activation_id: null, hardware_id: null, status: "active" }));
+  const unbound = { device_id: "dev-a", activation_id: "", hardware_id: "" };
+  const bind = (hardware) => JSON.stringify({ key: "GOOD-KEY", device_id: "dev-a", activation_id: null, hardware_id: hardware, status: "active" });
+  assert.equal(await store.replaceIf(key, unbound, bind(MAC_A)), true);
+  // A stale request that still expects no binding, or one that saw another binding, does not get through.
+  assert.equal(await store.replaceIf(key, unbound, bind(MAC_B)), false);
+  assert.equal(await store.replaceIf(key, { ...unbound, hardware_id: MAC_B }, bind(MAC_B)), false);
+  assert.equal(await store.replaceIf(key, { ...unbound, hardware_id: MAC_A }, bind(MAC_A)), true);
+  assert.equal(JSON.parse(await store.get(key)).hardware_id, MAC_A);
 });

@@ -31,8 +31,18 @@ final class LicenseStoreTests: XCTestCase {
             token: "v1\ndev-a\n0\n1900000000\ngranted",
             signature: "AA==",
             validUntil: 1900000000,
-            hardwareId: hardwareId
+            hardwareId: hardwareId,
+            binding: "v1\ndev-a\n\(hardwareId ?? "")\n1900000000\nhardware",
+            bindingSignature: "BQ=="
         )
+    }
+
+    /// A license activated before hardware binding: no binding yet, so nothing for the engine.
+    private func legacyRecord() -> LicenseRecord {
+        var record = grantedRecord(hardwareId: nil)
+        record.binding = nil
+        record.bindingSignature = nil
+        return record
     }
 
     private func permissions(of url: URL) throws -> Int {
@@ -78,9 +88,20 @@ final class LicenseStoreTests: XCTestCase {
 
         let payload = try JSONSerialization.jsonObject(with: Data(contentsOf: tokenFile)) as? [String: String]
         // The license key itself is never written to disk for the engine.
-        XCTAssertEqual(payload?.keys.sorted(), ["device_id", "signature", "token"])
+        XCTAssertEqual(payload?.keys.sorted(), ["binding", "binding_signature", "device_id", "signature", "token"])
         XCTAssertEqual(payload?["device_id"], "dev-a")
         XCTAssertEqual(payload?["signature"], "AA==")
+        // The engine checks the binding against this Mac, so it has to be in the file.
+        XCTAssertEqual(payload?["binding"], grantedRecord(hardwareId: HardwareId.current()).binding)
+        XCTAssertEqual(payload?["binding_signature"], "BQ==")
+    }
+
+    func testALicenseWithoutABindingIsNotHandedToTheEngine() throws {
+        try Data("stale".utf8).write(to: tokenFile)
+
+        LicenseStore.syncEngineToken(legacyRecord(), to: tokenFile)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tokenFile.path))
     }
 
     func testRenewingTheEngineTokenReplacesItWholeAndPrivate() throws {

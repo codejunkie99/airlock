@@ -42,6 +42,12 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# Reading the Mac's platform UUID for the licence check, and hashing it. Both are
+# already compiled into the macOS build through other dependencies.
+core-foundation = "0.10"
+sha2 = "0.11"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 notify = "8"

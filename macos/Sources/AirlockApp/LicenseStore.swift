@@ -14,6 +14,10 @@ struct LicenseRecord: Codable {
     /// The hardware id this license was activated with. Records written by older
     /// versions have none, which is why it is optional.
     var hardwareId: String?
+    /// The server's signed statement that this grant belongs to one Mac's hardware, and its
+    /// signature. The engine requires both, so a copied token file is refused on another Mac.
+    var binding: String?
+    var bindingSignature: String?
 
     /// False when the record was activated on different hardware, in other words
     /// copied from another Mac. Records written before hardware binding carry no
@@ -117,11 +121,19 @@ enum LicenseStore {
     /// Keeps the engine's token file in step with the Keychain record: the signed
     /// token while this Mac holds a license, and no file otherwise.
     static func syncEngineToken(_ record: LicenseRecord, to url: URL) {
-        guard !record.key.isEmpty, let token = record.token, let signature = record.signature, record.isFromThisMac else {
+        // A license that predates hardware binding has no binding yet. It gets one at the
+        // next validation, and the engine does not run until then.
+        guard !record.key.isEmpty,
+              let token = record.token, let signature = record.signature,
+              let binding = record.binding, let bindingSignature = record.bindingSignature,
+              record.isFromThisMac else {
             try? FileManager.default.removeItem(at: url)
             return
         }
-        writeEngineToken(token: token, signature: signature, deviceId: record.deviceId, to: url)
+        writeEngineToken(
+            token: token, signature: signature, deviceId: record.deviceId,
+            binding: binding, bindingSignature: bindingSignature, to: url
+        )
     }
 
     static func removeEngineToken() {
@@ -130,8 +142,13 @@ enum LicenseStore {
 
     /// Writes the token with mode 0600 and swaps it in with a single rename, so the
     /// engine never reads a half-written file.
-    private static func writeEngineToken(token: String, signature: String, deviceId: String, to url: URL) {
-        let payload: [String: String] = ["token": token, "signature": signature, "device_id": deviceId]
+    private static func writeEngineToken(
+        token: String, signature: String, deviceId: String, binding: String, bindingSignature: String, to url: URL
+    ) {
+        let payload: [String: String] = [
+            "token": token, "signature": signature, "device_id": deviceId,
+            "binding": binding, "binding_signature": bindingSignature,
+        ]
         guard let data = try? JSONSerialization.data(withJSONObject: payload) else { return }
         let directory = url.deletingLastPathComponent()
         do {
