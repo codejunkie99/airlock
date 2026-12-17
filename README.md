@@ -115,11 +115,14 @@ records. Reinstall after updating either script.
 
 Codex response records can be linked to Airlock results by turn, timing
 and output size. Unmatched results have no savings amount. Claude Code,
-Antigravity, OpenCode, OpenClaw, Hermes and DeepSeek readers depend on
-the available local logs. Hermes may only expose session totals.
-DeepSeek accepts standard API usage JSONL under `~/.deepseek` or
-`~/.deepseek-harness`. Compressed OpenClaw events require a Node runtime
-with Zstandard support at `~/.local/node/bin/node`.
+Antigravity and OpenCode readers depend on the available local logs.
+
+The engine prices savings from your own model mix without these services.
+Every pricing sync, and once an hour while the app runs, it rescans the last
+30 days of agent logs and weights each model's live fresh-input, cache-read
+and cache-write prices by the tokens actually used. Cache prices a source
+does not list are left out instead of guessed. The services below add
+OpenCode, OpenClaw, Hermes and DeepSeek usage.
 
 Pricing sync conditionally fetches LiteLLM from GitHub and models.dev
 every 15 minutes while automatic pricing is enabled. The local model mix

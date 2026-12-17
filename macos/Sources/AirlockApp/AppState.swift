@@ -286,10 +286,16 @@ final class AppState: ObservableObject {
         pollTask?.cancel()
         let intervalSeconds = preferences.pollInterval.rawValue
         pollTask = Task { [weak self] in
+            var lastMixCheck = Date()
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(intervalSeconds))
                 guard !Task.isCancelled, let self else { break }
                 await self.refresh(silent: true)
+                // Hourly: the engine rescans which models the agents used, so savings follow the real mix.
+                if Date().timeIntervalSince(lastMixCheck) >= 3600 {
+                    lastMixCheck = Date()
+                    self.triggerPricingSync(ifStale: true, trigger: "hourly", userInitiated: false)
+                }
             }
         }
     }

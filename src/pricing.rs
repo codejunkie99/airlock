@@ -25,6 +25,16 @@ pub struct DynamicModelRates {
     pub cached_read_per_m: f64,
     pub cache_write_per_m: f64,
     pub output_per_m: f64,
+    /// False when the price source listed no cache-read price and the rate above is a guess.
+    #[serde(default = "quoted_by_default")]
+    pub cache_read_quoted: bool,
+    /// False when the price source listed no cache-write price and the rate above is a guess.
+    #[serde(default = "quoted_by_default")]
+    pub cache_write_quoted: bool,
+}
+
+fn quoted_by_default() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -308,11 +318,16 @@ pub fn save_catalog_to(path: &Path, catalog: &PricingCatalog) -> Result<(), Stri
 }
 
 pub fn load_summary() -> PricingCatalogSummary {
-    load_catalog().summary(metrics::now_unix_ms())
+    live_catalog().summary(metrics::now_unix_ms())
 }
 
 pub fn tool_usd_per_million(preset: &str) -> f64 {
-    load_catalog().tool_rate(preset)
+    live_catalog().tool_rate(preset)
+}
+
+/// The synced catalog with each agent's rate replaced by the local model mix, when one exists.
+pub fn live_catalog() -> PricingCatalog {
+    load_catalog().with_usage_mix(&load_usage_mix_from(&usage_mix_path()))
 }
 
 pub fn lookup_model_rates(raw_model: &str, provider_id: &str) -> (DynamicModelRates, bool) {
@@ -335,6 +350,8 @@ pub async fn sync_pricing_catalog(
     if_stale: bool,
     trigger: &str,
 ) -> PricingSyncResult {
+    // The model mix is local and cheap to keep current, so refresh it even when prices are fresh.
+    let _ = tokio::task::spawn_blocking(refresh_usage_mix_if_stale).await;
     let path = pricing_path();
     sync_pricing_catalog_at(&path, force, if_stale, trigger, None).await
 }
@@ -723,6 +740,8 @@ fn parse_models_dev_payload(body: &str) -> Result<(String, ParsedProviderCatalog
             if !input.is_finite() || !output.is_finite() || input < 0.0 || output < 0.0 {
                 continue;
             }
+            let cache_read_quoted = cost.get("cache_read").and_then(Value::as_f64).is_some();
+            let cache_write_quoted = cost.get("cache_write").and_then(Value::as_f64).is_some();
             let cached_read = cost
                 .get("cache_read")
                 .and_then(Value::as_f64)
@@ -744,6 +763,8 @@ fn parse_models_dev_payload(body: &str) -> Result<(String, ParsedProviderCatalog
                 cached_read_per_m: round4(cached_read),
                 cache_write_per_m: round4(cache_write),
                 output_per_m: round4(output),
+                cache_read_quoted,
+                cache_write_quoted,
             };
             // Primary providers take precedence over aggregator entries (e.g. opencode re-listing models)
             if matches!(provider_key, "anthropic" | "openai" | "google")
@@ -826,6 +847,8 @@ fn parse_litellm_payload(body: &str) -> Result<(String, ParsedProviderCatalog), 
         }
         let input = round4(in_tok * 1_000_000.0);
         let output = round4(out_tok * 1_000_000.0);
+        let cache_read_quoted = eobj.get("cache_read_input_token_cost").and_then(Value::as_f64).is_some();
+        let cache_write_quoted = eobj.get("cache_creation_input_token_cost").and_then(Value::as_f64).is_some();
         let cached_read = eobj
             .get("cache_read_input_token_cost")
             .and_then(Value::as_f64)
@@ -845,6 +868,8 @@ fn parse_litellm_payload(body: &str) -> Result<(String, ParsedProviderCatalog), 
                 cached_read_per_m: cached_read,
                 cache_write_per_m: cache_write,
                 output_per_m: output,
+                cache_read_quoted,
+                cache_write_quoted,
             },
         );
 
@@ -1112,6 +1137,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
                     cached_read_per_m: 0.01,
                     cache_write_per_m: 0.125,
                     output_per_m: 0.50,
+                    cache_read_quoted: true,
+                    cache_write_quoted: true,
                 }
             } else if m.contains("fable") {
                 DynamicModelRates {
@@ -1119,6 +1146,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
                     cached_read_per_m: 0.20,
                     cache_write_per_m: 10.00,
                     output_per_m: 40.00,
+                    cache_read_quoted: true,
+                    cache_write_quoted: true,
                 }
             } else if m.contains("opus-3") || m.contains("opus-4-0") || m.contains("opus-4-1") {
                 DynamicModelRates {
@@ -1126,6 +1155,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
                     cached_read_per_m: 1.50,
                     cache_write_per_m: 18.75,
                     output_per_m: 75.00,
+                    cache_read_quoted: true,
+                    cache_write_quoted: true,
                 }
             } else if m.contains("opus") {
                 DynamicModelRates {
@@ -1133,6 +1164,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
                     cached_read_per_m: 0.20,
                     cache_write_per_m: 5.00,
                     output_per_m: 20.00,
+                    cache_read_quoted: true,
+                    cache_write_quoted: true,
                 }
             } else {
                 DynamicModelRates {
@@ -1140,6 +1173,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
                     cached_read_per_m: 0.10,
                     cache_write_per_m: 2.50,
                     output_per_m: 10.00,
+                    cache_read_quoted: true,
+                    cache_write_quoted: true,
                 }
             }
         }
@@ -1150,6 +1185,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
                     cached_read_per_m: 0.03,
                     cache_write_per_m: 0.30,
                     output_per_m: 2.50,
+                    cache_read_quoted: true,
+                    cache_write_quoted: true,
                 }
             } else if m.contains("flash") || m.contains("hydrogen") {
                 DynamicModelRates {
@@ -1157,6 +1194,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
                     cached_read_per_m: 0.075,
                     cache_write_per_m: 1.50,
                     output_per_m: 7.50,
+                    cache_read_quoted: true,
+                    cache_write_quoted: true,
                 }
             } else if m.contains("carbon") || m.contains("argon") {
                 DynamicModelRates {
@@ -1164,6 +1203,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
                     cached_read_per_m: 0.20,
                     cache_write_per_m: 4.00,
                     output_per_m: 20.00,
+                    cache_read_quoted: true,
+                    cache_write_quoted: true,
                 }
             } else {
                 DynamicModelRates {
@@ -1171,6 +1212,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
                     cached_read_per_m: 0.15,
                     cache_write_per_m: 3.00,
                     output_per_m: 15.00,
+                    cache_read_quoted: true,
+                    cache_write_quoted: true,
                 }
             }
         }
@@ -1181,6 +1224,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
                     cached_read_per_m: 0.40,
                     cache_write_per_m: 10.00,
                     output_per_m: 40.00,
+                    cache_read_quoted: true,
+                    cache_write_quoted: true,
                 }
             } else if m.contains("mini") || m.contains("nano") || m.contains("luna") {
                 DynamicModelRates {
@@ -1188,6 +1233,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
                     cached_read_per_m: 0.02,
                     cache_write_per_m: 0.25,
                     output_per_m: 1.20,
+                    cache_read_quoted: true,
+                    cache_write_quoted: true,
                 }
             } else if m.contains("gpt-6") || m.contains("sol") {
                 DynamicModelRates {
@@ -1195,6 +1242,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
                     cached_read_per_m: 0.10,
                     cache_write_per_m: 2.50,
                     output_per_m: 10.00,
+                    cache_read_quoted: true,
+                    cache_write_quoted: true,
                 }
             } else {
                 DynamicModelRates {
@@ -1202,6 +1251,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
                     cached_read_per_m: 0.125,
                     cache_write_per_m: 1.25,
                     output_per_m: 10.00,
+                    cache_read_quoted: true,
+                    cache_write_quoted: true,
                 }
             }
         }
@@ -1210,6 +1261,8 @@ fn heuristic_fallback_rates(m: &str, provider_id: &str) -> DynamicModelRates {
             cached_read_per_m: 0.06,
             cache_write_per_m: 0.60,
             output_per_m: 2.40,
+            cache_read_quoted: true,
+            cache_write_quoted: true,
         },
     }
 }
@@ -1260,6 +1313,8 @@ pub fn embedded_baseline_catalog() -> PricingCatalog {
                 cached_read_per_m: cr,
                 cache_write_per_m: cw,
                 output_per_m: out,
+                cache_read_quoted: true,
+                cache_write_quoted: true,
             },
         );
     }
@@ -1345,6 +1400,116 @@ fn round4(val: f64) -> f64 {
     (val * 10_000.0).round() / 10_000.0
 }
 
+/// Provider, model, fresh input tokens, cache-read tokens and cache-write tokens, as
+/// `[[provider, model, fresh, reads, writes], ...]`. Only aggregate counts are kept.
+pub type UsageMixRow = (String, String, u64, u64, u64);
+
+const USAGE_MIX_MAX_AGE: Duration = Duration::from_secs(3600);
+/// Recent enough to follow model switches, long enough to smooth out one odd day.
+const USAGE_MIX_WINDOW: &str = "30d";
+
+pub fn usage_mix_path() -> PathBuf {
+    pricing_path().with_file_name("pricing-weights-v2.json")
+}
+
+pub fn load_usage_mix_from(path: &Path) -> Vec<UsageMixRow> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Rescans the agents' local logs when the saved mix is over an hour old. Returns true if it scanned.
+pub fn refresh_usage_mix_if_stale() -> bool {
+    let path = usage_mix_path();
+    let fresh = fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.elapsed().ok())
+        .is_some_and(|age| age < USAGE_MIX_MAX_AGE);
+    if fresh {
+        return false;
+    }
+    let report = crate::usage_scan::scan_local_usage(USAGE_MIX_WINDOW);
+    let rows: Vec<UsageMixRow> = report
+        .providers
+        .iter()
+        .flat_map(|p| {
+            p.models.iter().map(move |m| {
+                (p.id.clone(), m.model.clone(), m.input_tokens, m.cached_read_tokens, m.cache_write_tokens)
+            })
+        })
+        .filter(|(_, _, fresh, reads, writes)| fresh + reads + writes > 0)
+        .collect();
+    // Written even when empty, so a machine with no agent logs doesn't rescan on every sync.
+    if let Ok(json) = serde_json::to_string(&rows) {
+        let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+        if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, &path).is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+    }
+    true
+}
+
+/// Cost per million input tokens across one provider's models (or all of them), weighted by
+/// how many fresh, cache-read and cache-write tokens were actually used, at live rates.
+/// Tokens without a real price are left out rather than priced at a guess: models the catalog
+/// doesn't know, and cache tokens whose price the source didn't list.
+/// Returns the rate and the share of tokens that had a real price.
+fn usage_mix_rate(catalog: &PricingCatalog, rows: &[UsageMixRow], provider: Option<&str>) -> Option<(f64, f64)> {
+    let (mut cost, mut priced, mut total) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (group, model, fresh, reads, writes) in rows {
+        if provider.is_some_and(|want| want != group) {
+            continue;
+        }
+        let (fresh, reads, writes) = (*fresh as f64, *reads as f64, *writes as f64);
+        total += fresh + reads + writes;
+        let (rates, matched) = catalog.lookup_model_rates(model, group);
+        if !matched {
+            continue;
+        }
+        cost += fresh * rates.input_per_m;
+        priced += fresh;
+        if rates.cache_read_quoted {
+            cost += reads * rates.cached_read_per_m;
+            priced += reads;
+        }
+        if rates.cache_write_quoted {
+            cost += writes * rates.cache_write_per_m;
+            priced += writes;
+        }
+    }
+    (priced > 0.0).then(|| (cost / priced, priced / total))
+}
+
+impl PricingCatalog {
+    /// Replaces each agent's list-price rate with the rate from the local model mix.
+    /// Agents without their own logs (Cursor, Windsurf) use the mix across all agents.
+    pub fn with_usage_mix(&self, rows: &[UsageMixRow]) -> PricingCatalog {
+        let mut out = self.clone();
+        let everything = usage_mix_rate(self, rows, None);
+        for tool in &mut out.tools {
+            let own = match tool.id.as_str() {
+                "claude-code" | "claude-desktop" => Some(("Anthropic", "anthropic")),
+                "codex" => Some(("OpenAI", "openai")),
+                "antigravity" => Some(("Google", "google")),
+                _ => None,
+            };
+            let picked = own
+                .and_then(|(name, id)| usage_mix_rate(self, rows, Some(id)).map(|r| (r, format!("Your {name} model mix"))))
+                .or_else(|| everything.map(|r| (r, "Your model mix across all agents".to_string())));
+            if let Some(((rate, coverage), label)) = picked {
+                tool.usd_per_million = (rate * 10_000.0).round() / 10_000.0;
+                tool.derivation = format!(
+                    "{label} · live fresh and cache rates · {:.1}% of tokens priced",
+                    coverage * 100.0
+                );
+            }
+        }
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1427,5 +1592,69 @@ mod tests {
 
         let (_rates3, matched3) = cat.lookup_model_rates("claude-omega-99", "anthropic");
         assert!(!matched3);
+    }
+
+    fn rates(input: f64, read: f64, write: f64, read_quoted: bool) -> DynamicModelRates {
+        DynamicModelRates {
+            input_per_m: input,
+            cached_read_per_m: read,
+            cache_write_per_m: write,
+            output_per_m: input * 5.0,
+            cache_read_quoted: read_quoted,
+            cache_write_quoted: true,
+        }
+    }
+
+    fn mix_catalog() -> PricingCatalog {
+        let mut cat = embedded_baseline_catalog();
+        cat.models = BTreeMap::from([
+            ("claude-opus-9".to_string(), rates(5.0, 0.5, 6.25, true)),
+            ("gemini-9-pro".to_string(), rates(2.0, 0.2, 2.0, false)),
+        ]);
+        cat
+    }
+
+    #[test]
+    fn usage_mix_prices_fresh_and_cache_tokens_at_their_own_rates() {
+        let rows = vec![("anthropic".to_string(), "claude-opus-9-high".to_string(), 1_000_000, 8_000_000, 1_000_000)];
+        let cat = mix_catalog().with_usage_mix(&rows);
+        // (1M x $5 + 8M x $0.50 + 1M x $6.25) / 10M tokens
+        assert_eq!(cat.tool_rate("claude-code"), 1.525);
+        assert_eq!(cat.tool_rate("claude-desktop"), 1.525);
+        // No Cursor logs: it follows the mix across every agent, not a fixed blend.
+        assert_eq!(cat.tool_rate("cursor"), 1.525);
+        assert!(cat.tools.iter().find(|t| t.id == "claude-code").unwrap().derivation.contains("100.0% of tokens priced"));
+    }
+
+    #[test]
+    fn usage_mix_leaves_out_guessed_cache_prices_and_unknown_models() {
+        let rows = vec![
+            ("google".to_string(), "gemini-9-pro".to_string(), 1_000_000, 9_000_000, 0),
+            ("google".to_string(), "mystery-model".to_string(), 5_000_000, 0, 0),
+        ];
+        let cat = mix_catalog().with_usage_mix(&rows);
+        // Only the fresh tokens have a real price: 1M of 15M tokens.
+        assert_eq!(cat.tool_rate("antigravity"), 2.0);
+        let derivation = &cat.tools.iter().find(|t| t.id == "antigravity").unwrap().derivation;
+        assert!(derivation.contains("6.7% of tokens priced"), "{derivation}");
+    }
+
+    #[test]
+    fn usage_mix_keeps_synced_rates_without_local_usage() {
+        let cat = mix_catalog();
+        assert_eq!(cat.with_usage_mix(&[]).tools, cat.tools);
+    }
+
+    #[test]
+    fn parsers_flag_cache_prices_the_source_did_not_list() {
+        let payload = r#"{ "anthropic": { "models": { "claude-opus-9": { "cost": { "input": 5.0, "output": 25.0, "cache_read": 0.5, "cache_write": 6.25 } } } },
+                          "google": { "models": { "gemini-9-pro": { "cost": { "input": 2.0, "output": 10.0 } } } } }"#;
+        let (_, parsed) = parse_models_dev_payload(payload).unwrap();
+        let r = parsed.models["gemini-9-pro"];
+        assert!(!r.cache_read_quoted && !r.cache_write_quoted);
+        let listed = parsed.models["claude-opus-9"];
+        assert!(listed.cache_read_quoted && listed.cache_write_quoted);
+        let old: DynamicModelRates = serde_json::from_str(r#"{"input_per_m":1,"cached_read_per_m":0.1,"cache_write_per_m":1,"output_per_m":5}"#).unwrap();
+        assert!(old.cache_read_quoted && old.cache_write_quoted);
     }
 }
