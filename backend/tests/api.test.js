@@ -10,6 +10,8 @@ import {
   createMemoryStore,
   handle,
   openStore,
+  PRICE_STEPS,
+  priceForSales,
   publicKeyFromSeed,
   signLicenseToken,
   verifyLicenseToken,
@@ -56,6 +58,16 @@ function polarMock(state) {
     async revokeKey() {
       state.revoked = true;
       return { status: 200, json: { status: "revoked" } };
+    },
+    async countSales() {
+      return { status: 200, json: { items: [], pagination: { total_count: state.sold ?? 0 } } };
+    },
+    async getProduct() {
+      return { status: 200, json: { prices: state.prices ?? [{ id: "pr_usd", amount_type: "fixed", price_currency: "usd", price_amount: 399, is_archived: false }] } };
+    },
+    async setPrices(prices) {
+      state.patched = prices;
+      return { status: 200, json: {} };
     },
   };
 }
@@ -670,40 +682,48 @@ async function checkoutPayload(headers, ip) {
   return { res, payload };
 }
 
-test("POST /api/checkout forwards customer_ip_address when X-Forwarded-For is a public IP", async () => {
+test("POST /api/checkout forwards customer_ip_address when X-Real-IP is a public IP", async () => {
   const cases = [
-    ["203.0.113.7, 10.0.0.1", "203.0.113.7"],
+    ["203.0.113.7", "203.0.113.7"],
     ["::ffff:198.51.100.23", "198.51.100.23"],
     ["192.0.2.10:51514", "192.0.2.10"],
     ["[2001:db8::8a2e:370:7334]:443", "2001:db8::8a2e:370:7334"],
     ["::ffff:203.0.113.8:8443", "203.0.113.8"],
   ];
-  for (const [xff, expected] of cases) {
-    const { res, payload } = await checkoutPayload({ "X-Forwarded-For": xff }, "127.0.0.1");
-    assert.equal(res.status, 200, xff);
-    assert.equal(payload.customer_ip_address, expected, xff);
+  for (const [real, expected] of cases) {
+    const { res, payload } = await checkoutPayload({ "X-Real-IP": real }, "127.0.0.1");
+    assert.equal(res.status, 200, real);
+    assert.equal(payload.customer_ip_address, expected, real);
     assert.equal(payload.metadata.device_id, "dev-ip");
   }
   const direct = await checkoutPayload({}, "::ffff:203.0.113.9");
   assert.equal(direct.payload.customer_ip_address, "203.0.113.9");
 });
 
+test("a buyer can't pick their checkout currency with a fake X-Forwarded-For", async () => {
+  // An Indian buyer claims a US address; Polar must still see the IP Railway's edge recorded.
+  const { payload } = await checkoutPayload({ "X-Forwarded-For": "8.8.8.8", "X-Real-IP": "49.36.12.7" }, "10.0.0.2");
+  assert.equal(payload.customer_ip_address, "49.36.12.7");
+  const noEdge = await checkoutPayload({ "X-Forwarded-For": "8.8.8.8" }, "203.0.113.9");
+  assert.equal(noEdge.payload.customer_ip_address, "203.0.113.9");
+});
+
 test("POST /api/checkout omits customer_ip_address when the IP is missing, loopback, or invalid", async () => {
   const cases = [
     [{}, undefined],
-    [{ "X-Forwarded-For": "127.0.0.1" }, "203.0.113.7"],
-    [{ "X-Forwarded-For": "::1" }, "8.8.8.8"],
-    [{ "X-Forwarded-For": "10.1.2.3" }, undefined],
-    [{ "X-Forwarded-For": "192.168.1.9" }, undefined],
-    [{ "X-Forwarded-For": "172.31.5.5" }, undefined],
-    [{ "X-Forwarded-For": "169.254.1.1" }, undefined],
-    [{ "X-Forwarded-For": "not-an-ip" }, undefined],
-    [{ "X-Forwarded-For": "203.0.113.7:99999" }, undefined],
-    [{ "X-Forwarded-For": "::ffff:127.0.0.1" }, undefined],
-    [{ "X-Forwarded-For": "::ffff:7f00:1" }, undefined],
-    [{ "X-Forwarded-For": "0.0.0.0" }, undefined],
-    [{ "X-Forwarded-For": "fd00::1" }, undefined],
-    [{ "X-Forwarded-For": "127.0.0.1, 203.0.113.7" }, undefined],
+    [{ "X-Real-IP": "127.0.0.1" }, "203.0.113.7"],
+    [{ "X-Real-IP": "::1" }, "8.8.8.8"],
+    [{ "X-Real-IP": "10.1.2.3" }, undefined],
+    [{ "X-Real-IP": "192.168.1.9" }, undefined],
+    [{ "X-Real-IP": "172.31.5.5" }, undefined],
+    [{ "X-Real-IP": "169.254.1.1" }, undefined],
+    [{ "X-Real-IP": "not-an-ip" }, undefined],
+    [{ "X-Real-IP": "203.0.113.7:99999" }, undefined],
+    [{ "X-Real-IP": "::ffff:127.0.0.1" }, undefined],
+    [{ "X-Real-IP": "::ffff:7f00:1" }, undefined],
+    [{ "X-Real-IP": "0.0.0.0" }, undefined],
+    [{ "X-Real-IP": "fd00::1" }, undefined],
+    [{ "X-Real-IP": "127.0.0.1, 203.0.113.7" }, undefined],
   ];
   for (const [headers, ip] of cases) {
     const { res, payload } = await checkoutPayload(headers, ip);
@@ -767,4 +787,101 @@ test("activate is rate limited", async () => {
     last = await call(c, "POST", "/api/license/activate", { body: { key: "missing-key", device_id: "dev-a" } });
   }
   assert.equal(last.status, 429);
+});
+
+test("price schedule holds $3.99 until 15 sales, steps every 20 after, only climbs, and caps at $20 from 995", () => {
+  assert.equal(priceForSales(0), 399);
+  assert.equal(priceForSales(14), 399);
+  assert.equal(priceForSales(15), 425);
+  assert.equal(priceForSales(994), 1985);
+  assert.equal(priceForSales(995), 2000);
+  assert.equal(priceForSales(50000), 2000);
+  for (let i = 1; i < PRICE_STEPS.length; i++) {
+    assert.equal(PRICE_STEPS[i][0], i * 20 - 5);
+    assert.ok(PRICE_STEPS[i][1] > PRICE_STEPS[i - 1][1]);
+  }
+  assert.ok(PRICE_STEPS.every(([, cents]) => cents <= 2000));
+});
+
+test("the 15th paid order raises USD and INR prices and the public price follows", async () => {
+  const c = ctx();
+  c.state.prices = [
+    { id: "pr_usd", amount_type: "fixed", price_currency: "usd", price_amount: 399, is_archived: false, tax_behavior: "inclusive" },
+    { id: "pr_inr", amount_type: "fixed", price_currency: "inr", price_amount: 40000, is_archived: false },
+    { id: "pr_old", amount_type: "fixed", price_currency: "usd", price_amount: 999, is_archived: true },
+  ];
+  c.state.sold = 14;
+  await webhook(c, "msg_14", { type: "order.paid", data: { id: "ord_14", checkout_id: "chk_14", customer_id: "cus_1", paid: true } });
+  assert.equal(c.state.patched, undefined);
+  c.state.sold = 15;
+  const paid = await webhook(c, "msg_15", { type: "order.paid", data: { id: "ord_15", checkout_id: "chk_15", customer_id: "cus_1", paid: true } });
+  assert.equal(paid.status, 202);
+  assert.deepEqual(c.state.patched, [
+    { amount_type: "fixed", price_currency: "usd", price_amount: 425, tax_behavior: "inclusive" },
+    { amount_type: "fixed", price_currency: "inr", price_amount: 42600 },
+  ]);
+  const shown = await call(c, "GET", "/api/price");
+  assert.equal(shown.json.price, "4.25");
+  assert.equal(shown.json.inr, "426");
+  // Spots left move with the webhook, not after the cache expires.
+  // ₹426 scaled by 485/425 is ₹486.1, which rounds to ₹486, the same rounding the next raise applies.
+  assert.deepEqual(shown.json.next, { left: 20, progress: 0, price: "4.85", inr: "486" });
+});
+
+test("each paid order takes a spot off right away, without waiting for the count cache to expire", async () => {
+  const c = ctx();
+  c.state.sold = 12;
+  assert.equal((await call(c, "GET", "/api/price")).json.next.left, 3);
+  c.state.sold = 13;
+  // Still cached: no sale reached the backend yet.
+  assert.equal((await call(c, "GET", "/api/price")).json.next.left, 3);
+  await webhook(c, "msg_13", { type: "order.paid", data: { id: "ord_13", checkout_id: "chk_13", customer_id: "cus_1", paid: true } });
+  assert.equal((await call(c, "GET", "/api/price")).json.next.left, 2);
+});
+
+test("price endpoint reports spots left toward the next step, never the sales count, and nothing at the cap", async () => {
+  const c = ctx();
+  // Launch state: 2 real sales, so 13 spots left at $3.99.
+  c.state.sold = 2;
+  const early = await call(c, "GET", "/api/price");
+  assert.deepEqual(Object.keys(early.json).sort(), ["inr", "next", "price"]);
+  assert.equal(early.json.price, "3.99");
+  assert.equal(early.json.inr, null);
+  assert.deepEqual(early.json.next, { left: 13, progress: 0.13, price: "4.25", inr: null });
+  const capped = ctx();
+  capped.state.sold = 1200;
+  assert.equal((await call(capped, "GET", "/api/price")).json.next, null);
+  const blind = ctx();
+  blind.polar.countSales = async () => ({ status: 401, json: {} });
+  const noCount = await call(blind, "GET", "/api/price");
+  assert.equal(noCount.status, 200);
+  assert.equal(noCount.json.next, null);
+});
+
+test("a price already above the schedule is left alone", async () => {
+  const c = ctx();
+  c.state.prices = [{ id: "pr_usd", amount_type: "fixed", price_currency: "usd", price_amount: 999, is_archived: false }];
+  c.state.sold = 60;
+  await webhook(c, "msg_hi", { type: "order.paid", data: { id: "ord_hi", checkout_id: "chk_hi", customer_id: "cus_1", paid: true } });
+  assert.equal(c.state.patched, undefined);
+});
+
+test("a failed price update still delivers the order", async () => {
+  const c = ctx();
+  c.state.sold = 50;
+  c.polar.setPrices = async () => ({ status: 403, json: { error: "insufficient_scope" } });
+  const paid = await webhook(c, "msg_fail", { type: "order.paid", data: { id: "ord_f", checkout_id: "chk_f", customer_id: "cus_1", paid: true } });
+  assert.equal(paid.status, 202);
+  const again = await webhook(c, "msg_fail", { type: "order.paid", data: { id: "ord_f", checkout_id: "chk_f", customer_id: "cus_1", paid: true } });
+  assert.equal(again.json.duplicate, true);
+});
+
+test("price endpoint reads Polar and reports when it cannot", async () => {
+  const c = ctx();
+  const live = await call(c, "GET", "/api/price");
+  assert.equal(live.status, 200);
+  assert.equal(live.json.price, "3.99");
+  const down = ctx();
+  down.polar.getProduct = async () => ({ status: 401, json: {} });
+  assert.equal((await call(down, "GET", "/api/price")).status, 503);
 });

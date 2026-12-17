@@ -1,9 +1,6 @@
-// Show ₹400 before first paint for India Standard Time, then let /api/geo win.
-// ?currency=INR or ?currency=USD stays put so either price can be checked by hand.
+// Show the rupee price before first paint for India Standard Time, then let /api/geo win.
+// No URL override: the visitor's location alone picks the price, so ?currency=USD can't show Indian visitors the dollar price.
 (function () {
-  var query = ''
-  try { query = (new URLSearchParams(location.search).get('currency') || '').toUpperCase() } catch (e) {}
-  var locked = query === 'INR' || query === 'USD'
   function fromZone() {
     try {
       var tz = Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -23,13 +20,14 @@
     try {
       var data = JSON.parse(ld.textContent)
       if (!data.offers) return
-      data.offers.price = inr ? '400' : '3.99'
+      // app.js keeps these attributes on the live price, so a later geo answer can't put the launch price back.
+      data.offers.price = ld.getAttribute(inr ? 'data-price-inr' : 'data-price-usd') || data.offers.price
       data.offers.priceCurrency = inr ? 'INR' : 'USD'
       ld.textContent = JSON.stringify(data)
     } catch (e) {}
   }
-  apply(locked ? query : fromZone())
-  if (locked || typeof fetch !== 'function') return
+  apply(fromZone())
+  if (typeof fetch !== 'function') return
   fetch('/api/geo', { headers: { accept: 'application/json' } })
     .then(function (res) { return res && res.ok ? res.json() : null })
     .then(function (data) {
