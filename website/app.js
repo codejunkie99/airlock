@@ -516,7 +516,7 @@ function trayHit(label,box,act,pressed){
  b.setAttribute('aria-label',label)
  b.title=label
  if(pressed!==undefined)b.setAttribute('aria-pressed',pressed)
- b.onclick=act
+ b.onclick=()=>{stop();act()}
  trayBox.append(b)
  return b
 }
@@ -533,6 +533,8 @@ function placeTray(){
 function drawTray(){
  if(!trayBox)return
  desk.classList.toggle('dark',state.dark)
+ // Rebuilding drops the focused control, so put focus back on its replacement.
+ const focused=trayBox.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null
  trayBox.replaceChildren()
  const img=document.createElement('img')
  img.alt='tokenmaxx tray, '+labels[state.mode]+' mode, demo data'
@@ -576,6 +578,7 @@ function drawTray(){
   toggleTray(false)
   trayIcon.focus({preventScroll:true})
  })
+ if(focused)Array.from(trayBox.querySelectorAll('.tray-hit')).find(b=>b.getAttribute('aria-label')===focused)?.focus({preventScroll:true})
 }
 function toggleTray(open=trayPop.hidden){
  trayPop.hidden=!open
