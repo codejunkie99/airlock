@@ -585,8 +585,7 @@ function drawTray(){
  trayHit('AI Agents, open Agents',[16,329,320,31],()=>openInPreview(1))
  trayHit('APFS Rewind, open Rewind',[16,360,320,31],()=>openInPreview(3,()=>{state.rewind='rewind';draw()}))
  trayHit('Latest blocked command, open audit log',[16,404,320,46],()=>openInPreview(4,()=>audit('blocked')))
- trayHit('Open tokenmaxx',[12,462,178,25],()=>openInPreview(0))
- trayHit('Test HUD',[197,462,77,25],()=>openInPreview(state.tab,approval))
+ trayHit('Open tokenmaxx',[12,462,262,25],()=>openInPreview(0))
  trayHit('Settings',[282,462,25,25],()=>openInPreview(5))
  trayHit('Quit tokenmaxx',[315,462,25,25],()=>{
   toggleTray(false)
