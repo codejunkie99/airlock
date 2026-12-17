@@ -108,38 +108,37 @@ pub fn responder_satisfies(stream: &std::os::unix::net::UnixStream, requirement:
 }
 
 /// Checks that the running process `pid` is signed code that satisfies `requirement`.
+///
+/// The check is made on the program file the process was started from, not on the running
+/// process itself: asking the system about a running process by its id failed on some macOS
+/// versions, and a refusal there would have locked every setting.
 #[cfg(target_os = "macos")]
 pub fn code_satisfies(pid: libc::pid_t, requirement: &str) -> Result<(), String> {
-    use security_framework::os::macos::code_signing::{Flags, GuestAttributes, SecCode, SecRequirement};
+    use core_foundation::url::CFURL;
+    use security_framework::os::macos::code_signing::{Flags, SecRequirement, SecStaticCode};
     use std::str::FromStr;
 
+    let program = executable_path(pid)?;
     let requirement = SecRequirement::from_str(requirement)
         .map_err(|e| format!("tokenmaxx's own requirement is not valid: {e}"))?;
-    let mut attributes = GuestAttributes::new();
-    attributes.set_pid(pid);
-    // A process that has only just started is not registered as signed code for a moment,
-    // so looking it up is tried a few times while the process is still running.
-    let mut code = None;
-    for attempt in 0..40 {
-        if let Ok(found) = SecCode::copy_guest_with_attribues(None, &attributes, Flags::NONE) {
-            code = Some(found);
-            break;
-        }
-        if attempt == 39 || !process_is_running(pid) {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    let code = code
-        .ok_or_else(|| "the process that answered the approval socket is not signed code that could be checked".to_string())?;
+    let code = SecStaticCode::from_path(&CFURL::from_path(program, false).ok_or("invalid path")?, Flags::NONE)
+        .map_err(|err| format!("the process that answered the approval socket runs code that could not be checked ({err})"))?;
     code.check_validity(Flags::NONE, &requirement)
-        .map_err(|_| "the process that answered the approval socket is not tokenmaxx".to_string())
+        .map_err(|err| format!("the process that answered the approval socket is not tokenmaxx ({err})"))
 }
 
-/// Whether `pid` still names a process this user can signal.
+/// The program file that the process `pid` was started from.
 #[cfg(target_os = "macos")]
-fn process_is_running(pid: libc::pid_t) -> bool {
-    unsafe { libc::kill(pid, 0) == 0 }
+fn executable_path(pid: libc::pid_t) -> Result<std::path::PathBuf, String> {
+    use std::os::unix::ffi::OsStringExt;
+
+    let mut buffer = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    let len = unsafe { libc::proc_pidpath(pid, buffer.as_mut_ptr().cast(), buffer.len() as u32) };
+    if len <= 0 {
+        return Err("the program of the process that answered the approval socket could not be found".to_string());
+    }
+    buffer.truncate(len as usize);
+    Ok(std::path::PathBuf::from(std::ffi::OsString::from_vec(buffer)))
 }
 
 fn ipc_disabled_by(value: Option<&str>) -> bool {
@@ -247,6 +246,18 @@ mod tests {
             let _ = child.wait();
             let _ = std::fs::remove_dir_all(&dir);
             assert!(result.is_err());
+        }
+
+        /// Run by hand with `--ignored`: shows whether a process this test did not start can
+        /// be checked on this version of macOS, which is the app's situation.
+        #[test]
+        #[ignore]
+        fn a_process_that_is_not_a_child_can_be_checked() {
+            let finder = std::process::Command::new("pgrep").args(["-x", "Finder"]).output().unwrap();
+            let pid: libc::pid_t = String::from_utf8_lossy(&finder.stdout).trim().parse().unwrap();
+            let result = code_satisfies(pid, "anchor apple and identifier \"com.apple.finder\"");
+            eprintln!("Finder {pid}: {result:?}");
+            result.expect("Finder is Apple-signed code");
         }
 
         #[test]
