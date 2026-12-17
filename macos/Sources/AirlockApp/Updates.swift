@@ -42,15 +42,28 @@ import Sparkle
         controller?.checkForUpdates(nil)
     }
 
-    private func applyLicenseHeaders() {
+    /// What Sparkle sends with every update request. The hardware id is read from this
+    /// Mac each time, never from the stored license record.
+    static func licenseHeaders(key: String?, deviceId: String?, hardwareId: String?) -> [String: String] {
         var headers: [String: String] = [:]
-        if let key = LicenseStore.readKey(), !key.isEmpty {
+        if let key, !key.isEmpty {
             headers["X-License-Key"] = key
         }
-        if let device = LicenseStore.readDeviceId(), !device.isEmpty {
-            headers["X-Airlock-Device-Id"] = device
+        if let deviceId, !deviceId.isEmpty {
+            headers["X-Airlock-Device-Id"] = deviceId
         }
-        controller?.updater.httpHeaders = headers
+        if let hardwareId, !hardwareId.isEmpty {
+            headers["X-Airlock-Hardware-Id"] = hardwareId
+        }
+        return headers
+    }
+
+    private func applyLicenseHeaders() {
+        controller?.updater.httpHeaders = Self.licenseHeaders(
+            key: LicenseStore.readKey(),
+            deviceId: LicenseStore.readDeviceId(),
+            hardwareId: HardwareId.current()
+        )
     }
 
     nonisolated func feedURLString(for updater: SPUUpdater) -> String? {

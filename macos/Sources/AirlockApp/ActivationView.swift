@@ -149,6 +149,12 @@ final class LicenseModel: ObservableObject {
 
     func refresh() {
         isUnlocked = LicenseStore.isUnlocked()
+        // The engine's token file is derived from the Keychain record, and only the app
+        // writes it. Restore it from a record that is valid locally, so the engine does
+        // not have to wait for the validation below.
+        if isUnlocked, let record = LicenseStore.read() {
+            LicenseStore.syncEngineToken(record, to: LicenseStore.engineTokenFileURL)
+        }
         scheduleExpiry()
         guard let key = LicenseStore.readKey(), !key.isEmpty else { return }
         keyInput = key
@@ -190,18 +196,37 @@ final class LicenseModel: ObservableObject {
         }
     }
 
+    /// The body that activate, validate and deactivate share.
+    static func requestBody(key: String, deviceId: String, activationId: String?, hardwareId: String) -> [String: String] {
+        [
+            "key": key,
+            "device_id": deviceId,
+            "activation_id": activationId ?? "",
+            "hardware_id": hardwareId
+        ]
+    }
+
     private func post(path: String, key: String) async {
         isBusy = true
         defer { isBusy = false }
         var request = URLRequest(url: URL(string: "\(LicenseStore.apiBase)\(path)")!)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // The hardware id is read from this Mac on every request. A Keychain record
+        // copied from another Mac carries that Mac's value, and sending it would
+        // defeat the binding.
+        guard let hardware = HardwareId.current() else {
+            errorMessage = "tokenmaxx could not identify this Mac, so it cannot check the license."
+            isUnlocked = LicenseStore.isUnlocked()
+            return
+        }
         let device = LicenseStore.deviceId()
-        let body: [String: String] = [
-            "key": key,
-            "device_id": device,
-            "activation_id": LicenseStore.read()?.activationId ?? ""
-        ]
+        let body = Self.requestBody(
+            key: key,
+            deviceId: device,
+            activationId: LicenseStore.read()?.activationId,
+            hardwareId: hardware
+        )
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
@@ -253,7 +278,8 @@ final class LicenseModel: ObservableObject {
                 activationId: json["activation_id"] as? String,
                 token: token,
                 signature: signature,
-                validUntil: json["valid_until"] as? Int
+                validUntil: json["valid_until"] as? Int,
+                hardwareId: hardware
             ))
             isUnlocked = LicenseStore.isUnlocked()
             scheduleExpiry()
