@@ -10,7 +10,8 @@ Entrypoint: `src/server.js`
 
 Start command: `node src/server.js` (`npm start`)
 
-Health: `GET /api/health`
+Readiness: `GET /api/ready` returns only `{ "ok": true }` or `{ "ok": false }`. Railway uses this path.
+Detailed health: `GET /api/health` returns 404 unless `Authorization: Bearer` matches `HEALTH_CHECK_TOKEN`. The detailed body lists check names and never the values.
 
 Webhook: `POST /api/polar/webhook` (Standard Webhooks signature over the raw body)
 
@@ -27,9 +28,9 @@ The process listens on `0.0.0.0` and `PORT` (Railway sets `PORT`).
 | `DOWNLOAD_SIGNING_SECRET` | `${{shared.DOWNLOAD_SIGNING_SECRET}}` |
 | `BLOB_READ_WRITE_TOKEN` | `${{shared.BLOB_READ_WRITE_TOKEN}}` |
 
-Also set on the service, not as shared references: `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`. Optional: `API_BASE_URL` (default `https://api.tokenmaxx.pro`; set this to `https://` plus the Railway public domain only before that DNS name answers), `POLAR_ORG_ID`, `POLAR_PRODUCT_ID`, `POLAR_LICENSE_BENEFIT_ID`, `POLAR_ENVIRONMENT`, `POLAR_CUSTOMER_PORTAL_URL`, `SITE_URL`.
+Also set on the service, not as shared references: `POLAR_ACCESS_TOKEN`, `POLAR_WEBHOOK_SECRET`. Optional: `HEALTH_CHECK_TOKEN`, `API_BASE_URL` (default `https://api.tokenmaxx.pro`; set this to `https://` plus the Railway public domain only before that DNS name answers), `POLAR_ORG_ID`, `POLAR_PRODUCT_ID`, `POLAR_LICENSE_BENEFIT_ID`, `POLAR_ENVIRONMENT`, `POLAR_CUSTOMER_PORTAL_URL`, `SITE_URL`.
 
-Missing required configuration returns 503. `/api/health` lists check names and never the values.
+Missing required configuration makes `/api/ready` return 503. Do not put configuration check names on a public response.
 
 Polar's webhook URL is `https://api.tokenmaxx.pro/api/polar/webhook`.
 

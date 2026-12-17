@@ -2957,8 +2957,7 @@ private struct LocalUsageCard: View {
     let rows: [String: [String]]
     private let agents = [
         ("codex", "Codex"), ("claude", "Claude Code"), ("antigravity", "Antigravity"),
-        ("opencode", "OpenCode"), ("deepseek", "DeepSeek Harness"),
-        ("hermes", "Hermes"), ("openclaw", "OpenClaw")
+        ("opencode", "OpenCode")
     ]
 
     var body: some View {

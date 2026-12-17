@@ -16,13 +16,13 @@ Until that connection exists, deploy by hand from `main` with the Vercel CLI, ro
 ## Deploy the API on Railway
 
 1. Service root directory: `backend`. Builder: Dockerfile. Start command: `node src/server.js`.
-2. Health check path: `/api/health`. Entrypoint: `backend/src/server.js`.
+2. Health check path: `/api/ready`. Entrypoint: `backend/src/server.js`. `/api/health` stays closed unless the request carries `HEALTH_CHECK_TOKEN`.
 3. `backend/railway.json` references Redis and the shared variables. Do not paste values into the repo.
    - `REDIS_URL` = `${{Redis.REDIS_URL}}` (Redis service named Redis)
    - `LICENSE_TOKEN_PRIVATE_KEY` = `${{shared.LICENSE_TOKEN_PRIVATE_KEY}}`
    - `DOWNLOAD_SIGNING_SECRET` = `${{shared.DOWNLOAD_SIGNING_SECRET}}`
    - `BLOB_READ_WRITE_TOKEN` = `${{shared.BLOB_READ_WRITE_TOKEN}}`
-4. Set `POLAR_ACCESS_TOKEN` and `POLAR_WEBHOOK_SECRET` on the service. Missing required configuration makes `/api/health` return 503.
+4. Set `POLAR_ACCESS_TOKEN` and `POLAR_WEBHOOK_SECRET` on the service. Missing required configuration makes `/api/ready` return 503.
 5. Point `api.tokenmaxx.pro` at the service. Until that name answers, set `API_BASE_URL` to `https://` plus the Railway public domain so signed download links use a host that responds. Leave `API_BASE_URL` unset once `https://api.tokenmaxx.pro` is the public host.
 6. In Polar, set the webhook to `https://api.tokenmaxx.pro/api/polar/webhook`. The service checks the signature against the raw body.
 

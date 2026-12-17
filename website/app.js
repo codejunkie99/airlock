@@ -4,6 +4,7 @@ const preview = $('#preview'), stage = $('#stage'), rail = $('#rail'), page = $(
 const pane = $('#scroll'), popup = $('#overlay'), expanded = $('#expanded')
 const reduced = matchMedia('(prefers-reduced-motion: reduce)')
 const compact = matchMedia('(max-width:760px)')
+const touch = matchMedia('(hover: none)')
 const tabs = ['Overview','Agents','Firewall','Rewind & MCP','Vault & System','Settings']
 const agentNames = ['Antigravity','Claude Code','Cursor','Codex CLI','Claude Desktop','Windsurf']
 const projects = ['All workspaces','Airlock Mac','Billing Api','Web App']
@@ -87,6 +88,8 @@ function sheet(name,width,height,label){
  box.style.width=width+'px'
  box.style.height=height+'px'
  box.style.transform='scale('+Math.min((stage.clientWidth-20)/width,(stage.clientHeight-14)/height,small?1:1.1)+')'
+ // On phones the stage is as tall as the screen, so bring the sheet into view.
+ if(small&&!expanded.open)requestAnimationFrame(()=>box.scrollIntoView({block:'nearest',behavior:reduced.matches?'instant':'smooth'}))
  if(name)picture(box,name,name.startsWith('project')?456:width,0,0,false)
  const done=el(box,'button','sheet-close')
  done.setAttribute('aria-label','Close dialog')
@@ -124,7 +127,7 @@ function workspace(i){
  }
  hit(box,'Manage Workspace Fence',[12,i?238:320,160,36],()=>{
   go(2)
-  pane.scrollTop=1200*scale
+  scrollPreview(1200)
  })
  hit(box,'Done',[344,i?238:320,56,36],closeSheet)
  box.tabIndex=-1
@@ -200,7 +203,8 @@ function overview(animate){
   bubble.style.left=Math.max(0,Math.min(rect[2]-bubble.offsetWidth,x-bubble.offsetWidth/2))+'px'
  }
  plot.onpointermove=plot.onpointerdown=inspect
- plot.onpointerleave=()=>plot.replaceChildren()
+ // A finger lifting also fires pointerleave; keep the tapped value on screen.
+ plot.onpointerleave=e=>{if(e.pointerType==='mouse')plot.replaceChildren()}
  if(animate&&!reduced.matches){
   const wipe=el(plot,'div','hint')
   wipe.animate([{transform:'scaleX(1)'},{transform:'scaleX(0)'}],{duration:780,easing:'ease-out'}).finished.then(()=>wipe.remove())
@@ -259,7 +263,7 @@ function rewind(){
  area('APFS Rewind',[244,60,126,34],[14,109,137,36],()=>{state.rewind='rewind';draw()},state.rewind!=='inspector')
  area('MCP Inspector',[371,60,134,34],[151,109,128,36],()=>{state.rewind='inspector';draw()},state.rewind==='inspector')
  if(state.rewind==='inspector'){
-  area('Proxied servers',[841,105,161,39],[360,154,180,40],()=>{go(1);pane.scrollTop=560*scale})
+  area('Proxied servers',[841,105,161,39],[360,154,180,40],()=>{go(1);scrollPreview(560)})
   return
  }
  area('Toggle checkpoint diff',[849,148,64,35],[391,192,63,42],()=>{state.rewind=open?'closed':'rewind';draw()},open)
@@ -355,8 +359,11 @@ function draw(animate=false,keep=false){
  const width=stage.clientWidth
  const offset=rail.hidden?0:208
  scale=width/(w-sidebar+offset)
- const displayHeight=small?Math.min(Math.round((expanded.open?930:702)*scale),window.innerHeight*.66):Math.round(Math.min(700*scale,width*.672))
+ // Phones show the whole screen and let the page scroll, so no swipe gets trapped in a small inner scroller.
+ const tall=small&&!expanded.open
+ const displayHeight=tall?Math.round(contents*scale):small?Math.min(Math.round(930*scale),window.innerHeight*.66):Math.round(Math.min(700*scale,width*.672))
  const height=Math.max(displayHeight/scale,contents)
+ preview.classList.toggle('tall',tall)
  stage.style.height=displayHeight+'px'
  rail.style.transform='scale('+scale+')'
  pane.style.marginLeft=offset*scale+'px'
@@ -371,9 +378,16 @@ function draw(animate=false,keep=false){
  }
  ;[overview,agents,firewall,rewind,security,preferences][state.tab](animate)
  pane.scrollTop=previous
+ // Touch screens have no hover, so flash what can be tapped when a screen opens.
+ if(animate&&touch.matches&&!playing&&!reduced.matches)page.querySelectorAll('.hit').forEach(b=>b.classList.add('flash'))
  $('#caption').textContent=playing?tour[frame].text:captions[state.tab]
  drawTray()
  if(focused)Array.from(preview.querySelectorAll('button[aria-label]')).find(b=>b.getAttribute('aria-label')===focused&&b.offsetWidth)?.focus({preventScroll:true})
+}
+function scrollPreview(y){
+ if(!preview.classList.contains('tall')){pane.scrollTop=y*scale;return}
+ const top=stage.getBoundingClientRect().top+window.scrollY+y*scale-150
+ window.scrollTo({top,behavior:reduced.matches?'instant':'smooth'})
 }
 function go(tab,remember=true){
  if(remember&&tab!==state.tab){
@@ -656,7 +670,11 @@ addEventListener('popstate',followHash)
 addEventListener('hashchange',followHash)
 if(location.hash)followHash()
 // Follow-along Buy button once the hero button has scrolled away.
-new IntersectionObserver(([e])=>$('.float').classList.toggle('show',!e.isIntersecting&&e.boundingClientRect.top<0)).observe($('.actions'))
+// It steps aside at the footer, which has its own Buy link, so it never covers the last links.
+let heroGone=false, footerShown=false
+const floatBuy=()=>$('.float').classList.toggle('show',heroGone&&!footerShown)
+new IntersectionObserver(([e])=>{heroGone=!e.isIntersecting&&e.boundingClientRect.top<0;floatBuy()}).observe($('.actions'))
+new IntersectionObserver(([e])=>{footerShown=e.isIntersecting;floatBuy()}).observe($('footer'))
 $('#copy').onclick=async()=>{
  const b=$('#copy')
  try{await navigator.clipboard.writeText($('#setup-prompt').textContent);b.textContent='Copied'}

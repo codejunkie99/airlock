@@ -6,7 +6,7 @@
   },
   "deploy": {
     "startCommand": "node src/server.js",
-    "healthcheckPath": "/api/health",
+    "healthcheckPath": "/api/ready",
     "healthcheckTimeout": 30,
     "restartPolicyType": "ON_FAILURE"
   },

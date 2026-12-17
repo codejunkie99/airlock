@@ -122,7 +122,7 @@ Every pricing sync, and once an hour while the app runs, it rescans the last
 30 days of agent logs and weights each model's live fresh-input, cache-read
 and cache-write prices by the tokens actually used. Cache prices a source
 does not list are left out instead of guessed. The services below add
-OpenCode, OpenClaw, Hermes and DeepSeek usage.
+OpenCode usage.
 
 Pricing sync conditionally fetches LiteLLM from GitHub and models.dev
 every 15 minutes while automatic pricing is enabled. The local model mix

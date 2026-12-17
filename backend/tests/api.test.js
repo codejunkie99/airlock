@@ -713,25 +713,51 @@ test("POST /api/checkout omits customer_ip_address when the IP is missing, loopb
   }
 });
 
-test("health reports missing configuration without echoing secrets", async () => {
-  const bare = await handle({ method: "GET", url: "/api/health", headers: {} }, { env: {}, store: null });
+test("public health stays closed and readiness does not list configuration", async () => {
+  const closed = await handle({ method: "GET", url: "/api/health", headers: {} }, { env: {}, store: null });
+  assert.equal(closed.status, 404);
+  assert.equal(closed.json.error, "not_found");
+  assert.equal(Object.hasOwn(closed.json, "checks"), false);
+
+  const bare = await handle({ method: "GET", url: "/api/ready", headers: {} }, { env: {}, store: null });
   assert.equal(bare.status, 503);
-  assert.equal(bare.json.ok, false);
-  assert.equal(JSON.stringify(bare.json).includes("super-secret-value"), false);
-  const ready = await handle({ method: "GET", url: "/api/health", headers: {} }, {
-    env: {
-      POLAR_ACCESS_TOKEN: "super-secret-value",
-      POLAR_WEBHOOK_SECRET: "whsec_not-printed",
-      DOWNLOAD_SIGNING_SECRET: "signing",
-      BLOB_READ_WRITE_TOKEN: "blob",
-      LICENSE_TOKEN_PRIVATE_KEY: SEED,
-    },
+  assert.deepEqual(bare.json, { ok: false });
+
+  const readyEnv = {
+    POLAR_ACCESS_TOKEN: "super-secret-value",
+    POLAR_WEBHOOK_SECRET: "whsec_not-printed",
+    DOWNLOAD_SIGNING_SECRET: "signing",
+    BLOB_READ_WRITE_TOKEN: "blob",
+    LICENSE_TOKEN_PRIVATE_KEY: SEED,
+    HEALTH_CHECK_TOKEN: "health-token",
+  };
+  const ready = await handle({ method: "GET", url: "/api/ready", headers: {} }, {
+    env: readyEnv,
     store: createMemoryStore(),
   });
   assert.equal(ready.status, 200);
-  assert.equal(ready.json.ok, true);
-  assert.equal(JSON.stringify(ready.json).includes("super-secret-value"), false);
-  assert.equal(JSON.stringify(ready.json).includes(SEED), false);
+  assert.deepEqual(ready.json, { ok: true });
+
+  const denied = await handle({
+    method: "GET",
+    url: "/api/health",
+    headers: { authorization: "Bearer wrong-token" },
+  }, { env: readyEnv, store: createMemoryStore() });
+  assert.equal(denied.status, 404);
+
+  const detail = await handle({
+    method: "GET",
+    url: "/api/health",
+    headers: { authorization: "Bearer health-token" },
+  }, { env: readyEnv, store: createMemoryStore() });
+  assert.equal(detail.status, 200);
+  assert.equal(detail.json.ok, true);
+  assert.equal(Array.isArray(detail.json.checks), true);
+  const printed = JSON.stringify(detail.json);
+  assert.equal(printed.includes("super-secret-value"), false);
+  assert.equal(printed.includes("whsec_not-printed"), false);
+  assert.equal(printed.includes(SEED), false);
+  assert.equal(printed.includes("health-token"), false);
 });
 
 test("activate is rate limited", async () => {
