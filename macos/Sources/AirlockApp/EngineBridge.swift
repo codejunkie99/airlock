@@ -122,6 +122,21 @@ final class EngineBridge: @unchecked Sendable {
         return try JSONDecoder().decode(UsageScanReport.self, from: data)
     }
 
+    /// Brings the engine copy that agent configs and hooks call
+    /// (~/Library/Application Support/Airlock/bin/airlock) up to the bundled one.
+    /// Sparkle replaces the app but not that copy, so this runs on every launch.
+    /// Returns nil when this app isn't running its own bundled engine.
+    func syncInstalledEngine(appVersion: String) async throws -> EngineSyncResult? {
+        guard let resources = Bundle.main.resourceURL?.standardizedFileURL.path,
+              binaryURL.standardizedFileURL.path.hasPrefix(resources + "/") else {
+            return nil
+        }
+        let data = try await run(args: ["engine-sync", "--app-version", appVersion], timeoutSeconds: 30)
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(EngineSyncResult.self, from: data)
+    }
+
     func syncPricing(force: Bool, ifStale: Bool, trigger: String) async throws -> PricingSyncResult {
         var args = ["pricing", "sync", "--trigger", trigger, "--json"]
         if force {
@@ -264,4 +279,12 @@ private struct McpProxyToggleResponse: Decodable {
 
 private struct RepoPolicyInitResponse: Decodable {
     let path: String
+}
+
+/// Result of `airlock engine-sync`.
+struct EngineSyncResult: Decodable, Sendable {
+    /// "updated", "current", "not_installed", "same_binary" or "kept_newer".
+    let status: String
+    let path: String
+    let installedVersion: String?
 }
