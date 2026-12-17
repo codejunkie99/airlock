@@ -64,12 +64,15 @@ test("Indian visitors see ₹400 and other plan prices stay in dollars", async (
   assert.equal(indiaIp.currencyNow(), "INR");
   assert.equal(indiaIp.meta.content.includes("₹400"), true);
   assert.equal(indiaIp.ld.offers.price, "400");
-  const locked = await runCurrency({ search: "?currency=inr", timeZone: "Europe/London", country: "US" });
-  assert.equal(locked.currency, "INR");
-  assert.equal(locked.fetches, 0);
-  const dollars = await runCurrency({ search: "?currency=USD", timeZone: "Asia/Calcutta", country: "IN" });
-  assert.equal(dollars.currency, "USD");
-  assert.equal(dollars.fetches, 0);
+  // A ?currency= link can't pick the price: an Indian visitor still lands on rupees.
+  const dodge = await runCurrency({ search: "?currency=USD", timeZone: "Asia/Calcutta", country: "IN" });
+  assert.equal(dodge.currency, "INR");
+  await flush();
+  assert.equal(dodge.currencyNow(), "INR");
+  assert.equal(dodge.fetches, 1);
+  const forced = await runCurrency({ search: "?currency=inr", timeZone: "Europe/London", country: "US" });
+  await flush();
+  assert.equal(forced.currencyNow(), "USD");
   const offline = await runCurrency({ timeZone: "Asia/Kolkata", reject: true });
   await flush();
   assert.equal(offline.currencyNow(), "INR");
@@ -97,7 +100,11 @@ async function runCurrency({ search = "", timeZone = "UTC", country = "", reject
     getAttribute(name) { return this.attrs[name]; },
     setAttribute(name, value) { this.attrs[name] = value; },
   };
-  const ld = { textContent: JSON.stringify({ offers: { price: "3.99", priceCurrency: "USD" } }) };
+  const ld = {
+    attrs: { "data-price-usd": "3.99", "data-price-inr": "400" },
+    getAttribute(name) { return this.attrs[name]; },
+    textContent: JSON.stringify({ offers: { price: "3.99", priceCurrency: "USD" } }),
+  };
   const doc = {
     documentElement: { dataset: {} },
     querySelectorAll: () => [meta],

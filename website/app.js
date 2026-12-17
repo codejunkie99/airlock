@@ -623,16 +623,62 @@ graph.observe(stage)
 // Savings: 15% more usage. Measured 46% tool-output trim x ~30% tool share of context
 // = ~14% fewer tokens (~16% more usage), rounded down; turns saved by batching not counted.
 const on=$('#on')
-// Plan rows stay in USD. 3.99 is only the payback against those US list prices.
+// Plan rows stay in USD, so payback runs against the live USD price; the INR price keeps the same ratio to it.
+let price=3.99 // the HTML's own figure until the live one arrives
+const usd=n=>'$'+n.toFixed(2), rupee=n=>'₹'+(+n).toLocaleString('en-IN')
+// Swap a figure in an element's own text; the struck-out $20 sits in <s> and is left alone.
+const swap=(sel,re,to)=>document.querySelectorAll(sel).forEach(el=>el.childNodes.forEach(n=>{if(n.nodeType===3)n.data=n.data.replace(re,to)}))
+function live(){
+ fetch('https://api.tokenmaxx.pro/api/price').then(r=>r.ok?r.json():null).then(data=>{
+  const p=+data?.price
+  if(!(p>0))return
+  price=p
+  swap('.price-usd',/\$\d+\.\d\d/,usd(p))
+  if(+data.inr>0)swap('.price-inr',/₹\d+(,\d+)*/,rupee(data.inr))
+  // Search and share tags carry the price too. currency.js re-applies them from these attributes when geo answers.
+  const fig=s=>s.replace(/\$\d+\.\d\d/,usd(p)).replace(/₹\d+(,\d+)*/,m=>+data.inr>0?rupee(data.inr):m)
+  document.querySelectorAll('meta[data-price-usd]').forEach(m=>{for(const a of ['content','data-price-usd','data-price-inr'])if(m.hasAttribute(a))m.setAttribute(a,fig(m.getAttribute(a)))})
+  const ld=document.querySelector('script[type="application/ld+json"]')
+  if(ld){
+   ld.dataset.priceUsd=data.price
+   if(+data.inr>0)ld.dataset.priceInr=data.inr
+   try{const j=JSON.parse(ld.textContent);j.offers.price=document.documentElement.dataset.currency==='INR'?ld.dataset.priceInr:data.price;ld.textContent=JSON.stringify(j)}catch{}
+  }
+  document.querySelectorAll('.deal').forEach(el=>el.textContent=off(p))
+  if(p>=20)document.querySelectorAll('.price-usd s,.deal').forEach(el=>el.remove()) // launch discount over
+  on.onchange()
+  spots(data,p)
+ }).catch(()=>{})
+}
+const off=p=>Math.round((1-p/20)*100)+'% off'
+// Under Buy: spots left before the next price step, on a bar that slides forward as sales land.
+// The API sends only spots left and progress, never the sales count.
+function spots({next,inr},p){
+ const box=$('.sales'),bar=box.querySelector('.bar')
+ box.hidden=!(next&&Number.isInteger(next.left)&&+next.price>p)
+ if(box.hidden)return
+ const both=(u,r)=>`<span class="price-usd">${usd(u)}</span><span class="price-inr">${+r>0?rupee(r):usd(u)}</span>`
+ const pct=Math.round(+next.progress*100)||0
+ box.querySelector('p').innerHTML=`Only <b>${plural(next.left,'spot')} left</b> at this price`
+ box.querySelector('.now').innerHTML=both(p,inr)
+ box.querySelector('.next').innerHTML=both(+next.price,next.inr)
+ bar.setAttribute('aria-valuenow',pct)
+ bar.setAttribute('aria-valuetext',`${plural(next.left,'spot')} left at this price`)
+ void bar.offsetWidth // start the slide from the last width, not from hidden
+ bar.firstChild.style.width=Math.max(4,pct)+'%'
+}
 const money=n=>'$'+Math.round(n).toLocaleString('en-US')
 const plural=(n,unit)=>n+' '+unit+(n===1?'':'s')
 const wait=d=>d<1?plural(Math.ceil(d*24),'hour'):d<60?plural(Math.ceil(d),'day'):d<730?plural(Math.round(d/30),'month'):+(d/365).toFixed(1)+' years'
 on.onchange=()=>document.querySelectorAll('[data-price]').forEach(row=>{
  const p=+row.dataset.price, extra=p*.15
  row.querySelector('.use').innerHTML=on.checked?`${money(p+extra)} <b>+${money(extra)}</b>`:money(p)
- row.querySelector('.back').textContent=on.checked?wait(3.99/(extra/30)):'—'
+ row.querySelector('.back').textContent=on.checked?wait(price/(extra/30)):'—'
 })
 on.onchange() // browsers may restore the switch on reload
+live()
+setInterval(()=>{if(!document.hidden)live()},30000) // the API caches for 30 s, so polling faster shows nothing new
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)live()})
 // Hash clicks and Back/Forward. The browser often restores the hash and leaves
 // scroll at the top, and a second click on that same link then does nothing.
 if('scrollRestoration' in history)history.scrollRestoration='manual'

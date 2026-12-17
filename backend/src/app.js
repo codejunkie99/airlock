@@ -6,6 +6,19 @@ import Redis from "ioredis";
 
 export const PRICE_USD = "3.99";
 export const PRICE_CENTS = 399;
+// [paid orders, USD cents]. $4.25 at 15 sales (launch had 2 sold, so the site opens at 13 spots left),
+// then a step every 20, jump sizes drawn at random once and frozen here so the price only climbs
+// and stops at the $20 cap at 995 sales.
+export const PRICE_STEPS = [
+  [0, 399], [15, 425], [35, 485], [55, 525], [75, 560], [95, 605], [115, 625], [135, 665], [155, 685],
+  [175, 725], [195, 740], [215, 760], [235, 820], [255, 865], [275, 885], [295, 945], [315, 1010],
+  [335, 1025], [355, 1055], [375, 1135], [395, 1160], [415, 1200], [435, 1215], [455, 1250], [475, 1270],
+  [495, 1305], [515, 1360], [535, 1380], [555, 1395], [575, 1450], [595, 1465], [615, 1480], [635, 1510],
+  [655, 1535], [675, 1575], [695, 1595], [715, 1615], [735, 1645], [755, 1685], [775, 1730], [795, 1750],
+  [815, 1770], [835, 1785], [855, 1805], [875, 1845], [895, 1880], [915, 1910], [935, 1935], [955, 1955],
+  [975, 1985], [995, 2000],
+];
+export const PRICE_CACHE_SEC = 300;
 export const DOWNLOAD_TTL_SEC = 300;
 export const GRACE_SEC = 7 * 24 * 60 * 60;
 export const ORG_ID = "9966c546-d05b-4d81-9173-fcf8bc053220";
@@ -252,10 +265,10 @@ function header(headers, name) {
   return "";
 }
 
+// Railway's edge sets X-Real-IP to the caller's address. X-Forwarded-For starts with whatever the caller sent,
+// so trusting it let anyone fake a US IP to get a dollar checkout (and dodge rate limits).
 function clientIp(headers, fallback) {
-  const fwd = header(headers, "x-forwarded-for");
-  if (fwd) return fwd.split(",")[0].trim();
-  return fallback || "0.0.0.0";
+  return header(headers, "x-real-ip").trim() || fallback || "0.0.0.0";
 }
 
 // Polar uses this to choose currency (INR + UPI for Indian buyers). Omit anything
@@ -447,7 +460,102 @@ export function createPolar(env, fetchImpl = fetch) {
     async getLicenseKey(id) {
       return call(`/v1/license-keys/${id}`, { auth: true });
     },
+    async countSales() {
+      const id = encodeURIComponent(productId(env));
+      return call(`/v1/orders/?product_id=${id}&status=paid&status=partially_refunded&limit=1`, { auth: true });
+    },
+    async getProduct() {
+      return call(`/v1/products/${productId(env)}`, { auth: true });
+    },
+    async setPrices(prices) {
+      return call(`/v1/products/${productId(env)}`, { method: "PATCH", auth: true, body: { prices } });
+    },
   };
+}
+
+export function priceForSales(sold) {
+  let cents = PRICE_STEPS[0][1];
+  for (const [at, step] of PRICE_STEPS) if (sold >= at) cents = step;
+  return cents;
+}
+
+function livePrices(product) {
+  return (product?.prices || []).filter((p) => !p.is_archived && p.amount_type === "fixed");
+}
+
+function dollars(cents) {
+  return (cents / 100).toFixed(2);
+}
+
+function rupees(paise) {
+  return String(Math.round(paise / 100));
+}
+
+// Other currencies keep their ratio to USD, rounded to a whole unit (₹400 at $3.99 becomes ₹426 at $4.25).
+function scaled(amount, fromUsd, toUsd) {
+  return Math.round((amount * toUsd) / fromUsd / 100) * 100;
+}
+
+// Public USD and INR amounts (smallest units) for the site: Polar is the source of truth, Redis only caches them.
+async function currentPrices(store, polar) {
+  const cached = store && (await store.get("price:live"));
+  if (cached) return JSON.parse(cached);
+  const res = await polar.getProduct();
+  const prices = res.status < 400 ? livePrices(res.json) : [];
+  const usd = prices.find((p) => p.price_currency === "usd");
+  if (!usd) return null;
+  const live = { usd: usd.price_amount, inr: prices.find((p) => p.price_currency === "inr")?.price_amount ?? null };
+  if (store) await store.set("price:live", JSON.stringify(live), PRICE_CACHE_SEC);
+  return live;
+}
+
+// Paid-order count for the site's progress bar; null when Polar can't say.
+async function salesCount(store, polar) {
+  const cached = store && (await store.get("sales:count"));
+  if (cached) return Number(cached);
+  const res = await polar.countSales();
+  const sold = res.json?.pagination?.total_count;
+  if (res.status >= 400 || !Number.isInteger(sold)) return null;
+  if (store) await store.set("sales:count", String(sold), PRICE_CACHE_SEC);
+  return sold;
+}
+
+// The next price step as the site shows it: spots left and how full this step is, never the total sold,
+// so nobody can read the sales count off the API. Null once the cap is reached.
+export function nextStep(sold, live) {
+  const i = PRICE_STEPS.findIndex(([at]) => at > sold);
+  if (i < 1) return null;
+  const [from] = PRICE_STEPS[i - 1];
+  const [at, cents] = PRICE_STEPS[i];
+  const inr = live.inr === null ? null : rupees(scaled(live.inr, live.usd, cents));
+  return { left: at - sold, progress: Math.round(((sold - from) / (at - from)) * 100) / 100, price: dollars(cents), inr };
+}
+
+// Re-derives the price from the paid-order count each time, so a failed update heals on the next sale.
+// Only raises: a higher price set by hand in Polar stays.
+// shortcut: two sales landing at once can both PATCH the same target; amounts end up the same.
+export async function raisePrice(store, polar) {
+  const counted = await polar.countSales();
+  const sold = counted.json?.pagination?.total_count;
+  if (counted.status >= 400 || !Number.isInteger(sold)) throw new Error(`count_failed:${counted.status}`);
+  if (store) await store.set("sales:count", String(sold), PRICE_CACHE_SEC);
+  const product = await polar.getProduct();
+  if (product.status >= 400) throw new Error(`product_failed:${product.status}`);
+  const prices = livePrices(product.json);
+  const usd = prices.find((p) => p.price_currency === "usd");
+  const target = priceForSales(sold);
+  if (!usd || usd.price_amount >= target) return null;
+  const next = prices.map((p) => ({
+    amount_type: "fixed",
+    price_currency: p.price_currency,
+    price_amount: p === usd ? target : scaled(p.price_amount, usd.price_amount, target),
+    ...(p.tax_behavior ? { tax_behavior: p.tax_behavior } : {}),
+  }));
+  const saved = await polar.setPrices(next);
+  if (saved.status >= 400) throw new Error(`price_update_failed:${saved.status}`);
+  const inr = next.find((p) => p.price_currency === "inr")?.price_amount ?? null;
+  if (store) await store.set("price:live", JSON.stringify({ usd: target, inr }), PRICE_CACHE_SEC);
+  return { sold, from: usd.price_amount, to: target };
 }
 
 function json(status, body, extraHeaders) {
@@ -905,6 +1013,15 @@ export async function handle(request, deps = {}) {
     } catch {
       return json(503, { received: false });
     }
+    if (event.type === "order.paid") {
+      // Never fail license delivery over pricing; the next sale retries.
+      try {
+        const raised = await raisePrice(store, polar);
+        if (raised) console.log(`price raised ${raised.from} -> ${raised.to} cents at ${raised.sold} sales`);
+      } catch (err) {
+        console.error(`price raise failed: ${err.message}`);
+      }
+    }
     if (wid) await store.set(`wh:${wid}`, "1", 7 * 24 * 3600);
     return json(202, { received: true });
   }
@@ -965,10 +1082,19 @@ export async function handle(request, deps = {}) {
     });
   }
 
+  if (pathname === "/api/price" && method === "GET") {
+    const live = await currentPrices(store, polar).catch(() => null);
+    if (!live) return json(503, { error: "price_unavailable" });
+    const sold = await salesCount(store, polar).catch(() => null);
+    const next = sold === null ? null : nextStep(sold, live);
+    const inr = live.inr === null ? null : rupees(live.inr);
+    return json(200, { price: dollars(live.usd), inr, next }, { "cache-control": "public, max-age=30" });
+  }
+
   if (pathname === "/api/release" && method === "GET") {
     const manifest = await loadManifest(env, store, deps);
     return json(200, {
-      price: PRICE_USD,
+      price: dollars((await currentPrices(store, polar).catch(() => null))?.usd ?? PRICE_CENTS),
       version: manifest?.version || null,
       macos_signed: Boolean(manifest?.mac?.signed),
       macos_notarized: Boolean(manifest?.mac?.notarized),
