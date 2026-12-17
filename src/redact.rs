@@ -24,6 +24,13 @@ pub fn redact_secrets(input: &str) -> RedactionReport {
     redact_secrets_with_vault(input, &[])
 }
 
+/// Redacts the text a reader actually sees: ANSI/OSC escape sequences are removed first,
+/// so a secret that output splits with escape codes is whole while it is matched instead
+/// of being reassembled afterwards. Stripping escapes again later stays harmless.
+pub fn redact_visible_text(input: &str, extra_secrets: &[(String, String)]) -> RedactionReport {
+    redact_secrets_with_vault(&crate::output::strip_ansi(input), extra_secrets)
+}
+
 /// Scans `input`, scrubbing exact, base64-encoded, and percent-encoded occurrences of
 /// `extra_secrets` (`(name, raw_value)` pairs with `raw_value.len() >= 6`) before running
 /// the standard secret-redaction passes.

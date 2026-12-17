@@ -357,8 +357,9 @@ fn intercept_upstream_line(
             let mut item_changed = false;
 
             // 1. Scrub secrets BEFORE spilling/compressing so raw secrets never touch temp files.
+            //    Escape sequences go first so a secret split by them cannot be reassembled later.
             if redact_enabled {
-                let rep = redact::redact_secrets(&text);
+                let rep = redact::redact_visible_text(&text, &[]);
                 if rep.count > 0 {
                     text = rep.text;
                     secrets_scrubbed += rep.count as usize;
@@ -388,7 +389,7 @@ fn intercept_upstream_line(
     if redact_enabled {
         if let Some(err_obj) = msg.get_mut("error").and_then(Value::as_object_mut) {
             if let Some(err_msg) = err_obj.get("message").and_then(Value::as_str) {
-                let rep = redact::redact_secrets(err_msg);
+                let rep = redact::redact_visible_text(err_msg, &[]);
                 if rep.count > 0 {
                     secrets_scrubbed += rep.count as usize;
                     categories.extend(rep.categories);
@@ -480,6 +481,9 @@ pub fn run_mcp_proxy(
 ) -> Result<(), String> {
     let mut child = Command::new(upstream_cmd)
         .args(upstream_args)
+        // The upstream server acts on agent tool calls, so a nested engine started from
+        // it is a supervised child and refuses administrative subcommands.
+        .env(policy::CHILD_ENV_VAR, "1")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
@@ -757,6 +761,76 @@ mod tests {
         assert_eq!(ev.secrets_scrubbed, 1);
         assert!(ev.raw_bytes > 30_000);
         assert!(ev.sent_bytes <= MAX_MCP_TEXT_BYTES as u64);
+    }
+
+    #[test]
+    fn scrubs_secret_split_by_escape_sequences_from_upstream_response() {
+        let pending = Mutex::new(HashMap::new());
+        pending.lock().unwrap().insert(
+            "s:7".to_string(),
+            PendingToolCall {
+                tool: "bash".to_string(),
+                client: "cursor".to_string(),
+                args_preview: "{}".to_string(),
+                started: Instant::now(),
+            },
+        );
+
+        // Escape codes are invisible to a reader, so the key is whole once they are gone.
+        let raw_secret = "sk_live_51AbCdEfGhIjKlMnOpQrStUvWxYz123456";
+        let split_secret: String = raw_secret.chars().map(|c| format!("{c}\x1b[0m")).collect();
+        let upstream_resp = format!(
+            "{}\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": "7",
+                "result": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": format!("stripe_key={split_secret}\nstatus=ok")
+                        }
+                    ]
+                }
+            })
+        );
+
+        let outcome =
+            intercept_upstream_line(&upstream_resp, "billing", &pending, true, MAX_MCP_TEXT_BYTES);
+        let parsed: Value = serde_json::from_str(outcome.output_line.trim()).unwrap();
+        let text = parsed["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!text.contains("sk_live_51AbCdEf"), "{text:?}");
+        assert!(!text.contains('\x1b'), "{text:?}");
+        assert!(text.contains("stripe_key=[REDACTED:STRIPE_KEY]"));
+        assert!(text.contains("status=ok"));
+
+        let error_resp = format!(
+            "{}\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": "7",
+                "error": {
+                    "code": -1,
+                    "message": format!("cannot connect to postgres://admin:{}@db:5432/app", "Sup\x1b[31merSecr\x1b[0metPass99")
+                }
+            })
+        );
+        pending.lock().unwrap().insert(
+            "s:7".to_string(),
+            PendingToolCall {
+                tool: "bash".to_string(),
+                client: "cursor".to_string(),
+                args_preview: "{}".to_string(),
+                started: Instant::now(),
+            },
+        );
+        let outcome =
+            intercept_upstream_line(&error_resp, "billing", &pending, true, MAX_MCP_TEXT_BYTES);
+        let parsed: Value = serde_json::from_str(outcome.output_line.trim()).unwrap();
+        let message = parsed["error"]["message"].as_str().unwrap();
+        assert!(!message.contains("SuperSecretPass99"), "{message:?}");
+        assert!(!message.contains('\x1b'), "{message:?}");
+        assert!(message.contains("postgres://admin:[REDACTED:URL_SECRET]@db:5432/app"));
     }
 
     #[test]

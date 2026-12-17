@@ -82,7 +82,7 @@ Or wrap any upstream MCP command manually:
 When enabled with `--with-rules` (without `--no-hooks`), tokenmaxx installs lightweight `PreToolUse` hooks calling `airlock hook <host>` for supported hosts (`antigravity`, `claude-code`, `cursor`, `codex`, and `windsurf`).
 
 - Intercepts risky native terminal commands with live firewall and Touch ID HUD protection, and nudges routine commands toward tokenmaxx's fast 3-tool MCP runner.
-- Fails open cleanly if the binary is missing, if `AIRLOCK_DISABLE_HOOK=1` is set, or if a command contains `# allow-shell`.
+- Fails open cleanly if the binary is missing or if `AIRLOCK_DISABLE_HOOK=1` is set. Commands that need an interactive TTY or host-only shell environment variables have to be run by the user: markers written into the command text (`# allow-shell`) are agent-authored and never bypass the hook.
 
 ---
 
@@ -167,7 +167,7 @@ airlock vault list --json
 | `AIRLOCK_NO_METRICS` | Disable `metrics.jsonl` recording | `1` |
 | `AIRLOCK_METRICS_PATH` | Override local metrics ledger path | `/path/to/metrics.jsonl` |
 | `AIRLOCK_NO_REDACT` | Disable pattern-based secret redaction (injected Ghost Secrets still scrub) | `1` |
-| `AIRLOCK_DISABLE_HOOK` | Bypass `airlock hook` enforcement (or include `# allow-shell`) | `1` |
+| `AIRLOCK_DISABLE_HOOK` | Bypass `airlock hook` enforcement | `1` |
 | `AIRLOCK_APPROVAL_SOCK` | Override Touch ID approval HUD Unix socket path | `/tmp/airlock-approval.sock` |
 | `AIRLOCK_NO_IPC` | Disable Unix socket IPC to the approval HUD | `1` |
 | `AIRLOCK_CHECKPOINTS_DIR` | Override APFS checkpoints storage directory | `/path/to/checkpoints` |
