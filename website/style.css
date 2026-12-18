@@ -119,7 +119,6 @@ form button{padding:4px 11px;font-size:22px}
 @media(max-width:800px){
  nav{width:100%;gap:4px 16px;height:auto;flex-wrap:wrap;align-items:center;font-size:14px;padding-top:12px;padding-bottom:8px}
  nav a:not(.brand){flex:0 0 auto}
- nav a[href="./download"]{margin-left:auto}
 footer{flex-wrap:wrap;white-space:normal;height:auto;gap:12px 22px;padding:18px 0 22px}
 footer a{white-space:nowrap}
 nav .get{display:none}
