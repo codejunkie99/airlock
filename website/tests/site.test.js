@@ -151,6 +151,9 @@ test("a buyer who closed the tab can find the license-key download page", async 
   assert.match(download, /\/api\/download\//);
   assert.match(download, /api\.tokenmaxx\.pro\/api\/portal/);
   assert.match(success, /href="\.\/download"/);
+  assert.match(success, /tokenmaxx\.pro\/download/);
+  assert.match(success, /Buying on your phone or closed this tab/);
+  assert.match(success, /id="missing-checkout"/);
   const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
   const rewrite = vercel.rewrites.find((rule) => rule.source === "/download");
   assert.equal(rewrite.destination, "/download.html");
