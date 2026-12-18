@@ -1152,6 +1152,48 @@ test("a mac-only manifest keeps the Mac download and reports no Windows release"
   assert.equal(JSON.stringify(release.json).includes("releases/"), false);
 });
 
+test("the windows x64 zip is served without spending the one-device activation", async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), "airlock-winzip-"));
+  const zipName = "tokenmaxx-1.0.10-windows-x64.zip";
+  await writeFile(path.join(dir, "tokenmaxx.dmg"), "dmg-bytes");
+  await writeFile(path.join(dir, zipName), "zip-bytes");
+  const c = ctx({ env: { LOCAL_RELEASE_DIR: dir } });
+  c.manifest = {
+    version: "1.0.10",
+    mac: { blob_path: "releases/1.0.10/tokenmaxx.dmg", filename: "tokenmaxx.dmg", sha256: "abc", size: 9, signed: true, notarized: true },
+    windows: { blob_path: `releases/1.0.10/${zipName}`, filename: zipName, sha256: "def", size: 9, signed: false },
+  };
+  const activated = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  assert.equal(activated.status, 200);
+  const bound = c.state.activations;
+  const release = await call(c, "GET", "/api/release");
+  assert.equal(release.json.mac, true);
+  assert.equal(release.json.windows, true);
+  assert.equal(release.json.windows_signed, false);
+  assert.equal(release.json.price, "3.99");
+  const windows = await call(c, "GET", "/api/download/windows", {
+    headers: { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "browser-on-windows" },
+  });
+  assert.equal(windows.status, 200);
+  assert.equal(windows.json.filename, zipName);
+  assert.equal(new URL(windows.json.url).searchParams.get("device"), null);
+  const file = await handle({
+    method: "GET",
+    url: new URL(windows.json.url).pathname + new URL(windows.json.url).search,
+    headers: {},
+  }, c);
+  assert.equal(file.status, 200);
+  assert.equal(Buffer.from(file.raw).toString(), "zip-bytes");
+  assert.match(file.headers["content-disposition"], new RegExp(zipName));
+  const mac = await call(c, "GET", "/api/download/mac", { headers: { "x-license-key": "GOOD-KEY" } });
+  assert.equal(mac.status, 200);
+  assert.equal(c.state.activations, bound);
+  const second = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "other-pc" } });
+  assert.equal(second.status, 403);
+  assert.equal(second.json.error, "device_mismatch");
+  await rm(dir, { recursive: true, force: true });
+});
+
 test("a stored license still downloads when Polar validate is down", async () => {
   const c = macManifest(ctx());
   await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "mac-keychain" } });

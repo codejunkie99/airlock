@@ -127,3 +127,39 @@ jobs:
               except subprocess.TimeoutExpired:
                   proc.kill()
           PY
+
+  windows-x64:
+    name: Windows x64 Rust build & tests
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust stable + clippy
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: clippy
+
+      - name: Run Rust unit & integration tests
+        run: cargo test --locked
+
+      - name: Run Clippy (zero warnings)
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: Build release Rust binary
+        run: cargo build --release --locked
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Package tokenmaxx Windows x64 zip
+        shell: pwsh
+        run: python scripts/package-windows.py
+
+      - name: Upload Windows x64 zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: tokenmaxx-windows-x64
+          path: dist/tokenmaxx-*-windows-x64.zip
+          if-no-files-found: error

@@ -4,6 +4,28 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { get, put } from "@vercel/blob";
 
+const WINDOWS_ZIP = /^tokenmaxx-(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)-windows-x64\.zip$/;
+
+// License API reads manifest.windows.blob_path. The only Windows file this
+// publisher will put there is tokenmaxx-<version>-windows-x64.zip.
+export function windowsZipName(version) {
+  const v = String(version ?? "").trim().replace(/^v/, "");
+  const name = `tokenmaxx-${v}-windows-x64.zip`;
+  if (!WINDOWS_ZIP.test(name)) {
+    throw new Error(`Windows zip version must be semver, got ${JSON.stringify(version)}`);
+  }
+  return name;
+}
+
+export function mergeWindowsRelease(previous, windows) {
+  if (!previous?.mac?.blob_path) {
+    throw new Error("Refusing to publish Windows without the current Mac manifest");
+  }
+  const next = { ...windows };
+  if (!next.version) next.version = previous.version || previous.build || null;
+  return { ...previous, windows: next };
+}
+
 export function withPreviousWindows(manifest, previous) {
   if (manifest.windows) {
     const windows = { ...manifest.windows };
@@ -22,6 +44,26 @@ async function previousManifest(blobToken) {
   return JSON.parse(await new Response(result.stream).text());
 }
 
+function distFromEnv() {
+  return path.resolve(process.env.RELEASE_DIST || path.join("..", "dist"));
+}
+
+async function uploadFile(token, dist, version, filename) {
+  const file = path.join(dist, filename);
+  const body = await readFile(file);
+  const info = await stat(file);
+  const sha256 = createHash("sha256").update(body).digest("hex");
+  const pathname = `releases/${version}/${filename}`;
+  await put(pathname, body, {
+    access: "private",
+    token,
+    addRandomSuffix: false,
+    allowOverwrite: true,
+    contentType: "application/octet-stream",
+  });
+  return { filename, blob_path: pathname, sha256, size: info.size };
+}
+
 async function main() {
   const token = process.env.BLOB_READ_WRITE_TOKEN;
   if (!token) {
@@ -29,17 +71,35 @@ async function main() {
     process.exit(1);
   }
 
-  const version = (process.env.AIRLOCK_VERSION || process.argv[2] || "").replace(/^v/, "");
+  const windowsOnly = process.argv.includes("--windows-only");
+  const version = (process.env.AIRLOCK_VERSION || "").replace(/^v/, "");
   if (!version) {
     console.error("Set AIRLOCK_VERSION to the release tag, without a leading v.");
     process.exit(1);
+  }
+  if (windowsOnly) {
+    const filename = windowsZipName(version);
+    const uploaded = await uploadFile(token, distFromEnv(), version, filename);
+    uploaded.signed = process.env.WINDOWS_SIGNED === "1";
+    uploaded.version = version;
+    const previous = await previousManifest(token);
+    const manifest = mergeWindowsRelease(previous, uploaded);
+    await put("releases/latest.json", JSON.stringify(manifest), {
+      access: "private",
+      token,
+      addRandomSuffix: false,
+      allowOverwrite: true,
+      contentType: "application/json",
+    });
+    console.log(`recorded windows ${filename} on ${manifest.version}`);
+    return;
   }
   if (!process.env.SPARKLE_ED_SIGNATURE) {
     console.error("SPARKLE_ED_SIGNATURE is empty. Refusing to publish an update Sparkle would reject.");
     process.exit(1);
   }
 
-  const dist = path.resolve(process.env.RELEASE_DIST || path.join("..", "dist"));
+  const dist = distFromEnv();
   const names = await readdir(dist);
 
   function pick(kind, candidates) {
@@ -62,22 +122,13 @@ async function main() {
     process.exit(1);
   }
   const windowsName = pick("Windows installer", names.filter((name) => name.endsWith(".exe") || name.endsWith(".zip")));
-
-  async function upload(filename) {
-    const file = path.join(dist, filename);
-    const body = await readFile(file);
-    const info = await stat(file);
-    const sha256 = createHash("sha256").update(body).digest("hex");
-    const pathname = `releases/${version}/${filename}`;
-    await put(pathname, body, {
-      access: "private",
-      token,
-      addRandomSuffix: false,
-      allowOverwrite: true,
-      contentType: "application/octet-stream",
-    });
-    return { filename, blob_path: pathname, sha256, size: info.size };
+  const expectedWindows = windowsZipName(version);
+  if (windowsName && windowsName !== expectedWindows) {
+    console.error(`Windows installer must be named ${expectedWindows}. Found ${windowsName}.`);
+    process.exit(1);
   }
+
+  const upload = (filename) => uploadFile(token, dist, version, filename);
 
   const mac = await upload(dmg);
   mac.signed = true;

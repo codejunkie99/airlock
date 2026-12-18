@@ -744,6 +744,8 @@ async function presignOrLocal(env, pathname) {
 
 function artifact(manifest, platform) {
   if (!manifest) return null;
+  // Windows buyers get tokenmaxx-<version>-windows-x64.zip once that asset is
+  // on manifest.windows. Mac buyers get manifest.mac. Either can be absent.
   if (platform === "windows") return manifest.windows || null;
   return manifest.mac || null;
 }
