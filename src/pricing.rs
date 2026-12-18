@@ -358,6 +358,14 @@ pub fn live_catalog() -> PricingCatalog {
     load_catalog().with_usage_mix(&load_usage_mix_from(&usage_mix_path()))
 }
 
+/// The live catalog and the same agents at their cache-read rates (see `with_cache_read_mix`).
+pub fn live_catalog_and_cache_reads() -> (PricingCatalog, PricingCatalog) {
+    let rows = load_usage_mix_from(&usage_mix_path());
+    let live = load_catalog().with_usage_mix(&rows);
+    let reads = live.with_cache_read_mix(&rows);
+    (live, reads)
+}
+
 pub fn lookup_model_rates(raw_model: &str, provider_id: &str) -> (DynamicModelRates, bool) {
     with_catalog(|c| c.lookup_model_rates(raw_model, provider_id))
 }
@@ -1572,12 +1580,44 @@ fn usage_mix_rate(catalog: &PricingCatalog, rows: &[UsageMixRow], provider: Opti
     (priced > 0.0).then(|| (cost / priced, priced / total))
 }
 
+/// Cost per million cache-read tokens across one provider's models (or all of them), weighted
+/// by how many cache reads each model served. Only listed cache-read prices count.
+/// Returns the rate and the share of cache reads that had a real price.
+fn cache_read_mix_rate(catalog: &PricingCatalog, rows: &[UsageMixRow], provider: Option<&str>) -> Option<(f64, f64)> {
+    let (mut cost, mut priced, mut total) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (group, model, _, reads, _) in rows {
+        if provider.is_some_and(|want| want != group) {
+            continue;
+        }
+        let reads = *reads as f64;
+        total += reads;
+        let (rates, matched) = catalog.lookup_model_rates(model, group);
+        if matched && rates.cache_read_quoted {
+            cost += reads * rates.cached_read_per_m;
+            priced += reads;
+        }
+    }
+    (priced > 0.0).then(|| (cost / priced, priced / total))
+}
+
+type MixRate = fn(&PricingCatalog, &[UsageMixRow], Option<&str>) -> Option<(f64, f64)>;
+
 impl PricingCatalog {
     /// Replaces each agent's list-price rate with the rate from the local model mix.
     /// Agents not tied to one provider (Cursor, OpenCode) use the mix across all agents.
     pub fn with_usage_mix(&self, rows: &[UsageMixRow]) -> PricingCatalog {
+        self.with_mix(rows, usage_mix_rate, "live fresh and cache rates")
+    }
+
+    /// Replaces each agent's rate with its cache-read rate across the local model mix: what the
+    /// agent pays to re-read context it already sent. Agents with no priced cache reads keep their rate.
+    pub fn with_cache_read_mix(&self, rows: &[UsageMixRow]) -> PricingCatalog {
+        self.with_mix(rows, cache_read_mix_rate, "live cache-read rates")
+    }
+
+    fn with_mix(&self, rows: &[UsageMixRow], mix_rate: MixRate, priced_at: &str) -> PricingCatalog {
         let mut out = self.clone();
-        let everything = usage_mix_rate(self, rows, None);
+        let everything = mix_rate(self, rows, None);
         for tool in &mut out.tools {
             let own = match tool.id.as_str() {
                 "claude-code" | "claude-desktop" => Some(("Anthropic", "anthropic")),
@@ -1586,14 +1626,11 @@ impl PricingCatalog {
                 _ => None,
             };
             let picked = own
-                .and_then(|(name, id)| usage_mix_rate(self, rows, Some(id)).map(|r| (r, format!("Your {name} model mix"))))
+                .and_then(|(name, id)| mix_rate(self, rows, Some(id)).map(|r| (r, format!("Your {name} model mix"))))
                 .or_else(|| everything.map(|r| (r, "Your model mix across all agents".to_string())));
             if let Some(((rate, coverage), label)) = picked {
                 tool.usd_per_million = (rate * 10_000.0).round() / 10_000.0;
-                tool.derivation = format!(
-                    "{label} · live fresh and cache rates · {:.1}% of tokens priced",
-                    coverage * 100.0
-                );
+                tool.derivation = format!("{label} · {priced_at} · {:.1}% of tokens priced", coverage * 100.0);
             }
         }
         out
@@ -1769,6 +1806,18 @@ mod tests {
     fn usage_mix_keeps_synced_rates_without_local_usage() {
         let cat = mix_catalog();
         assert_eq!(cat.with_usage_mix(&[]).tools, cat.tools);
+    }
+
+    #[test]
+    fn cache_read_mix_prices_agents_at_what_a_re_read_costs() {
+        let rows = vec![("anthropic".to_string(), "claude-opus-9-high".to_string(), 1_000_000, 8_000_000, 1_000_000)];
+        let blended = mix_catalog().with_usage_mix(&rows);
+        let reads = blended.with_cache_read_mix(&rows);
+        // Cache reads are $0.50/M against the $1.525/M blend of fresh, read and write tokens.
+        assert_eq!(reads.tool_rate("claude-code"), 0.5);
+        assert_eq!(reads.tool_rate("cursor"), 0.5);
+        // No local usage: every agent keeps the rate it had.
+        assert_eq!(blended.with_cache_read_mix(&[]).tools, blended.tools);
     }
 
     #[test]

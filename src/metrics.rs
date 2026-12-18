@@ -39,15 +39,19 @@ pub fn apply_savings_model(totals: &mut MeasuredTotals, model: &crate::usage_sca
     totals.est_tokens_saved = trim + batch;
 }
 
-/// Dollars saved with each agent's tokens priced at that agent's own rate, so All Tools is
+/// Dollars saved with each agent's tokens priced at that agent's own rates, so All Tools is
 /// the sum of the tools. Takes `(client, bytes_saved, turns_avoided)` per agent.
+///
+/// A trimmed token would have been sent once and then re-read until compaction, so it takes the
+/// agent's blended rate. A request avoided by batching only re-reads context that is already
+/// cached, so it takes the agent's cache-read rate.
 fn usd_saved<'a>(per_client: impl IntoIterator<Item = (&'a str, u64, u64)>, model: &crate::usage_scan::SavingsModel) -> f64 {
-    let catalog = crate::pricing::live_catalog();
+    let (blended, cache_reads) = crate::pricing::live_catalog_and_cache_reads();
     per_client
         .into_iter()
         .map(|(client, bytes, turns)| {
             let (trim, batch) = savings_tokens(bytes, turns, model);
-            (trim + batch) as f64 / 1_000_000.0 * catalog.tool_rate(client)
+            (trim as f64 * blended.tool_rate(client) + batch as f64 * cache_reads.tool_rate(client)) / 1_000_000.0
         })
         // Not `sum()`: an empty f64 sum is -0.0, which formats as "$-0.00".
         .fold(0.0, |total, usd| total + usd)

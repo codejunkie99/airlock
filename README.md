@@ -121,8 +121,12 @@ The engine prices savings from your own model mix without these services.
 Every pricing sync, and once an hour while the app runs, it rescans the last
 30 days of agent logs and weights each model's live fresh-input, cache-read
 and cache-write prices by the tokens actually used. Cache prices a source
-does not list are left out instead of guessed. The services below add
-OpenCode usage.
+does not list are left out instead of guessed. Trimmed output is priced at
+that blend: it would have been sent once and re-read until the agent
+compacts. A request saved by batching only re-reads context the agent
+already sent, so it is priced at the agent's cache-read rate. All Tools adds
+up each agent's dollars at its own rates. The services below add OpenCode
+usage.
 
 The app and `airlock` keep their own model prices in sync with LiteLLM's
 price map, covering chat models from every provider it lists. models.dev
