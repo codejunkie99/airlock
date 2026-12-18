@@ -258,7 +258,11 @@ fn legacy_windsurf_leftovers(homes: &HomePaths) -> Vec<PathBuf> {
     let has_server = read_json_object_or_empty(&config)
         .ok()
         .is_some_and(|v| json_get_path(&v, &["mcpServers", "airlock"]).is_some());
-    let has_hook = fs::read_to_string(&hooks).is_ok_and(|raw| raw.contains("hook windsurf"));
+    let has_hook = read_json_object_or_empty(&hooks).ok().is_some_and(|v| {
+        json_get_path(&v, &["hooks", "pre_run_command"])
+            .and_then(Value::as_array)
+            .is_some_and(|arr| arr.iter().any(is_airlock_windsurf_hook))
+    });
     [(config, has_server), (hooks, has_hook)]
         .into_iter()
         .filter_map(|(path, present)| present.then_some(path))
@@ -278,6 +282,12 @@ fn remove_legacy_windsurf(homes: &HomePaths) -> Result<Vec<PathBuf>, String> {
     Ok(removed)
 }
 
+/// A Windsurf hook tokenmaxx installed: it runs the airlock binary's `hook windsurf`.
+fn is_airlock_windsurf_hook(h: &Value) -> bool {
+    let cmd = h.get("command").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+    cmd.contains("airlock") && cmd.contains("hook windsurf")
+}
+
 fn remove_windsurf_hook(path: &Path) -> Result<bool, String> {
     let mut root_val = read_json_object_or_empty(path)?;
     let Some(events) = json_get_obj_path_mut(&mut root_val, &["hooks"]) else {
@@ -287,7 +297,7 @@ fn remove_windsurf_hook(path: &Path) -> Result<bool, String> {
         return Ok(false);
     };
     let before = arr.len();
-    arr.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains("hook windsurf")));
+    arr.retain(|h| !is_airlock_windsurf_hook(h));
     if arr.len() == before {
         return Ok(false);
     }
@@ -3839,7 +3849,7 @@ mod tests {
             fs::write(&config, r#"{"mcpServers":{"airlock":{"command":"/x/airlock","args":["mcp"]},"other":{"command":"o"}}}"#).unwrap();
             fs::write(
                 &hooks,
-                r#"{"hooks":{"pre_run_command":[{"command":"./windsurf-log.sh"},{"command":"/x/airlock hook windsurf","show_output":true}]}}"#,
+                r#"{"hooks":{"pre_run_command":[{"command":"./windsurf-log.sh"},{"command":"./my-tool hook windsurf"},{"command":"/x/airlock hook windsurf","show_output":true}]}}"#,
             )
             .unwrap();
         };
@@ -3856,7 +3866,8 @@ mod tests {
         assert!(cfg["mcpServers"].get("airlock").is_none());
         assert!(cfg["mcpServers"].get("other").is_some());
         let h: Value = serde_json::from_str(&fs::read_to_string(&hooks).unwrap()).unwrap();
-        assert_eq!(h["hooks"]["pre_run_command"].as_array().unwrap().len(), 1);
+        // Only the airlock hook goes; the user's own hooks stay, even one that mentions `hook windsurf`.
+        assert_eq!(h["hooks"]["pre_run_command"].as_array().unwrap().len(), 2);
         assert_eq!(disable_single_agent_in(&homes, "windsurf").unwrap(), "windsurf was already unconfigured");
 
         seed();
