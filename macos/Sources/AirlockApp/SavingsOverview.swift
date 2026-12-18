@@ -11,7 +11,14 @@ extension View {
 }
 
 extension AirlockStatusPayload {
+    /// Firewall events from the agent the overview shows, or every agent for All Tools.
+    var overviewAudit: [AuditEvent] {
+        guard let agent = snapshot.clientFilter else { return audit }
+        return audit.filter { $0.client == agent }
+    }
+
     var activityPoints: [SparkPoint] {
+        let audit = overviewAudit
         let buckets = snapshot.buckets
         guard let first = buckets.first, let last = buckets.last,
               buckets.contains(where: { $0.events > 0 || $0.commands > 0 || $0.bytesSaved > 0 || $0.sentB > 0 }) else {

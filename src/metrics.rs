@@ -39,6 +39,20 @@ pub fn apply_savings_model(totals: &mut MeasuredTotals, model: &crate::usage_sca
     totals.est_tokens_saved = trim + batch;
 }
 
+/// Dollars saved with each agent's tokens priced at that agent's own rate, so All Tools is
+/// the sum of the tools. Takes `(client, bytes_saved, turns_avoided)` per agent.
+fn usd_saved<'a>(per_client: impl IntoIterator<Item = (&'a str, u64, u64)>, model: &crate::usage_scan::SavingsModel) -> f64 {
+    let catalog = crate::pricing::live_catalog();
+    per_client
+        .into_iter()
+        .map(|(client, bytes, turns)| {
+            let (trim, batch) = savings_tokens(bytes, turns, model);
+            (trim + batch) as f64 / 1_000_000.0 * catalog.tool_rate(client)
+        })
+        // Not `sum()`: an empty f64 sum is -0.0, which formats as "$-0.00".
+        .fold(0.0, |total, usd| total + usd)
+}
+
 /// Tokens saved by trimming `bytes_saved` and by `turns_avoided` fewer requests.
 fn savings_tokens(bytes_saved: u64, turns_avoided: u64, model: &crate::usage_scan::SavingsModel) -> (u64, u64) {
     let trim = ((bytes_saved / 4) as f64 * (1.0 + model.carry.max(0.0))).round() as u64;
@@ -640,6 +654,8 @@ fn overlay_metric_history(
         p.3 += s.effective_raw_b;
         p.4 += s.sent_b;
     }
+    let client_totals: Vec<(String, (u64, u64))> =
+        by_client_acc.iter().map(|(c, v)| (c.clone(), (v.3, v.2))).collect();
     for row in &mut snap.by_client {
         if let Some(v) = by_client_acc.remove(&row.id) {
             row.events = v.0;
@@ -700,8 +716,7 @@ fn overlay_metric_history(
 
     let model = crate::pricing::load_savings_model();
     apply_savings_model(&mut snap.totals, &model);
-    let usd_rate = crate::policy::usd_per_million_tokens(&crate::policy::load_policy().pricing_preset);
-    snap.totals.est_usd_saved = (snap.totals.est_tokens_saved as f64 / 1_000_000.0) * usd_rate;
+    snap.totals.est_usd_saved = usd_saved(client_totals.iter().map(|(c, (bytes, turns))| (c.as_str(), *bytes, *turns)), &model);
     for b in &mut snap.buckets {
         let (trim, batch) = savings_tokens(b.bytes_saved, b.turns_avoided, &model);
         b.est_tokens_saved = trim + batch;
@@ -737,7 +752,82 @@ fn snapshot_from_ledger_with_offset(
 }
 
 pub fn resolve_mcp_client(raw: &str) -> String {
-    resolve_mcp_client_with_env(raw, std::env::vars())
+    let id = resolve_mcp_client_with_env(raw, std::env::vars());
+    if id != "other" {
+        return id;
+    }
+    // Hosts such as the Codex app-server and the Claude desktop app start helpers with a scrubbed
+    // env and may send no clientInfo; the app that launched this process still says who it is.
+    launching_agent().map_or(id, str::to_string)
+}
+
+fn launching_agent() -> Option<&'static str> {
+    static AGENT: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
+    *AGENT.get_or_init(|| {
+        let mut pid = std::process::id() as i32;
+        for _ in 0..8 {
+            pid = parent_pid(pid)?;
+            if pid <= 1 {
+                return None;
+            }
+            if let Some(agent) = agent_from_exe(&exe_path(pid)?) {
+                return Some(agent);
+            }
+        }
+        None
+    })
+}
+
+/// Maps an ancestor's executable path to an agent id by its file name.
+fn agent_from_exe(path: &str) -> Option<&'static str> {
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let low = file.to_ascii_lowercase();
+    match file {
+        // The Claude Code CLI, including the build the Claude desktop app embeds.
+        "claude" => Some("claude-code"),
+        "Claude" => Some("claude-desktop"),
+        _ if low.starts_with("codex") => Some("codex"),
+        _ if low.starts_with("cursor") => Some("cursor"),
+        _ if low.starts_with("antigravity") || low == "agy" => Some("antigravity"),
+        _ if low.starts_with("opencode") => Some("opencode"),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn parent_pid(pid: i32) -> Option<i32> {
+    // SAFETY: proc_pidinfo writes at most `size` bytes into a zeroed proc_bsdinfo.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&mut info as *mut libc::proc_bsdinfo).cast(),
+            size,
+        )
+    };
+    (n == size).then_some(info.pbi_ppid as i32)
+}
+
+#[cfg(target_os = "macos")]
+fn exe_path(pid: i32) -> Option<String> {
+    let mut buf = vec![0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
+    // SAFETY: proc_pidpath writes at most buf.len() bytes and returns the length written.
+    let n = unsafe { libc::proc_pidpath(pid, buf.as_mut_ptr().cast(), buf.len() as u32) };
+    (n > 0).then(|| String::from_utf8_lossy(&buf[..n as usize]).into_owned())
+}
+
+// shortcut: parent-chain attribution is macOS-only; add /proc or Toolhelp lookups if Linux/Windows builds need it.
+#[cfg(not(target_os = "macos"))]
+fn parent_pid(_pid: i32) -> Option<i32> {
+    None
+}
+
+#[cfg(not(target_os = "macos"))]
+fn exe_path(_pid: i32) -> Option<String> {
+    None
 }
 
 fn resolve_mcp_client_with_env(
@@ -772,9 +862,6 @@ fn resolve_mcp_client_with_env(
     if has_prefix("CURSOR_") {
         return "cursor".to_string();
     }
-    if has_prefix("WINDSURF_") || has_prefix("CODEIUM_") {
-        return "windsurf".to_string();
-    }
     if has_prefix("CODEX_") {
         return "codex".to_string();
     }
@@ -804,9 +891,6 @@ pub fn normalize_client(raw: &str) -> String {
     if low.contains("cursor") {
         return "cursor".to_string();
     }
-    if low.contains("windsurf") || low.contains("codeium") {
-        return "windsurf".to_string();
-    }
     if low.contains("codex") {
         return "codex".to_string();
     }
@@ -822,7 +906,6 @@ fn client_display_name(id: &str) -> String {
         "claude-code" => "Claude Code".to_string(),
         "claude-desktop" => "Claude Desktop".to_string(),
         "cursor" => "Cursor".to_string(),
-        "windsurf" => "Windsurf".to_string(),
         "codex" => "Codex CLI".to_string(),
         "opencode" => "OpenCode".to_string(),
         "cli" => "CLI".to_string(),
@@ -1407,8 +1490,6 @@ pub fn aggregate(
     }
     let model = crate::pricing::load_savings_model();
     apply_savings_model(&mut totals, &model);
-    let usd_rate = crate::policy::usd_per_million_tokens(&crate::policy::load_policy().pricing_preset);
-    totals.est_usd_saved = (totals.est_tokens_saved as f64 / 1_000_000.0) * usd_rate;
 
     if !latencies.is_empty() {
         latencies.sort_unstable();
@@ -1451,6 +1532,10 @@ pub fn aggregate(
         ent.failed += e.failed as u64;
         ent.last_seen = Some(ent.last_seen.map_or(e.ts, |prev| prev.max(e.ts)));
     }
+    totals.est_usd_saved = usd_saved(
+        client_map.iter().map(|(c, acc)| (c.as_str(), acc.bytes_saved, acc.turns_avoided)),
+        &model,
+    );
     let agent_lookup: HashMap<&str, &AgentStatus> =
         agents.iter().map(|a| (a.id, a)).collect();
 
@@ -1966,6 +2051,22 @@ mod tests {
     }
 
     #[test]
+    fn all_tools_dollars_are_the_sum_of_each_tools_own_dollars() {
+        let mut events = Vec::new();
+        for (client, raw) in [("antigravity", 90_000), ("claude-code", 40_000), ("other", 25_000)] {
+            let mut e = ev_bytes(raw, 1_000, 3);
+            e.client = client.to_string();
+            events.push(e);
+        }
+        let now = now_unix_ms();
+        let usd = |client: Option<&str>| aggregate(&events, TimeWindow::H24, client, None, Vec::new(), now).totals.est_usd_saved;
+        let parts = usd(Some("antigravity")) + usd(Some("claude-code")) + usd(Some("other"));
+        assert!((usd(None) - parts).abs() < 1e-9, "{} != {parts}", usd(None));
+        // An agent with no activity shows $0.00, not "$-0.00".
+        assert!(usd(Some("cursor")).is_sign_positive() && usd(Some("cursor")) == 0.0);
+    }
+
+    #[test]
     fn with_no_measured_model_trims_count_once_and_batches_count_nothing() {
         let mut t = MeasuredTotals { bytes_saved: 400_000, turns_avoided: 10, ..Default::default() };
         apply_savings_model(&mut t, &crate::usage_scan::SavingsModel::default());
@@ -2221,6 +2322,33 @@ mod tests {
             resolve_mcp_client_with_env("generic-host", Vec::new()),
             "other"
         );
+    }
+
+    #[test]
+    fn agent_from_exe_names_the_launching_app() {
+        let cases = [
+            ("/Applications/Claude.app/Contents/MacOS/Claude", Some("claude-desktop")),
+            (
+                "/Users/demo/Library/Application Support/Claude/claude-code/a/claude.app/Contents/MacOS/claude",
+                Some("claude-code"),
+            ),
+            (
+                "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
+                Some("codex"),
+            ),
+            ("/Users/demo/.codex/packages/app-server-daemon/bin/codex", Some("codex")),
+            ("/Users/demo/.opencode/bin/opencode", Some("opencode")),
+            (
+                "/Applications/Cursor.app/Contents/Frameworks/Cursor Helper (Plugin).app/Contents/MacOS/Cursor Helper (Plugin)",
+                Some("cursor"),
+            ),
+            ("/Applications/Antigravity.app/Contents/MacOS/Antigravity", Some("antigravity")),
+            ("/bin/zsh", None),
+            ("/Applications/Airlock.app/Contents/MacOS/Airlock", None),
+        ];
+        for (path, want) in cases {
+            assert_eq!(agent_from_exe(path), want, "{path}");
+        }
     }
 
     #[test]

@@ -10,7 +10,6 @@ enum BrandLogoKind: Hashable, Sendable {
     case cursor
     case codex
     case opencode
-    case windsurf
     case openai
     case gemini
     case generic(String)
@@ -40,9 +39,6 @@ enum BrandLogoKind: Hashable, Sendable {
         if key.contains("codex") {
             return .codex
         }
-        if key.contains("windsurf") || key.contains("codeium") {
-            return .windsurf
-        }
         if key.contains("openai") || key.contains("gpt") || key.contains("chatgpt") {
             return .openai
         }
@@ -60,7 +56,6 @@ enum BrandLogoKind: Hashable, Sendable {
         case .cursor: return "Cursor"
         case .codex: return "Codex"
         case .opencode: return "OpenCode"
-        case .windsurf: return "Windsurf"
         case .openai: return "OpenAI"
         case .gemini: return "Gemini"
         case .generic(let raw):
@@ -127,14 +122,6 @@ struct BrandLogoGlyph: View {
                 codexView
             case .opencode:
                 opencodeView
-            case .windsurf:
-                SVGPathShape(path: BrandSVGPaths.windsurf)
-                    .fill(
-                        useMutedStyle
-                            ? mutedInk
-                            : Color.dynamicHex(light: 0x09B6A2, dark: 0x2DD4BF),
-                        style: FillStyle(eoFill: true)
-                    )
             case .openai:
                 SVGPathShape(path: BrandSVGPaths.openai)
                     .fill(
@@ -376,7 +363,7 @@ struct AgentLogoBadge: View {
         switch kind {
         case .codex: return 0.70
         case .claudeCode: return 0.64
-        case .antigravity, .cursor, .claudeDesktop, .windsurf, .openai, .gemini, .opencode:
+        case .antigravity, .cursor, .claudeDesktop, .openai, .gemini, .opencode:
             return 0.60
         case .generic:
             return 0.58
@@ -472,10 +459,6 @@ private enum BrandSVGPaths {
 
     static let codex: Path = Path(SVGPathParser.parse(
         "M9.064 3.344a4.578 4.578 0 012.285-.312c1 .115 1.891.54 2.673 1.275.01.01.024.017.037.021a.09.09 0 00.043 0 4.55 4.55 0 013.046.275l.047.022.116.057a4.581 4.581 0 012.188 2.399c.209.51.313 1.041.315 1.595a4.24 4.24 0 01-.134 1.223.123.123 0 00.03.115c.594.607.988 1.33 1.183 2.17.289 1.425-.007 2.71-.887 3.854l-.136.166a4.548 4.548 0 01-2.201 1.388.123.123 0 00-.081.076c-.191.551-.383 1.023-.74 1.494-.9 1.187-2.222 1.846-3.711 1.838-1.187-.006-2.239-.44-3.157-1.302a.107.107 0 00-.105-.024c-.388.125-.78.143-1.204.138a4.441 4.441 0 01-1.945-.466 4.544 4.544 0 01-1.61-1.335c-.152-.202-.303-.392-.414-.617a5.81 5.81 0 01-.37-.961 4.582 4.582 0 01-.014-2.298.124.124 0 00.006-.056.085.085 0 00-.027-.048 4.467 4.467 0 01-1.034-1.651 3.896 3.896 0 01-.251-1.192 5.189 5.189 0 01.141-1.6c.337-1.112.982-1.985 1.933-2.618.212-.141.413-.251.601-.33.215-.089.43-.164.646-.227a.098.098 0 00.065-.066 4.51 4.51 0 01.829-1.615 4.535 4.535 0 011.837-1.388zm3.482 10.565a.637.637 0 000 1.272h3.636a.637.637 0 100-1.272h-3.636zM8.462 9.23a.637.637 0 00-1.106.631l1.272 2.224-1.266 2.136a.636.636 0 101.095.649l1.454-2.455a.636.636 0 00.005-.64L8.462 9.23z"
-    ))
-
-    static let windsurf: Path = Path(SVGPathParser.parse(
-        "M23.78 5.004h-.228a2.187 2.187 0 00-2.18 2.196v4.912c0 .98-.804 1.775-1.76 1.775a1.818 1.818 0 01-1.472-.773L13.168 5.95a2.197 2.197 0 00-1.81-.95c-1.134 0-2.154.972-2.154 2.173v4.94c0 .98-.797 1.775-1.76 1.775-.57 0-1.136-.289-1.472-.773L.408 5.098C.282 4.918 0 5.007 0 5.228v4.284c0 .216.066.426.188.604l5.475 7.889c.324.466.8.812 1.351.938 1.377.316 2.645-.754 2.645-2.117V11.89c0-.98.787-1.775 1.76-1.775h.002c.586 0 1.135.288 1.472.773l4.972 7.163a2.15 2.15 0 001.81.95c1.158 0 2.151-.973 2.151-2.173v-4.939c0-.98.787-1.775 1.76-1.775h.194c.122 0 .22-.1.22-.222V5.225a.221.221 0 00-.22-.222z"
     ))
 
     static let openai: Path = Path(SVGPathParser.parse(

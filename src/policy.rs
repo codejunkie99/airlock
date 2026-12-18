@@ -224,10 +224,6 @@ pub fn save_policy_to(path: &Path, cfg: &PolicyConfig) -> Result<(), String> {
     })
 }
 
-pub fn usd_per_million_tokens(preset: &str) -> f64 {
-    crate::pricing::tool_usd_per_million(preset)
-}
-
 pub fn project_label_from_cwd(cwd: Option<&Path>) -> String {
     cwd.and_then(|p| p.file_name())
         .map(|s| s.to_string_lossy().into_owned())

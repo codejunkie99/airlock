@@ -821,16 +821,6 @@ enum PreviewRenderer {
                 supportsHooks: false
             ),
             AgentDetail(
-                id: "windsurf",
-                name: "Windsurf",
-                detected: false,
-                configured: false,
-                configPath: "\(home)/.codeium/windsurf/mcp_config.json",
-                rulesInstalled: false,
-                hooksInstalled: false,
-                supportsHooks: true
-            ),
-            AgentDetail(
                 id: "opencode",
                 name: "OpenCode",
                 detected: true,
@@ -1543,16 +1533,6 @@ enum PreviewRenderer {
                 rulesInstalled: true,
                 hooksInstalled: false,
                 supportsHooks: false
-            ),
-            AgentDetail(
-                id: "windsurf",
-                name: "Windsurf",
-                detected: false,
-                configured: false,
-                configPath: "\(home)/.codeium/windsurf/mcp_config.json",
-                rulesInstalled: false,
-                hooksInstalled: false,
-                supportsHooks: true
             )
         ]
 
@@ -2025,13 +2005,13 @@ enum PreviewRenderer {
             lastTrigger: "app_launch",
             trackedModels: 207,
             tools: [
-                ToolPricingEntry(id: "all-tools", name: "All Tools", shortName: "All Tools", usdPerMillion: 2.30, derivation: "Blended across all coding tools"),
+                ToolPricingEntry(id: "all-tools", name: "All Tools", shortName: "All Tools", usdPerMillion: 2.45, derivation: "Blended across all coding tools"),
+                ToolPricingEntry(id: "antigravity", name: "Antigravity", shortName: "Antigravity", usdPerMillion: 2.25, derivation: "Google Gemini coding tier"),
                 ToolPricingEntry(id: "claude-code", name: "Claude Code", shortName: "Claude Code", usdPerMillion: 3.00, derivation: "Anthropic flagship coding tier"),
+                ToolPricingEntry(id: "claude-desktop", name: "Claude Desktop", shortName: "Claude", usdPerMillion: 3.00, derivation: "Anthropic flagship tier"),
                 ToolPricingEntry(id: "cursor", name: "Cursor", shortName: "Cursor", usdPerMillion: 2.50, derivation: "Anthropic + OpenAI coding blend"),
                 ToolPricingEntry(id: "codex", name: "Codex", shortName: "Codex", usdPerMillion: 2.00, derivation: "OpenAI flagship coding tier"),
-                ToolPricingEntry(id: "antigravity", name: "Antigravity", shortName: "Antigravity", usdPerMillion: 2.25, derivation: "Google Gemini coding tier"),
-                ToolPricingEntry(id: "claude-desktop", name: "Claude Desktop", shortName: "Claude", usdPerMillion: 3.00, derivation: "Anthropic flagship tier"),
-                ToolPricingEntry(id: "windsurf", name: "Windsurf", shortName: "Windsurf", usdPerMillion: 1.85, derivation: "Multi-provider standard blend")
+                ToolPricingEntry(id: "opencode", name: "OpenCode", shortName: "OpenCode", usdPerMillion: 2.45, derivation: "Blended across all coding tools")
             ],
             recentChanges: []
         )

@@ -146,13 +146,24 @@ struct PricingModelOption: Identifiable, Hashable, Sendable {
     let rateLabel: String
     let icon: DropdownLeadingIcon
 
+    /// All Tools, then the agents in the Agents tab's order. All Tools prices each agent at its
+    /// own rate and adds them up, so it has no single rate to show.
+    static let allToolsRateLabel = "mixed"
+
     static let all: [PricingModelOption] = [
         PricingModelOption(
             id: "all-tools",
             name: "All Tools",
             shortName: "All Tools",
-            rateLabel: "$2.30/M",
+            rateLabel: allToolsRateLabel,
             icon: .systemImage("square.grid.2x2")
+        ),
+        PricingModelOption(
+            id: "antigravity",
+            name: "Antigravity",
+            shortName: "Antigravity",
+            rateLabel: "$2.25/M",
+            icon: .brandLogo("antigravity")
         ),
         PricingModelOption(
             id: "claude-code",
@@ -160,6 +171,13 @@ struct PricingModelOption: Identifiable, Hashable, Sendable {
             shortName: "Claude Code",
             rateLabel: "$3.00/M",
             icon: .brandLogo("claude-code")
+        ),
+        PricingModelOption(
+            id: "claude-desktop",
+            name: "Claude Desktop",
+            shortName: "Claude",
+            rateLabel: "$3.00/M",
+            icon: .brandLogo("claude-desktop")
         ),
         PricingModelOption(
             id: "cursor",
@@ -176,25 +194,11 @@ struct PricingModelOption: Identifiable, Hashable, Sendable {
             icon: .brandLogo("codex")
         ),
         PricingModelOption(
-            id: "antigravity",
-            name: "Antigravity",
-            shortName: "Antigravity",
-            rateLabel: "$2.25/M",
-            icon: .brandLogo("antigravity")
-        ),
-        PricingModelOption(
-            id: "claude-desktop",
-            name: "Claude Desktop",
-            shortName: "Claude",
-            rateLabel: "$3.00/M",
-            icon: .brandLogo("claude-desktop")
-        ),
-        PricingModelOption(
-            id: "windsurf",
-            name: "Windsurf",
-            shortName: "Windsurf",
-            rateLabel: "$1.85/M",
-            icon: .brandLogo("windsurf")
+            id: "opencode",
+            name: "OpenCode",
+            shortName: "OpenCode",
+            rateLabel: "$2.45/M",
+            icon: .brandLogo("opencode")
         )
     ]
 
@@ -215,7 +219,7 @@ struct PricingModelOption: Identifiable, Hashable, Sendable {
                 id: entry.id,
                 name: entry.name,
                 shortName: entry.shortName,
-                rateLabel: entry.rateLabel,
+                rateLabel: entry.id == "all-tools" ? allToolsRateLabel : entry.rateLabel,
                 icon: icon(for: entry.id)
             )
         }

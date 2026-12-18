@@ -153,7 +153,7 @@ impl PricingCatalog {
             "cursor" => "cursor",
             "codex" | "gpt-5" | "gpt5" | "gpt-4o" => "codex",
             "antigravity" | "gemini-pro" | "gemini" => "antigravity",
-            "windsurf" => "windsurf",
+            "opencode" => "opencode",
             "claude-opus" | "opus" => {
                 // Preserve exact legacy Opus pricing if an older policy explicitly selected it
                 if let Some(m) = self
@@ -173,7 +173,7 @@ impl PricingCatalog {
         self.tools
             .first()
             .map(|t| t.usd_per_million)
-            .unwrap_or(2.30)
+            .unwrap_or(2.45)
     }
 
     pub fn lookup_model_rates(
@@ -297,6 +297,7 @@ pub fn load_catalog_from(path: &Path) -> PricingCatalog {
     if cat.tools.is_empty() {
         cat.tools = embedded_baseline_catalog().tools;
     }
+    normalize_tools(&mut cat.tools);
     if cat.models.is_empty() {
         cat.models = embedded_baseline_catalog().models;
     }
@@ -350,10 +351,6 @@ fn with_catalog<R>(f: impl FnOnce(&PricingCatalog) -> R) -> R {
         }
     }
     f(&load_catalog())
-}
-
-pub fn tool_usd_per_million(preset: &str) -> f64 {
-    live_catalog().tool_rate(preset)
 }
 
 /// The synced catalog with each agent's rate replaced by the local model mix, when one exists.
@@ -1031,18 +1028,11 @@ fn derive_tool_rates(
     // Cursor: 50/50 Anthropic + OpenAI coding blend
     let cursor_rate = round_nickel((claude_rate + codex_rate) * 0.5);
 
-    // Windsurf: standard-tier blend across Anthropic, Google, and OpenAI
-    let standard_anthropic = latest_sonnet.unwrap_or(claude_rate);
-    let standard_google = latest_google_fast.unwrap_or(antigravity_rate);
-    let standard_openai = codex_rate;
-    let windsurf_rate = round_nickel((standard_anthropic + standard_google + standard_openai) / 3.0);
-
     // All Tools: cross-tool average
-    let all_tools_rate = round_nickel(
-        (claude_rate + cursor_rate + antigravity_rate + codex_rate + windsurf_rate) / 5.0,
-    );
+    let all_tools_rate =
+        round_nickel((claude_rate + cursor_rate + antigravity_rate + codex_rate) / 4.0);
 
-    vec![
+    let mut tools = vec![
         ToolPricingEntry {
             id: "all-tools".to_string(),
             name: "All Tools".to_string(),
@@ -1085,14 +1075,43 @@ fn derive_tool_rates(
             usd_per_million: claude_rate,
             derivation: "Anthropic flagship tier".to_string(),
         },
-        ToolPricingEntry {
-            id: "windsurf".to_string(),
-            name: "Windsurf".to_string(),
-            short_name: "Windsurf".to_string(),
-            usd_per_million: windsurf_rate,
-            derivation: "Multi-provider standard blend".to_string(),
-        },
-    ]
+    ];
+    normalize_tools(&mut tools);
+    tools
+}
+
+/// The pricing picker's order: All Tools, then the agents in the order the Agents tab lists them.
+const TOOL_ORDER: [&str; 7] = ["all-tools", "antigravity", "claude-code", "claude-desktop", "cursor", "codex", "opencode"];
+
+/// Keeps the tools to the agents tokenmaxx connects, in the Agents tab's order. Catalogs
+/// saved by older builds still list Windsurf and have no OpenCode, which runs any provider.
+fn normalize_tools(tools: &mut Vec<ToolPricingEntry>) {
+    tools.retain(|t| TOOL_ORDER.contains(&t.id.as_str()));
+    if !tools.iter().any(|t| t.id == "opencode") {
+        let blend = tools.iter().find(|t| t.id == "all-tools").map_or(2.45, |t| t.usd_per_million);
+        tools.push(ToolPricingEntry {
+            id: "opencode".to_string(),
+            name: "OpenCode".to_string(),
+            short_name: "OpenCode".to_string(),
+            usd_per_million: blend,
+            derivation: "Blended across all coding tools".to_string(),
+        });
+    }
+    tools.sort_by_key(|t| TOOL_ORDER.iter().position(|id| *id == t.id));
+}
+
+/// The agent whose activity a pricing preset shows; `None` for All Tools. Older saved
+/// presets named a model rather than an agent.
+pub fn preset_agent(preset: &str) -> Option<&'static str> {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "claude-code" | "claude-sonnet" | "sonnet" | "claude-opus" | "opus" => Some("claude-code"),
+        "claude-desktop" => Some("claude-desktop"),
+        "cursor" => Some("cursor"),
+        "codex" | "gpt-5" | "gpt5" | "gpt-4o" => Some("codex"),
+        "antigravity" | "gemini-pro" | "gemini" => Some("antigravity"),
+        "opencode" => Some("opencode"),
+        _ => None,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1372,12 +1391,12 @@ pub fn embedded_baseline_catalog() -> PricingCatalog {
         );
     }
 
-    let tools = vec![
+    let mut tools = vec![
         ToolPricingEntry {
             id: "all-tools".to_string(),
             name: "All Tools".to_string(),
             short_name: "All Tools".to_string(),
-            usd_per_million: 2.30,
+            usd_per_million: 2.45,
             derivation: "Blended across all coding tools".to_string(),
         },
         ToolPricingEntry {
@@ -1415,14 +1434,8 @@ pub fn embedded_baseline_catalog() -> PricingCatalog {
             usd_per_million: 3.00,
             derivation: "Anthropic flagship tier".to_string(),
         },
-        ToolPricingEntry {
-            id: "windsurf".to_string(),
-            name: "Windsurf".to_string(),
-            short_name: "Windsurf".to_string(),
-            usd_per_million: 1.85,
-            derivation: "Multi-provider standard blend".to_string(),
-        },
     ];
+    normalize_tools(&mut tools);
 
     PricingCatalog {
         schema_version: 1,
@@ -1561,7 +1574,7 @@ fn usage_mix_rate(catalog: &PricingCatalog, rows: &[UsageMixRow], provider: Opti
 
 impl PricingCatalog {
     /// Replaces each agent's list-price rate with the rate from the local model mix.
-    /// Agents without their own logs (Cursor, Windsurf) use the mix across all agents.
+    /// Agents not tied to one provider (Cursor, OpenCode) use the mix across all agents.
     pub fn with_usage_mix(&self, rows: &[UsageMixRow]) -> PricingCatalog {
         let mut out = self.clone();
         let everything = usage_mix_rate(self, rows, None);
@@ -1628,8 +1641,44 @@ mod tests {
         assert_eq!(by_id["codex"], 2.00);
         assert_eq!(by_id["antigravity"], 2.25);
         assert_eq!(by_id["cursor"], 2.50);
-        assert_eq!(by_id["windsurf"], 1.85);
-        assert_eq!(by_id["all-tools"], 2.30);
+        assert_eq!(by_id["all-tools"], 2.45);
+        assert_eq!(by_id["opencode"], 2.45);
+        let ids: Vec<&str> = parsed.tools.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, TOOL_ORDER);
+    }
+
+    #[test]
+    fn saved_catalog_from_older_build_drops_windsurf_and_gains_opencode() {
+        let dir = std::env::temp_dir().join(format!("airlock_tools_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pricing.json");
+        let mut old = embedded_baseline_catalog();
+        old.tools.retain(|t| t.id != "opencode");
+        old.tools.reverse();
+        old.tools.push(ToolPricingEntry {
+            id: "windsurf".to_string(),
+            name: "Windsurf".to_string(),
+            short_name: "Windsurf".to_string(),
+            usd_per_million: 1.85,
+            derivation: "Multi-provider standard blend".to_string(),
+        });
+        fs::write(&path, serde_json::to_string(&old).unwrap()).unwrap();
+
+        let cat = load_catalog_from(&path);
+        let ids: Vec<&str> = cat.tools.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, TOOL_ORDER);
+        assert_eq!(cat.tool_rate("opencode"), cat.tool_rate("all-tools"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn presets_name_the_agent_they_show() {
+        assert_eq!(preset_agent("all-tools"), None);
+        assert_eq!(preset_agent("windsurf"), None);
+        assert_eq!(preset_agent("Claude-Code"), Some("claude-code"));
+        assert_eq!(preset_agent("opus"), Some("claude-code"));
+        assert_eq!(preset_agent("gemini-pro"), Some("antigravity"));
+        assert_eq!(preset_agent("opencode"), Some("opencode"));
     }
 
     #[test]

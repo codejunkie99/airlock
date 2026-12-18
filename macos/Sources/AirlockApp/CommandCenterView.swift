@@ -394,7 +394,7 @@ struct OverviewTabView: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        recentFirewallCard(prioritizeAuditEvents(appState.status?.audit ?? []))
+        recentFirewallCard(prioritizeAuditEvents(appState.status?.overviewAudit ?? []))
     }
 
     private var offlineCard: some View {
@@ -821,7 +821,7 @@ struct AgentsTabView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Install native shell enforcement hooks")
                         .airlockType(.bodyMedium)
-                    Text("Intercepts native Bash & terminal commands in Claude Code, Cursor, Codex, Antigravity, and Windsurf with live firewall & HUD protection.")
+                    Text("Intercepts native Bash & terminal commands in Claude Code, Cursor, Codex, and Antigravity with live firewall & HUD protection.")
                         .airlockType(.detail)
                         .fixedSize(horizontal: false, vertical: true)
                 }

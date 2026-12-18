@@ -594,7 +594,7 @@ struct SettingsTabView: View {
             settingsRow(
                 icon: "dollarsign.circle",
                 title: "Token Pricing Tool",
-                subtitle: "Live tool-wise rate used to estimate USD savings across Overview and telemetry.",
+                subtitle: "Pick an agent to see only its savings, at its live rate. All Tools adds up every agent at its own rate.",
                 stackWhenCompact: true
             ) {
                 PricingModelPicker(

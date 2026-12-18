@@ -79,7 +79,7 @@ Or wrap any upstream MCP command manually:
 
 ## 3. Native Shell Enforcement Hooks (`airlock hook`)
 
-When enabled with `--with-rules` (without `--no-hooks`), tokenmaxx installs lightweight `PreToolUse` hooks calling `airlock hook <host>` for supported hosts (`antigravity`, `claude-code`, `cursor`, `codex`, and `windsurf`).
+When enabled with `--with-rules` (without `--no-hooks`), tokenmaxx installs lightweight `PreToolUse` hooks calling `airlock hook <host>` for supported hosts (`antigravity`, `claude-code`, `cursor`, and `codex`).
 
 - Intercepts risky native terminal commands with live firewall and Touch ID HUD protection, and nudges routine commands toward tokenmaxx's fast 3-tool MCP runner.
 - Fails open cleanly if the binary is missing, if `AIRLOCK_DISABLE_HOOK=1` is set, or if a command contains `# allow-shell`.
@@ -113,7 +113,6 @@ Replace `<AIRLOCK_BIN>` with an absolute binary path (for example `/Users/<you>/
 | **Claude Code** | `~/.claude.json` (`claude mcp add airlock -- "<AIRLOCK_BIN>" mcp`) | `~/.claude/rules/airlock.md` or `CLAUDE.md` |
 | **Claude Desktop** | `~/Library/Application Support/Claude/claude_desktop_config.json` | Project / Custom Instructions |
 | **Cursor** | `~/.cursor/mcp.json` or `.cursor/mcp.json` | `.cursor/rules/airlock.mdc` or `AGENTS.md` |
-| **Windsurf** | `~/.codeium/windsurf/mcp_config.json` | `.windsurfrules` or `AGENTS.md` |
 | **Codex CLI** | `~/.codex/config.toml` *(TOML below)* | `~/.codex/AGENTS.md` or `AGENTS.md` |
 
 Standard JSON clients (add `"--root", "/path/to/repo"` to `args` to fence built-ins):
