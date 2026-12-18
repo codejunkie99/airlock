@@ -138,13 +138,16 @@ pub fn local_offset_secs(unix_secs: i64) -> i32 {
     {
         let _ = unix_secs;
         use windows_sys::Win32::System::Time::{
-            GetTimeZoneInformation, TIME_ZONE_ID_DAYLIGHT, TIME_ZONE_INFORMATION,
+            GetTimeZoneInformation, TIME_ZONE_ID_DAYLIGHT, TIME_ZONE_ID_STANDARD,
+            TIME_ZONE_INFORMATION,
         };
         let mut info: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
         let rc = unsafe { GetTimeZoneInformation(&mut info) };
         let mut bias = info.Bias;
         if rc == TIME_ZONE_ID_DAYLIGHT {
             bias = bias.saturating_add(info.DaylightBias);
+        } else if rc == TIME_ZONE_ID_STANDARD {
+            bias = bias.saturating_add(info.StandardBias);
         }
         -(bias.saturating_mul(60))
     }

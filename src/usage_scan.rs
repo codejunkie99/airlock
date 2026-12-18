@@ -3,7 +3,10 @@ use std::fs::{self, File};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+static USAGE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -1079,11 +1082,13 @@ fn usage_history_path() -> PathBuf {
     crate::metrics::app_support_dir().join("usage-days.json")
 }
 
-fn load_usage_history(path: &Path) -> UsageHistory {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return UsageHistory::default();
-    };
-    serde_json::from_str(&raw).unwrap_or_default()
+/// `None` means the file exists but cannot be parsed. Callers must not replace it.
+fn load_usage_history(path: &Path) -> Option<UsageHistory> {
+    if !path.is_file() {
+        return Some(UsageHistory::default());
+    }
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
 }
 
 fn save_usage_history(path: &Path, history: &UsageHistory) {
@@ -1095,7 +1100,12 @@ fn save_usage_history(path: &Path, history: &UsageHistory) {
             let _ = fs::create_dir_all(parent);
         }
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    let seq = USAGE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(
+        "{}.tmp.{}.{seq}",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
     if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, path).is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -1195,7 +1205,11 @@ fn scan_usage_in(
     }
 
     let today = crate::civil_time::civil_day(now_secs as i64, offset_secs);
-    let mut history = load_usage_history(history_path);
+    let Some(mut history) = load_usage_history(history_path) else {
+        let mut report = finalize_report(acc, window, started.elapsed().as_millis() as u64);
+        report.days_observed = report.days_observed.max(1);
+        return report;
+    };
     merge_usage_history(&mut history, &acc.hours, &today);
     history.v = 1;
     save_usage_history(history_path, &history);
@@ -1254,6 +1268,14 @@ fn scan_usage_in(
     let mut report = finalize_report(report_acc, window, started.elapsed().as_millis() as u64);
     if distinct_days > 0 {
         report.days_observed = distinct_days.clamp(1, window.max_window_days());
+        if report.est_airlock_saved_usd >= 0.50 {
+            let daily_saved = report.est_airlock_saved_usd / (report.days_observed.max(1) as f64);
+            report.est_days_to_payback = if daily_saved > 0.01 {
+                Some(((LICENSE_PRICE_USD / daily_saved).ceil() as u64).clamp(1, 365))
+            } else {
+                None
+            };
+        }
     }
     report
 }

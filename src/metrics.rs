@@ -321,6 +321,8 @@ fn maybe_rotate_ledger(path: &Path) {
     if meta.len() <= MAX_LEDGER_BYTES {
         return;
     }
+    // Fold first so the anchor line is inside the tail this rotation keeps.
+    sync_metric_history(path, None);
     let Ok(raw) = fs::read_to_string(path) else {
         return;
     };
@@ -412,15 +414,20 @@ struct MetricHistory {
     v: u8,
     #[serde(default)]
     last_hash: u64,
+    /// Newest event timestamp already folded. Used when rotation drops the anchor line.
+    #[serde(default)]
+    max_ts: u64,
     #[serde(default)]
     slots: std::collections::BTreeMap<String, MetricSlot>,
 }
 
-fn load_metric_history(path: &Path) -> MetricHistory {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+/// `None` means the file exists but cannot be parsed. Callers must not replace it.
+fn load_metric_history(path: &Path) -> Option<MetricHistory> {
+    if !path.is_file() {
+        return Some(MetricHistory::default());
+    }
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
 }
 
 fn save_metric_history(path: &Path, history: &MetricHistory) {
@@ -432,7 +439,12 @@ fn save_metric_history(path: &Path, history: &MetricHistory) {
             let _ = fs::create_dir_all(parent);
         }
     }
-    let tmp = path.with_extension(format!("tmp.{}.json", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_file_name(format!(
+        "{}.tmp.{}.{seq}",
+        path.file_name().unwrap_or_default().to_string_lossy(),
+        std::process::id()
+    ));
     if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, path).is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -464,9 +476,10 @@ fn add_event_to_history(history: &mut MetricHistory, e: &MetricEvent, offset_sec
     slot.bytes_saved += event_saved_bytes(e);
     slot.sent_b += e.sent_b;
     slot.effective_raw_b += e.effective_raw_b;
-    if e.spilled || e.host_spill_risk {
+    if e.spilled {
         slot.spills += 1;
     }
+    history.max_ts = history.max_ts.max(e.ts);
     slot.failures += e.failed as u64;
     slot.secrets_redacted += e.secrets_redacted as u64;
     slot.threats_blocked += e.threats_blocked as u64;
@@ -482,17 +495,22 @@ fn sync_metric_history(ledger: &Path, offset_override: Option<i32>) -> MetricHis
     if lines.is_empty() && !history_path.is_file() {
         return MetricHistory::default();
     }
-    let mut history = load_metric_history(&history_path);
-    let start = if history.last_hash == 0 && history.slots.is_empty() {
-        0
+    let Some(mut history) = load_metric_history(&history_path) else {
+        return MetricHistory::default();
+    };
+    let (start, only_newer) = if history.last_hash == 0 && history.slots.is_empty() {
+        (0, false)
     } else if let Some(idx) = lines.iter().rposition(|l| fnv1a64(l) == history.last_hash) {
-        idx + 1
+        (idx + 1, false)
     } else {
-        // The anchor line was not kept. What remains is a suffix already folded.
-        lines.len()
+        // Rotation dropped the anchor. Fold only events newer than the last one kept.
+        (0, true)
     };
     for line in &lines[start..] {
         if let Ok(ev) = serde_json::from_str::<MetricEvent>(line.trim()) {
+            if only_newer && ev.ts <= history.max_ts {
+                continue;
+            }
             let offset = offset_override
                 .unwrap_or_else(|| crate::civil_time::local_offset_secs((ev.ts / 1000) as i64));
             add_event_to_history(&mut history, &ev, offset);
@@ -658,8 +676,10 @@ fn overlay_metric_history(
             .then_with(|| b.commands.cmp(&a.commands))
             .then_with(|| a.name.cmp(&b.name))
     });
+    let previous_projects = snap.by_project.clone();
     snap.by_project.clear();
     for (project, v) in by_project_acc {
+        let prev = previous_projects.iter().find(|row| row.project == project);
         snap.by_project.push(ProjectRow {
             project,
             events: v.0,
@@ -667,8 +687,8 @@ fn overlay_metric_history(
             bytes_saved: v.2,
             effective_raw_b: v.3,
             sent_b: v.4,
-            fail_pct: 0.0,
-            avg_ms: 0,
+            fail_pct: prev.map(|row| row.fail_pct).unwrap_or(0.0),
+            avg_ms: prev.map(|row| row.avg_ms).unwrap_or(0),
         });
     }
     snap.by_project.sort_by(|a, b| {
@@ -2310,6 +2330,62 @@ mod tests {
         );
         assert_eq!(h24.totals.events, 1);
         assert_eq!(h24.totals.bytes_saved, event_saved_bytes(&e3));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn history_folds_events_newer_than_the_dropped_anchor() {
+        let dir = std::env::temp_dir().join(format!("airlock_metrics_anchor_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let ledger = dir.join("metrics.jsonl");
+        let mk = |ts: u64, raw: u64| {
+            let out = mk_run_out("ok\n", false, 0, 0, 0);
+            let fmt = FormattedOutput {
+                text: "ok\n".into(),
+                raw_bytes: raw as usize,
+                sent_bytes: 10,
+                spilled: false,
+            };
+            let mut ev = build_run_event("claude-code", "run", "echo hi", Some("demo"), &out, &fmt);
+            ev.ts = ts;
+            ev
+        };
+        let t1 = 1_700_000_000_000u64;
+        let t2 = t1 + 60_000;
+        let t3 = t2 + 3_600_000;
+        let e1 = mk(t1, 100);
+        let e2 = mk(t2, 200);
+        let line1 = serde_json::to_string(&e1).unwrap();
+        let line2 = serde_json::to_string(&e2).unwrap();
+        fs::write(&ledger, format!("{line1}\n{line2}\n")).unwrap();
+        let first = snapshot_from_ledger_with_offset(
+            &ledger,
+            TimeWindow::All,
+            None,
+            None,
+            Vec::new(),
+            t3,
+            Some(0),
+        );
+        assert_eq!(first.totals.events, 2);
+        // Rotation kept a newer line and dropped the anchor.
+        let e3 = mk(t3, 50);
+        fs::write(&ledger, format!("{}\n", serde_json::to_string(&e3).unwrap())).unwrap();
+        let kept = snapshot_from_ledger_with_offset(
+            &ledger,
+            TimeWindow::All,
+            None,
+            None,
+            Vec::new(),
+            t3 + 1_000,
+            Some(0),
+        );
+        assert_eq!(kept.totals.events, 3);
+        assert_eq!(
+            kept.totals.bytes_saved,
+            event_saved_bytes(&e1) + event_saved_bytes(&e2) + event_saved_bytes(&e3)
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }
