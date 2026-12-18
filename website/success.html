@@ -34,16 +34,19 @@
 <main class="research">
 <section class="done"><h1>Thanks for buying tokenmaxx</h1>
 <p class="lead">Your payment is confirmed. Copy your license key, download the app, then paste the key when tokenmaxx opens for the first time.</p>
+<p class="note">Closed this tab before the download finished? Come back to the <a href="./download">download page</a> and paste the same license key.</p>
 <div class="key" id="key-line" hidden>
 <p class="key-label">Your license key</p>
 <div class="key-box"><code id="license-key"></code><button type="button" id="copy-key">Copy</button></div>
+<p class="key-hint">Buying on your phone or closed this tab? Open <a href="https://tokenmaxx.pro/download">tokenmaxx.pro/download</a> on your Mac and paste this key.</p>
 <p class="key-hint">Keep it somewhere safe. It unlocks tokenmaxx on this computer.</p>
 <p class="key-hint"><a id="open-app" hidden>tokenmaxx already installed? Activate it now</a></p>
 </div>
 <p class="err" id="err" hidden></p>
+<p class="note" id="missing-checkout" hidden>This page needs the checkout link. <a href="./download">Open the download page</a> and paste the license key from your Polar receipt.</p>
 <div class="dl-main">
 <button class="primary" id="dl-mac" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Download for Mac</button>
-<button class="dl-alt" id="dl-win" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 1h10.5v10.5H1zM12.5 1H23v10.5H12.5zM1 12.5h10.5V23H1zM12.5 12.5H23V23H12.5z"/></svg>Download for Windows</button>
+<button class="dl-alt" id="dl-win" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 1h10.5v10.5H1zM12.5 1H23v10.5H12.5zM1 12.5h10.5V23H1zM12.5 12.5H23V23H12.5z"/></svg>Download for Windows</button>
 </div>
 <div class="guides" id="guide-mac"><ol class="guide">
 <li><div><b>Open the download</b><span>Double-click the .dmg file in your Downloads folder. Needs macOS 14 or later.</span></div></li>
@@ -57,27 +60,20 @@
 </ol></div>
 <p class="note">Last step: <a href="./#setup">connect your first coding agent</a> so tokenmaxx can start saving you tokens.</p></section>
 <footer><div class="foot-row foot-id"><a class="brand" href="./"><img width="29" src="mark.svg" alt="">tokenmaxx</a><p class="operator">Operated by Arnav Das · <a href="mailto:adas.bits@gmail.com">adas.bits@gmail.com</a></p></div><div class="foot-row foot-links"><a href="./#savings">Savings</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund Policy</a><a href="mailto:adas.bits@gmail.com">Contact</a></div></footer></main>
+<script src="platforms.js"></script>
 <script>
 (function(){
   var win=/win/i.test((navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||'');
-  var device;
-  try{device=localStorage.getItem('tokenmaxx.browser-device')}catch(e){}
-  if(!device){device=crypto.randomUUID();try{localStorage.setItem('tokenmaxx.browser-device',device)}catch(e){}}
   var mac=document.getElementById('dl-mac'), pc=document.getElementById('dl-win');
   var keyEl=document.getElementById('license-key'), err=document.getElementById('err');
-  if(win){
-    pc.className='primary';
-    mac.className='dl-alt';
-    mac.before(pc);
-    document.getElementById('guide-mac').hidden=true;
-    document.getElementById('guide-win').hidden=false;
-  }
+  var guides={macGuide:document.getElementById('guide-mac'),windowsGuide:document.getElementById('guide-win')};
+  tokenmaxxPlatforms.applyButtons(Object.assign({mac:mac,windows:pc}, guides), null, win);
   var API='https://api.tokenmaxx.pro';
   var params=new URLSearchParams(location.search);
   var checkout=params.get('checkout_id');
   var tries=0;
   async function loadKey(){
-    if(!checkout){err.hidden=false;err.textContent='This link is missing your order details. Open the link in your Polar receipt email again.';return}
+    if(!checkout){document.getElementById('missing-checkout').hidden=false;return}
     var data={}, res;
     try{
       res=await fetch(API+'/api/checkout?checkout_id='+encodeURIComponent(checkout));
@@ -110,18 +106,25 @@
     if(!key){err.hidden=false;err.textContent='Your license key is still loading. Try again in a few seconds.';return}
     var res, data;
     try{
-      res=await fetch(API+'/api/download/'+platform,{headers:{'X-License-Key':key,'X-Airlock-Device-Id':device}});
+      res=await fetch(API+'/api/download/'+platform,{headers:{'X-License-Key':key}});
       data=await res.json().catch(function(){return{}});
     }catch(e){
       err.hidden=false;err.textContent='We can’t reach the download server right now. Try again in a minute.';
       return;
     }
-    if(!res.ok||!data.url){err.hidden=false;err.textContent=res.status===503?'Downloads are briefly unavailable. Try again in a few minutes.':res.status===401?'This license key isn’t valid.':'This license key can’t download on this device.';return}
+    if(res.status===404){
+      if(platform==='windows')pc.hidden=true;
+      if(platform==='mac')mac.hidden=true;
+      err.hidden=false;err.textContent='That installer isn’t available yet.';
+      return;
+    }
+    if(!res.ok||!data.url){err.hidden=false;err.textContent=res.status===503?'Downloads are briefly unavailable. Try again in a few minutes.':res.status===401?'This license key isn’t valid.':res.status===403?'This license key no longer works.':'Download is not available right now.';return}
     location.href=data.url;
   }
   mac.onclick=function(){download('mac')};
   pc.onclick=function(){download('windows')};
   fetch(API+'/api/release').then(function(r){return r.json()}).then(function(meta){
+    tokenmaxxPlatforms.applyButtons(Object.assign({mac:mac,windows:pc}, guides), meta, win);
     if(meta.macos_notarized){var w=document.querySelector('#guide-mac .warn');if(w)w.hidden=true}
     if(meta.windows_signed){var s=document.querySelector('#guide-win .warn');if(s)s.hidden=true}
   }).catch(function(){});

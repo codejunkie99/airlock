@@ -14,8 +14,15 @@
       "id": "all-tools",
       "name": "All Tools",
       "short_name": "All Tools",
-      "usd_per_million": 2.3,
+      "usd_per_million": 2.45,
       "derivation": "Blended across all coding tools"
+    },
+    {
+      "id": "antigravity",
+      "name": "Antigravity",
+      "short_name": "Antigravity",
+      "usd_per_million": 2.25,
+      "derivation": "Google Gemini coding tier"
     },
     {
       "id": "claude-code",
@@ -23,6 +30,13 @@
       "short_name": "Claude Code",
       "usd_per_million": 3.0,
       "derivation": "Anthropic flagship coding tier"
+    },
+    {
+      "id": "claude-desktop",
+      "name": "Claude Desktop",
+      "short_name": "Claude",
+      "usd_per_million": 3.0,
+      "derivation": "Anthropic flagship tier"
     },
     {
       "id": "cursor",
@@ -39,25 +53,11 @@
       "derivation": "OpenAI flagship coding tier"
     },
     {
-      "id": "antigravity",
-      "name": "Antigravity",
-      "short_name": "Antigravity",
-      "usd_per_million": 2.25,
-      "derivation": "Google Gemini coding tier"
-    },
-    {
-      "id": "claude-desktop",
-      "name": "Claude Desktop",
-      "short_name": "Claude",
-      "usd_per_million": 3.0,
-      "derivation": "Anthropic flagship tier"
-    },
-    {
-      "id": "windsurf",
-      "name": "Windsurf",
-      "short_name": "Windsurf",
-      "usd_per_million": 1.85,
-      "derivation": "Multi-provider standard blend"
+      "id": "opencode",
+      "name": "OpenCode",
+      "short_name": "OpenCode",
+      "usd_per_million": 2.45,
+      "derivation": "Blended across all coding tools"
     }
   ],
   "models": {

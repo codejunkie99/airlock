@@ -1,60 +1,70 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Download tokenmaxx</title>
-<meta name="description" content="Re-download tokenmaxx with your license key.">
+<title>Already bought? Download tokenmaxx</title>
+<meta name="description" content="Paste the license key from your Polar receipt to download tokenmaxx again.">
 <script src="currency.js"></script>
 <link rel="icon" href="mark.svg"><link rel="stylesheet" href="style.css">
 <style>
 .dl-main:not([hidden]){display:flex;flex-direction:column;align-items:flex-start;gap:10px;margin:8px 0 6px}
 .dl-main .primary{font-size:18px;padding:16px 28px}
 .dl-alt{font-size:15px;color:#445269;text-decoration:underline;text-underline-offset:2px;background:transparent}
+#key-form{float:none;width:100%}
 .keybox{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 18px}
+#key-form button{font-size:16px;padding:12px 22px}
+.key-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .keybox input{flex:1;min-width:220px;font:15px ui-monospace,Menlo,monospace;padding:12px 14px;border:1px solid #dae3ef;border-radius:12px}
 .err{color:#9a2b2b}
 </style>
 <header><nav><a class="brand" href="./"><img src="mark.svg" width="33" alt="">tokenmaxx</a><a href="./#faq">FAQ</a></nav></header>
 <main class="research">
-<section><h1>Download tokenmaxx</h1>
-<p class="lead">Paste the license key from your receipt. Installers are not public.</p>
-<form class="keybox" id="key-form"><input id="key" name="key" autocomplete="off" placeholder="TMX-XXXX-XXXX" required><button class="primary" type="submit">Continue</button></form>
+<section><h1>Already bought?</h1>
+<p class="lead">Paste the license key from your Polar receipt. The installer stays private until that key checks out. Downloading does not use up the one computer on the key.</p>
+<form class="keybox" id="key-form" method="post" action="./download"><label class="key-label" for="key">License key</label><input id="key" name="key" autocomplete="off" spellcheck="false" placeholder="TMX-XXXX-XXXX" required><button class="primary" type="submit">Continue</button></form>
 <p class="err" id="err" hidden></p>
-<div class="dl-main" id="downloads" hidden>
-<button class="primary" id="dl-primary" type="button">Download for Mac (.dmg)</button>
-<a class="dl-alt" id="dl-alt" href="#">On Windows? Download for Windows</a>
+<div class="dl-main" id="downloads">
+<button class="primary" id="dl-mac" type="button">Download for Mac (.dmg)</button>
+<button class="dl-alt" id="dl-win" type="button" hidden>Download for Windows</button>
 </div>
-<p class="note">Lost your key? <a href="https://api.tokenmaxx.pro/api/portal">Open the Polar customer portal</a>.</p></section>
+<p class="note">Lost your key? Sign in with the email from checkout at the <a href="https://api.tokenmaxx.pro/api/portal">Polar customer portal</a>, copy the key, and paste it here.</p></section>
 <footer><div class="foot-row foot-id"><a class="brand" href="./"><img width="29" src="mark.svg" alt="">tokenmaxx</a><p class="operator">Operated by Arnav Das · <a href="mailto:adas.bits@gmail.com">adas.bits@gmail.com</a></p></div><div class="foot-row foot-links"><a href="./">Home</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund Policy</a><a href="mailto:adas.bits@gmail.com">Contact</a></div></footer></main>
+<script src="platforms.js"></script>
 <script>
 (function(){
   var API='https://api.tokenmaxx.pro';
-  var storeKey='tokenmaxx.browser-device';
-  var device;
-  try{device=localStorage.getItem(storeKey)}catch(e){}
-  if(!device){device=crypto.randomUUID();try{localStorage.setItem(storeKey,device)}catch(e){}}
   var win=/win/i.test((navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||'');
-  var primary=document.getElementById('dl-primary'), alt=document.getElementById('dl-alt'), err=document.getElementById('err');
-  function setOs(){
-    if(win){primary.textContent='Download for Windows';alt.textContent='On a Mac? Download for Mac'}
+  var mac=document.getElementById('dl-mac'), pc=document.getElementById('dl-win'), err=document.getElementById('err');
+  var prefer='mac';
+  function paint(meta){
+    prefer=tokenmaxxPlatforms.applyButtons({mac:mac,windows:pc}, meta, win)||null;
   }
-  setOs();
+  paint(null);
+  fetch(API+'/api/release').then(function(r){return r.json()}).then(paint).catch(function(){});
   async function download(platform){
     err.hidden=true;
+    if(!platform){err.hidden=false;err.textContent='Downloads aren’t available yet.';return}
     var key=document.getElementById('key').value.trim();
+    if(!key){err.hidden=false;err.textContent='Paste your license key first.';return}
     var res, data;
     try{
-      res=await fetch(API+'/api/download/'+platform,{headers:{'X-License-Key':key,'X-Airlock-Device-Id':device}});
+      res=await fetch(API+'/api/download/'+platform,{headers:{'X-License-Key':key}});
       data=await res.json().catch(function(){return{}});
     }catch(e){
       err.hidden=false;err.textContent='The license server is not reachable.';
       return;
     }
-    if(!res.ok||!data.url){err.hidden=false;err.textContent=res.status===401?'That key is missing or not valid.':res.status===403?'This key is revoked or already used on another device.':res.status===503?'Downloads are not configured yet.':'Download is not available right now.';return}
+    if(res.status===404){
+      if(platform==='windows')pc.hidden=true;
+      if(platform==='mac')mac.hidden=true;
+      err.hidden=false;err.textContent='That installer isn’t available yet.';
+      return;
+    }
+    if(!res.ok||!data.url){err.hidden=false;err.textContent=res.status===401?'That license key isn’t valid.':res.status===403?'This license key no longer works.':res.status===503?'Downloads are briefly unavailable. Try again in a few minutes.':'Download is not available right now.';return}
     location.href=data.url;
   }
-  document.getElementById('key-form').onsubmit=function(e){e.preventDefault();document.getElementById('downloads').hidden=false;download(win?'windows':'mac')};
-  primary.onclick=function(){download(win?'windows':'mac')};
-  alt.onclick=function(e){e.preventDefault();download(win?'mac':'windows')};
+  document.getElementById('key-form').onsubmit=function(e){e.preventDefault();download(prefer)};
+  mac.onclick=function(){download('mac')};
+  pc.onclick=function(){download('windows')};
 })();
 </script>
 </html>

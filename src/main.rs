@@ -31,14 +31,15 @@ const THIRD_PARTY_LICENSES: &str = include_str!("../THIRD_PARTY_LICENSES.txt");
 use std::collections::{BTreeSet, HashSet};
 use std::io::{IsTerminal, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 use std::time::Instant;
 
 use clap::{Parser, Subcommand};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, ServerCapabilities, ServerConfig};
-use rmcp::{schemars, tool, tool_handler, tool_router, ErrorData as McpError, ServerHandler, ServiceExt};
+use rmcp::service::RequestContext;
+use rmcp::{schemars, tool, tool_handler, tool_router, ErrorData as McpError, RoleServer, ServerHandler, ServiceExt};
 use serde::Deserialize;
 
 use session::SessionManager;
@@ -65,7 +66,7 @@ enum AgentAction {
     },
     /// Enable tokenmaxx MCP (and optional rules/hooks) for a specific agent
     Enable {
-        /// Agent ID (antigravity, claude-code, claude-desktop, cursor, windsurf, codex, opencode)
+        /// Agent ID (antigravity, claude-code, claude-desktop, cursor, codex, opencode)
         id: String,
         /// Also write usage rules
         #[arg(long)]
@@ -362,9 +363,9 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Evaluate a native shell hook payload from stdin for antigravity, claude-code, cursor, codex, or windsurf
+    /// Evaluate a native shell hook payload from stdin for antigravity, claude-code, cursor, or codex
     Hook {
-        /// Target agent host: antigravity, claude-code, cursor, codex, or windsurf
+        /// Target agent host: antigravity, claude-code, cursor, or codex
         host: String,
     },
     /// Bring the engine copy that agents run up to this binary (the app calls this after updates)
@@ -577,7 +578,6 @@ struct AirlockMcp {
     root: Option<PathBuf>,
     run_max_output_bytes: usize,
     batch_max_output_bytes: usize,
-    client_name: Arc<OnceLock<String>>,
 }
 
 impl AirlockMcp {
@@ -588,15 +588,13 @@ impl AirlockMcp {
             root,
             run_max_output_bytes: output::configured_max_output_bytes(output::DEFAULT_RUN_MAX_OUTPUT_BYTES),
             batch_max_output_bytes: output::configured_max_output_bytes(output::DEFAULT_BATCH_MAX_OUTPUT_BYTES),
-            client_name: Arc::new(OnceLock::new()),
         }
     }
 
-    fn client(&self) -> String {
-        self.client_name
-            .get()
-            .cloned()
-            .unwrap_or_else(|| metrics::resolve_mcp_client(""))
+    /// The agent behind this call: clientInfo from `initialize` (legacy) or from the
+    /// request `_meta` (MCP 2026-07-28, which may never send `initialize`).
+    fn client(ctx: &RequestContext<RoleServer>) -> String {
+        metrics::resolve_mcp_client(&ctx.client_info().map(|i| i.name).unwrap_or_default())
     }
 }
 
@@ -756,8 +754,12 @@ fn redact_run_output(
 #[tool_router]
 impl AirlockMcp {
     #[tool(description = "Run a single POSIX/bash command in-process (rg, grep, fd, find, ls, cat, head, tail, wc, sort, uniq, sed, diff, cut, tr, awk, jq, xargs, tee, nl, stat, du, outline, slice, fetch, websearch, mkdir, rm, cp, mv, fold, compact) or isolated external process with tokenmaxx firewall, secret redaction, and zero orphan-pipe hangs.")]
-    async fn run(&self, Parameters(args): Parameters<RunArgs>) -> Result<CallToolResult, McpError> {
-        let client = self.client();
+    async fn run(
+        &self,
+        Parameters(args): Parameters<RunArgs>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResult, McpError> {
+        let client = Self::client(&ctx);
         let cwd_path = args.cwd.as_deref().map(PathBuf::from);
         let effective_cwd = resolve_effective_cwd(args.cwd.as_deref(), self.root.as_deref());
         let policy_cwd = effective_cwd.as_deref().or(cwd_path.as_deref());
@@ -865,6 +867,7 @@ impl AirlockMcp {
     async fn run_batch(
         &self,
         Parameters(args): Parameters<RunBatchArgs>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let mut jobs: Vec<BatchJob> = Vec::new();
         if let Some(cmds) = args.cmds {
@@ -896,7 +899,7 @@ impl AirlockMcp {
                 "provide `cmds` or `jobs` (must not be empty)\n[0ms · error]",
             )]));
         }
-        let client = self.client();
+        let client = Self::client(&ctx);
         for j in &jobs {
             let cwd_p = resolve_effective_cwd(j.cwd.as_deref(), self.root.as_deref())
                 .or_else(|| j.cwd.as_deref().map(PathBuf::from));
@@ -1010,9 +1013,10 @@ impl AirlockMcp {
     async fn session(
         &self,
         Parameters(args): Parameters<SessionArgs>,
+        ctx: RequestContext<RoleServer>,
     ) -> Result<CallToolResult, McpError> {
         let t0 = Instant::now();
-        let client = self.client();
+        let client = Self::client(&ctx);
         let action_name = args.action.clone();
         let action_cwd = args.cwd.clone();
         if args.action == "start" {
@@ -1117,7 +1121,7 @@ impl AirlockMcp {
             Ok(Err(err)) => {
                 let msg = format!("{err}\n[0ms · error]");
                 let ev = metrics::build_session_event(
-                    &self.client(),
+                    &client,
                     &action_name,
                     action_cwd.as_deref(),
                     elapsed_ms,
@@ -1130,7 +1134,7 @@ impl AirlockMcp {
             Err(e) => {
                 let msg = format!("session task error: {e}\n[0ms · error]");
                 let ev = metrics::build_session_event(
-                    &self.client(),
+                    &client,
                     &action_name,
                     action_cwd.as_deref(),
                     elapsed_ms,
@@ -1150,18 +1154,6 @@ impl ServerHandler for AirlockMcp {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(
             "tokenmaxx: fast cached shell MCP with real-time firewall, secret redaction, and output compression. Prefer `run_batch` with top-level `cwd` + `cmds: [...]` (or `jobs` with `id`/`after` DAG). In-process built-ins: `rg --counts`, `fd | xargs wc -l`, `awk`, `jq`, `cut`, `tr`, `outline`, `slice file:a-b`, `diff`, `fetch --find/--section/--lines`, and `session(wait_for=...)`.",
         )
-    }
-
-    async fn initialize(
-        &self,
-        request: rmcp::model::InitializeRequestParams,
-        context: rmcp::service::RequestContext<rmcp::RoleServer>,
-    ) -> Result<rmcp::model::InitializeResult, McpError> {
-        let _ = self
-            .client_name
-            .set(metrics::resolve_mcp_client(&request.client_info.name));
-        context.peer.set_peer_info(request.clone());
-        self.negotiate_initialize(&request)
     }
 }
 
@@ -1522,15 +1514,16 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
         Commands::Status { window, json } => {
             let agents_brief = install::inspect_agent_status();
             let agents_detail = install::inspect_agent_details();
+            let pol = policy::load_policy();
+            // The app's tool picker narrows every overview number to that agent's own activity.
             let snap = metrics::snapshot_from_ledger(
                 &metrics::metrics_path(),
                 metrics::TimeWindow::parse(&window),
-                None,
+                pricing::preset_agent(&pol.pricing_preset),
                 None,
                 agents_brief,
                 metrics::now_unix_ms(),
             );
-            let pol = policy::load_policy();
             let audit = policy::read_audit_events(60);
             let hud_connected = approval_ipc::is_hud_connected();
             let checkpoints = checkpoint::list_checkpoints(25);

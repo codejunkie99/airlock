@@ -949,7 +949,7 @@ struct OnboardingFlowView: View {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("No installed coding agent config files detected yet.")
                             .airlockType(.bodyMedium)
-                        Text("Install Claude Code, Cursor, Codex, Antigravity, Windsurf, OpenCode, or Claude Desktop and connect them anytime from the Agents tab.")
+                        Text("Install Claude Code, Cursor, Codex, Antigravity, OpenCode, or Claude Desktop and connect them anytime from the Agents tab.")
                             .airlockType(.detail)
                     }
                     .padding(12)
@@ -1006,7 +1006,7 @@ struct OnboardingFlowView: View {
                 permissionToggleRow(
                     icon: "point.3.connected.trianglepath.dotted",
                     title: "Install native shell enforcement hooks",
-                    subtitle: "Intercepts native Bash and terminal calls in Claude Code, Cursor, Codex, Antigravity, and Windsurf.",
+                    subtitle: "Intercepts native Bash and terminal calls in Claude Code, Cursor, Codex, and Antigravity.",
                     badge: "Recommended",
                     badgeTone: .success,
                     isOn: Binding(
@@ -1418,8 +1418,6 @@ struct OnboardingFlowView: View {
             return AirlockTheme.chartGreen
         case "cursor":
             return AirlockTheme.accent
-        case "windsurf":
-            return Color.dynamicHex(light: 0x09B6A2, dark: 0x2DD4BF)
         default:
             return AirlockTheme.chartPurple
         }
