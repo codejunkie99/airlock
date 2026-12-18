@@ -156,6 +156,47 @@ test("a buyer who closed the tab can find the license-key download page", async 
   assert.equal(rewrite.destination, "/download.html");
 });
 
+test("mac-only release keeps the Mac button and hides Windows on both download pages", async () => {
+  const code = await readFile(new URL("../platforms.js", import.meta.url), "utf8");
+  const root = {};
+  vm.runInNewContext(code, { globalThis: root });
+  const { applyButtons } = root.tokenmaxxPlatforms;
+  function buttons() {
+    const mac = { hidden: false, className: "primary", before() {} };
+    const windows = { hidden: false, className: "dl-alt" };
+    const macGuide = { hidden: false };
+    const windowsGuide = { hidden: true };
+    return { mac, windows, macGuide, windowsGuide };
+  }
+  const onlyMac = buttons();
+  const prefer = applyButtons(onlyMac, { mac: true, windows: false }, true);
+  assert.equal(prefer, "mac");
+  assert.equal(onlyMac.mac.hidden, false);
+  assert.equal(onlyMac.windows.hidden, true);
+  assert.equal(onlyMac.mac.className, "primary");
+  assert.equal(onlyMac.macGuide.hidden, false);
+  assert.equal(onlyMac.windowsGuide.hidden, true);
+  const both = buttons();
+  const windowsFirst = applyButtons(both, { mac: true, windows: true }, true);
+  assert.equal(windowsFirst, "windows");
+  assert.equal(both.mac.hidden, false);
+  assert.equal(both.windows.hidden, false);
+  assert.equal(both.windows.className, "primary");
+  const download = await readFile(new URL("../download.html", import.meta.url), "utf8");
+  const success = await readFile(new URL("../success.html", import.meta.url), "utf8");
+  for (const html of [download, success]) {
+    assert.match(html, /src="platforms\.js"/);
+    assert.match(html, /applyButtons/);
+    assert.match(html, /That installer isn.t available yet/);
+    assert.match(html, /id="dl-mac"/);
+    assert.match(html, /id="dl-win"[^>]*hidden/);
+    assert.equal(html.includes("X-Airlock-Device-Id"), false);
+    assert.equal(html.includes("All sales final"), false);
+  }
+  assert.match(download, /id="downloads"/);
+  assert.equal(download.includes('id="downloads" hidden'), false);
+});
+
 test("a Mac-only publish keeps the Windows installer already in the manifest", () => {
   const previous = { version: "1.0.0", windows: { blob_path: "releases/1.0.0/tokenmaxx.exe", sha256: "abc", size: 9 } };
   const next = withPreviousWindows({ version: "1.0.1", mac: { blob_path: "releases/1.0.1/app.dmg" }, windows: null }, previous);

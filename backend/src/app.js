@@ -701,9 +701,11 @@ function signingSecret(env) {
 function signDownload(env, { platform, pathname, exp, key, device, host }) {
   const secret = signingSecret(env);
   const hash = keyHash(key);
+  // device is only part of update-feed signatures. Installer downloads omit it.
   const payload = `${platform}.${pathname}.${exp}.${hash}.${device || ""}`;
   const sig = hmac(secret, payload);
-  const q = new URLSearchParams({ platform, path: pathname, exp: String(exp), kh: hash, device: device || "", sig });
+  const q = new URLSearchParams({ platform, path: pathname, exp: String(exp), kh: hash, sig });
+  if (device) q.set("device", device);
   return `${apiOrigin(env, host)}/api/download/file?${q}`;
 }
 
@@ -877,9 +879,6 @@ export async function handle(request, deps = {}) {
     const allowed = await benefitAllowed(polar, env, activated.json);
     if (allowed.error) return json(502, { error: "polar_error" });
     if (!allowed.ok) return licenseError("invalid");
-    const duringActivate = await readRecord(store, licenseKey);
-    if (duringActivate?.status === "revoked") return licenseError("revoked");
-    if (duringActivate?.device_id && duringActivate.device_id !== deviceId) return licenseError("device");
     const nextRecord = {
       key: licenseKey,
       device_id: deviceId,
@@ -888,24 +887,15 @@ export async function handle(request, deps = {}) {
       status: "active",
       last_ok: nowSec,
     };
-    if (duringActivate) {
-      const kept = await replaceRecord(store, licenseKey, {
-        device_id: duringActivate.device_id,
-        activation_id: duringActivate.activation_id,
-      }, nextRecord);
-      if (!kept) return licenseError("device");
-    } else {
-      const created = await createRecord(store, licenseKey, nextRecord);
-      if (!created) {
-        const winner = await readRecord(store, licenseKey);
-        if (!winner || winner.status === "revoked" || winner.device_id !== deviceId || winner.activation_id !== activationId) {
-          return licenseError("device");
-        }
-      }
-    }
+    // A download recovery can insert an unbound row while Polar is activating.
+    // Attach this activation to that row. Leaving it unbound makes the next
+    // attempt call Polar again and burn the one-device limit.
+    const claimed = await claimActivation(store, licenseKey, nextRecord);
+    if (claimed.error === "revoked") return licenseError("revoked");
+    if (claimed.error) return licenseError("device");
     const winner = await readRecord(store, licenseKey);
     if (!winner || winner.status === "revoked" || winner.device_id !== deviceId || winner.activation_id !== activationId) {
-      return licenseError("device");
+      return licenseError(winner?.status === "revoked" ? "revoked" : "device");
     }
     const granted = grantBody(env, licenseKey, deviceId, winner.activation_id, nowSec);
     if (!granted.token) return json(503, { error: "license_signer_unconfigured" });
@@ -1085,7 +1075,9 @@ export async function handle(request, deps = {}) {
     if (!file?.blob_path) return json(404, { error: "no_release" });
     if (!signingSecret(env)) return json(503, { error: "signing_unconfigured" });
     const exp = nowSec + DOWNLOAD_TTL_SEC;
-    const urlOut = signDownload(env, { platform, pathname: file.blob_path, exp, key: licenseKey, device: deviceId, host: requestHost });
+    // Installers are not device-gated. Any valid, non-revoked key can download,
+    // including from another browser, and this does not take the activation slot.
+    const urlOut = signDownload(env, { platform, pathname: file.blob_path, exp, key: licenseKey, host: requestHost });
     return json(200, {
       url: urlOut,
       expires_at: new Date(exp * 1000).toISOString(),
@@ -1114,6 +1106,8 @@ export async function handle(request, deps = {}) {
       macos_signed: Boolean(manifest?.mac?.signed),
       macos_notarized: Boolean(manifest?.mac?.notarized),
       windows_signed: Boolean(manifest?.windows?.signed),
+      mac: Boolean(manifest?.mac?.blob_path),
+      windows: Boolean(manifest?.windows?.blob_path),
       portal_url: env.POLAR_CUSTOMER_PORTAL_URL || "https://polar.sh/serein/portal",
     });
   }
@@ -1265,6 +1259,43 @@ async function recoverDownloadGrant(polar, env, store, licenseKey) {
   if (!record) return { error: "invalid" };
   if (record.status === "revoked") return { error: "revoked" };
   return { record };
+}
+
+// Bind a Polar activation onto the license row. An unbound row (no device yet)
+// is the download-recovery placeholder and must take this activation. A row
+// already bound to another device is left alone.
+async function claimActivation(store, licenseKey, nextRecord) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const current = await readRecord(store, licenseKey);
+    if (current?.status === "revoked") return { error: "revoked" };
+    if (current?.device_id && current.device_id !== nextRecord.device_id) return { error: "device" };
+    if (current && current.device_id === nextRecord.device_id && current.activation_id === nextRecord.activation_id) {
+      return { ok: true };
+    }
+    if (!current) {
+      const created = await createRecord(store, licenseKey, nextRecord);
+      if (created) return { ok: true };
+      continue;
+    }
+    const attached = {
+      ...current,
+      key: licenseKey,
+      device_id: nextRecord.device_id,
+      activation_id: nextRecord.activation_id,
+      polar_key_id: nextRecord.polar_key_id || current.polar_key_id || null,
+      status: "active",
+      last_ok: nextRecord.last_ok,
+    };
+    const kept = await replaceRecord(store, licenseKey, {
+      device_id: current.device_id,
+      activation_id: current.activation_id,
+    }, attached);
+    if (kept) return { ok: true };
+  }
+  const last = await readRecord(store, licenseKey);
+  if (last?.status === "revoked") return { error: "revoked" };
+  if (last?.device_id === nextRecord.device_id && last?.activation_id === nextRecord.activation_id) return { ok: true };
+  return { error: "device" };
 }
 
 async function checkoutStatus(polar, store, env, checkoutId) {

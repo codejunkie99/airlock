@@ -22,43 +22,49 @@
 <p class="lead">Paste the license key from your Polar receipt. The installer stays private until that key checks out. Downloading does not use up the one computer on the key.</p>
 <form class="keybox" id="key-form" method="post" action="./download"><label class="key-label" for="key">License key</label><input id="key" name="key" autocomplete="off" spellcheck="false" placeholder="TMX-XXXX-XXXX" required><button class="primary" type="submit">Continue</button></form>
 <p class="err" id="err" hidden></p>
-<div class="dl-main" id="downloads" hidden>
-<button class="primary" id="dl-primary" type="button">Download for Mac (.dmg)</button>
-<a class="dl-alt" id="dl-alt" href="#">On Windows? Download for Windows</a>
+<div class="dl-main" id="downloads">
+<button class="primary" id="dl-mac" type="button">Download for Mac (.dmg)</button>
+<button class="dl-alt" id="dl-win" type="button" hidden>Download for Windows</button>
 </div>
 <p class="note">Lost your key? Sign in with the email from checkout at the <a href="https://api.tokenmaxx.pro/api/portal">Polar customer portal</a>, copy the key, and paste it here.</p></section>
 <footer><a class="brand" href="./"><img width="29" src="mark.svg" alt="">tokenmaxx</a><a href="./">Home</a></footer></main>
+<script src="platforms.js"></script>
 <script>
 (function(){
   var API='https://api.tokenmaxx.pro';
-  var storeKey='tokenmaxx.browser-device';
-  var device;
-  try{device=localStorage.getItem(storeKey)}catch(e){}
-  if(!device){device=crypto.randomUUID();try{localStorage.setItem(storeKey,device)}catch(e){}}
   var win=/win/i.test((navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||'');
-  var primary=document.getElementById('dl-primary'), alt=document.getElementById('dl-alt'), err=document.getElementById('err');
-  function setOs(){
-    if(win){primary.textContent='Download for Windows';alt.textContent='On a Mac? Download for Mac'}
+  var mac=document.getElementById('dl-mac'), pc=document.getElementById('dl-win'), err=document.getElementById('err');
+  var prefer='mac';
+  function paint(meta){
+    prefer=tokenmaxxPlatforms.applyButtons({mac:mac,windows:pc}, meta, win)||null;
   }
-  setOs();
+  paint(null);
+  fetch(API+'/api/release').then(function(r){return r.json()}).then(paint).catch(function(){});
   async function download(platform){
     err.hidden=true;
+    if(!platform){err.hidden=false;err.textContent='Downloads aren’t available yet.';return}
     var key=document.getElementById('key').value.trim();
+    if(!key){err.hidden=false;err.textContent='Paste your license key first.';return}
     var res, data;
     try{
-      res=await fetch(API+'/api/download/'+platform,{headers:{'X-License-Key':key,'X-Airlock-Device-Id':device}});
+      res=await fetch(API+'/api/download/'+platform,{headers:{'X-License-Key':key}});
       data=await res.json().catch(function(){return{}});
     }catch(e){
       err.hidden=false;err.textContent='The license server is not reachable.';
       return;
     }
-    if(!res.ok||!data.url){err.hidden=false;err.textContent=res.status===401?'That license key isn\u2019t valid.':res.status===403?'This license key no longer works.':res.status===503?'Downloads are briefly unavailable. Try again in a few minutes.':'Download is not available right now.';return}
-    document.getElementById('downloads').hidden=false;
+    if(res.status===404){
+      if(platform==='windows')pc.hidden=true;
+      if(platform==='mac')mac.hidden=true;
+      err.hidden=false;err.textContent='That installer isn’t available yet.';
+      return;
+    }
+    if(!res.ok||!data.url){err.hidden=false;err.textContent=res.status===401?'That license key isn’t valid.':res.status===403?'This license key no longer works.':res.status===503?'Downloads are briefly unavailable. Try again in a few minutes.':'Download is not available right now.';return}
     location.href=data.url;
   }
-  document.getElementById('key-form').onsubmit=function(e){e.preventDefault();download(win?'windows':'mac')};
-  primary.onclick=function(){download(win?'windows':'mac')};
-  alt.onclick=function(e){e.preventDefault();download(win?'mac':'windows')};
+  document.getElementById('key-form').onsubmit=function(e){e.preventDefault();download(prefer)};
+  mac.onclick=function(){download('mac')};
+  pc.onclick=function(){download('windows')};
 })();
 </script>
 </html>
