@@ -34,6 +34,7 @@
 <main class="research">
 <section class="done"><h1>Thanks for buying tokenmaxx</h1>
 <p class="lead">Your payment is confirmed. Copy your license key, download the app, then paste the key when tokenmaxx opens for the first time.</p>
+<p class="note">Closed this tab before the download finished? Come back to the <a href="./download">download page</a> and paste the same license key.</p>
 <div class="key" id="key-line" hidden>
 <p class="key-label">Your license key</p>
 <div class="key-box"><code id="license-key"></code><button type="button" id="copy-key">Copy</button></div>
@@ -77,7 +78,7 @@
   var checkout=params.get('checkout_id');
   var tries=0;
   async function loadKey(){
-    if(!checkout){err.hidden=false;err.textContent='This link is missing your order details. Open the link in your Polar receipt email again.';return}
+    if(!checkout){err.hidden=false;err.textContent='This page needs the checkout link. Paste the license key from your Polar receipt on the download page.';return}
     var data={}, res;
     try{
       res=await fetch(API+'/api/checkout?checkout_id='+encodeURIComponent(checkout));
@@ -116,7 +117,7 @@
       err.hidden=false;err.textContent='We can’t reach the download server right now. Try again in a minute.';
       return;
     }
-    if(!res.ok||!data.url){err.hidden=false;err.textContent=res.status===503?'Downloads are briefly unavailable. Try again in a few minutes.':res.status===401?'This license key isn’t valid.':'This license key can’t download on this device.';return}
+    if(!res.ok||!data.url){err.hidden=false;err.textContent=res.status===503?'Downloads are briefly unavailable. Try again in a few minutes.':res.status===401?'This license key isn’t valid.':res.status===403?'This license key no longer works.':'Download is not available right now.';return}
     location.href=data.url;
   }
   mac.onclick=function(){download('mac')};

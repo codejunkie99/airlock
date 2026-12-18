@@ -133,6 +133,29 @@ async function runCurrency({ search = "", timeZone = "UTC", country = "", reject
   };
 }
 
+test("a buyer who closed the tab can find the license-key download page", async () => {
+  const index = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  const download = await readFile(new URL("../download.html", import.meta.url), "utf8");
+  const success = await readFile(new URL("../success.html", import.meta.url), "utf8");
+  for (const html of [index, download, success]) {
+    assert.equal(html.includes("All sales final"), false);
+    assert.equal(html.includes("tokenmaxx-1.0.0-arm64.dmg"), false);
+    assert.equal(html.includes("blob.vercel-storage.com"), false);
+  }
+  assert.equal(index.includes("$3.99"), true);
+  assert.equal(index.includes("₹400"), true);
+  assert.match(index, /href="\.\/download"/);
+  assert.match(index, /Already bought\?/);
+  assert.match(download, /method="post"/);
+  assert.match(download, /X-License-Key/);
+  assert.match(download, /\/api\/download\//);
+  assert.match(download, /api\.tokenmaxx\.pro\/api\/portal/);
+  assert.match(success, /href="\.\/download"/);
+  const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
+  const rewrite = vercel.rewrites.find((rule) => rule.source === "/download");
+  assert.equal(rewrite.destination, "/download.html");
+});
+
 test("a Mac-only publish keeps the Windows installer already in the manifest", () => {
   const previous = { version: "1.0.0", windows: { blob_path: "releases/1.0.0/tokenmaxx.exe", sha256: "abc", size: 9 } };
   const next = withPreviousWindows({ version: "1.0.1", mac: { blob_path: "releases/1.0.1/app.dmg" }, windows: null }, previous);

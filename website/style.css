@@ -49,7 +49,7 @@ h2+p{margin:-18px 0 34px;max-width:560px}
 .stats b{display:block;font-size:clamp(44px,5vw,58px);line-height:1;letter-spacing:-.05em;color:#1260f8}
 .stats span{display:block;margin-top:10px;font-size:15px;line-height:1.4;color:#29384c}
 .research .note{margin-bottom:28px}
-.note a{color:#1260f8;text-decoration:underline;text-underline-offset:2px}
+.note a,details a{color:#1260f8;text-decoration:underline;text-underline-offset:2px}
 .note{font-size:14px;margin:18px 0 0}
 .nowrap{white-space:nowrap}
 mark{background:linear-gradient(transparent 58%,#ffe066 58% 92%,transparent 92%);color:inherit;padding:0 .06em}
@@ -112,7 +112,9 @@ form button{padding:4px 11px;font-size:22px}
 
 
 @media(max-width:800px){
- nav{gap:16px;height:70px;font-size:14px}
+ nav{width:100%;gap:4px 16px;height:auto;flex-wrap:wrap;align-items:center;font-size:14px;padding-top:12px;padding-bottom:8px}
+ nav a:not(.brand){flex:0 0 auto}
+ nav a[href="./download"]{margin-left:auto}
 footer{flex-wrap:wrap;white-space:normal;height:auto;gap:12px 22px;padding:18px 0 22px}
 footer a{white-space:nowrap}
 nav .get{display:none}

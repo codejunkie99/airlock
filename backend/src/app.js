@@ -429,6 +429,13 @@ export function createPolar(env, fetchImpl = fetch) {
         },
       });
     },
+    // Confirms a receipt key is still granted. Omits activation_id on purpose:
+    // this benefit allows one device, and a browser download must not take that slot.
+    async validateKey({ key, benefitId }) {
+      const body = { key, organization_id: org };
+      if (benefitId) body.benefit_id = benefitId;
+      return call("/v1/license-keys/validate", { method: "POST", auth: true, body });
+    },
     async deactivate({ key, activationId }) {
       return call("/v1/customer-portal/license-keys/deactivate", {
         method: "POST",
@@ -1061,7 +1068,15 @@ export async function handle(request, deps = {}) {
     const limited = await rateLimit(store, "download", ip);
     if (limited) return limited;
     if (!licenseKey) return licenseError("missing");
-    const record = await readRecord(store, licenseKey);
+    let record = await readRecord(store, licenseKey);
+    if (!record) {
+      const recovered = await recoverDownloadGrant(polar, env, store, licenseKey);
+      if (recovered.error === "invalid") return licenseError("invalid");
+      if (recovered.error === "revoked") return licenseError("revoked");
+      if (recovered.error === "polar_unconfigured") return json(503, { error: "polar_unconfigured" });
+      if (recovered.error) return json(502, { error: "polar_error" });
+      record = recovered.record;
+    }
     if (!record) return licenseError("invalid");
     if (record.status === "revoked") return licenseError("revoked");
     const manifest = await loadManifest(env, store, deps);
@@ -1217,6 +1232,39 @@ function bearer(headers) {
   const value = header(headers, "authorization");
   if (value.toLowerCase().startsWith("bearer ")) return value.slice(7).trim();
   return "";
+}
+
+// A buyer who closed the tab still has the Polar key. Mirror a granted key into
+// Redis without a device binding so the signed installer URL can be issued.
+// Never calls activate: that would spend the one-device slot on the browser id.
+async function recoverDownloadGrant(polar, env, store, licenseKey) {
+  if (typeof polar.validateKey !== "function") return { error: "polar_unconfigured" };
+  let checked;
+  try {
+    checked = await polar.validateKey({ key: licenseKey, benefitId: expectedBenefit(env) });
+  } catch (err) {
+    return { error: err.status === 503 ? "polar_unconfigured" : "polar_error" };
+  }
+  if (checked.status === 404) return { error: "invalid" };
+  if (checked.status >= 400) return { error: "polar_error" };
+  const body = checked.json || {};
+  if (body.benefit_id !== expectedBenefit(env)) return { error: "invalid" };
+  if (body.key && body.key !== licenseKey) return { error: "invalid" };
+  if (body.status !== "granted") {
+    return { error: body.status === "revoked" || body.status === "disabled" ? "revoked" : "invalid" };
+  }
+  await createRecord(store, licenseKey, {
+    key: licenseKey,
+    device_id: null,
+    activation_id: null,
+    polar_key_id: body.id || null,
+    customer_id: body.customer_id || null,
+    status: "active",
+  });
+  const record = await readRecord(store, licenseKey);
+  if (!record) return { error: "invalid" };
+  if (record.status === "revoked") return { error: "revoked" };
+  return { record };
 }
 
 async function checkoutStatus(polar, store, env, checkoutId) {

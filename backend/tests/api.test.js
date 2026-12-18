@@ -876,6 +876,152 @@ test("a failed price update still delivers the order", async () => {
   assert.equal(again.json.duplicate, true);
 });
 
+const TOKENMAXX_BENEFIT = "20d437c6-27d9-4327-af4a-84b6bd449698";
+
+function macManifest(c) {
+  c.manifest = {
+    version: "1.0.1",
+    mac: { blob_path: "releases/tokenmaxx.dmg", filename: "tokenmaxx.dmg", sha256: "abc", size: 9 },
+  };
+  return c;
+}
+
+test("a Polar license key that never reached the success page can download without binding a device", async () => {
+  const c = macManifest(ctx());
+  let lookups = 0;
+  let activated = false;
+  c.polar.activate = async () => {
+    activated = true;
+    return { status: 500, json: {} };
+  };
+  c.polar.validateKey = async ({ key, benefitId }) => {
+    lookups += 1;
+    assert.equal(key, "TMX-RECOVER");
+    assert.equal(benefitId, TOKENMAXX_BENEFIT);
+    return {
+      status: 200,
+      json: {
+        id: "lk-9",
+        status: "granted",
+        benefit_id: benefitId,
+        key,
+        customer_id: "cus_9",
+        customer: { email: "buyer@example.com" },
+      },
+    };
+  };
+  const issued = await call(c, "GET", "/api/download/mac", {
+    headers: { "x-license-key": "TMX-RECOVER", "x-airlock-device-id": "browser-uuid" },
+  });
+  assert.equal(issued.status, 200);
+  assert.match(issued.json.url, /\/api\/download\/file\?/);
+  assert.equal(issued.json.url.includes("TMX-RECOVER"), false);
+  assert.equal(issued.json.url.includes("blob.vercel"), false);
+  assert.equal(activated, false);
+  const hash = createHash("sha256").update("TMX-RECOVER").digest("hex");
+  const stored = JSON.parse(await c.store.get(`lic:${hash}`));
+  assert.equal(stored.status, "active");
+  assert.equal(stored.device_id, null);
+  assert.equal(stored.activation_id, null);
+  assert.equal(stored.polar_key_id, "lk-9");
+  assert.equal(stored.customer_id, "cus_9");
+  assert.equal(JSON.stringify(stored).includes("buyer@example.com"), false);
+  const again = await call(c, "GET", "/api/download/mac", {
+    headers: { "x-license-key": "TMX-RECOVER", "x-airlock-device-id": "other-browser" },
+  });
+  assert.equal(again.status, 200);
+  assert.equal(lookups, 1);
+  assert.equal(JSON.parse(await c.store.get(`lic:${hash}`)).device_id, null);
+});
+
+test("an unknown, revoked, or wrong-benefit key does not get a download url", async () => {
+  const unknown = macManifest(ctx());
+  unknown.polar.validateKey = async () => ({ status: 404, json: {} });
+  const missing = await call(unknown, "GET", "/api/download/mac", { headers: { "x-license-key": "TMX-MISSING" } });
+  assert.equal(missing.status, 401);
+  assert.equal(missing.json.error, "invalid_key");
+  assert.equal(missing.json.url, undefined);
+
+  const revoked = macManifest(ctx());
+  revoked.polar.validateKey = async () => ({
+    status: 200,
+    json: { id: "lk-r", status: "revoked", benefit_id: TOKENMAXX_BENEFIT, key: "TMX-REV" },
+  });
+  const blocked = await call(revoked, "GET", "/api/download/mac", { headers: { "x-license-key": "TMX-REV" } });
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.json.error, "revoked");
+  assert.equal(await revoked.store.get(`lic:${createHash("sha256").update("TMX-REV").digest("hex")}`), null);
+
+  const other = macManifest(ctx());
+  other.polar.validateKey = async () => ({
+    status: 200,
+    json: { id: "lk-o", status: "granted", benefit_id: "not-tokenmaxx", key: "TMX-OTHER" },
+  });
+  const foreign = await call(other, "GET", "/api/download/mac", { headers: { "x-license-key": "TMX-OTHER" } });
+  assert.equal(foreign.status, 401);
+  assert.equal(await other.store.get(`lic:${createHash("sha256").update("TMX-OTHER").digest("hex")}`), null);
+
+  const down = macManifest(ctx());
+  down.polar.validateKey = async () => ({ status: 500, json: {} });
+  const failed = await call(down, "GET", "/api/download/mac", { headers: { "x-license-key": "TMX-LATER" } });
+  assert.equal(failed.status, 502);
+  assert.equal(failed.json.error, "polar_error");
+  assert.equal(await down.store.get(`lic:${createHash("sha256").update("TMX-LATER").digest("hex")}`), null);
+});
+
+test("download recovery does not revive a revoked key or replace a device binding", async () => {
+  const c = macManifest(ctx());
+  const hash = createHash("sha256").update("TMX-RECOVER").digest("hex");
+  await c.store.set(`lic:${hash}`, JSON.stringify({
+    key: "TMX-RECOVER",
+    status: "revoked",
+    device_id: "mac-1",
+    activation_id: "act-1",
+  }));
+  let called = false;
+  c.polar.validateKey = async () => {
+    called = true;
+    return { status: 200, json: { id: "lk-9", status: "granted", benefit_id: TOKENMAXX_BENEFIT, key: "TMX-RECOVER" } };
+  };
+  const blocked = await call(c, "GET", "/api/download/mac", { headers: { "x-license-key": "TMX-RECOVER" } });
+  assert.equal(blocked.status, 403);
+  assert.equal(called, false);
+  assert.equal(JSON.parse(await c.store.get(`lic:${hash}`)).device_id, "mac-1");
+
+  const race = macManifest(ctx());
+  const raceHash = createHash("sha256").update("TMX-RACE").digest("hex");
+  race.polar.validateKey = async () => {
+    await race.store.set(`lic:${raceHash}`, JSON.stringify({
+      key: "TMX-RACE",
+      status: "active",
+      device_id: "mac-1",
+      activation_id: "act-1",
+      polar_key_id: "lk-9",
+    }));
+    return { status: 200, json: { id: "lk-9", status: "granted", benefit_id: TOKENMAXX_BENEFIT, key: "TMX-RACE", customer_id: "cus_9" } };
+  };
+  const issued = await call(race, "GET", "/api/download/mac", {
+    headers: { "x-license-key": "TMX-RACE", "x-airlock-device-id": "browser-uuid" },
+  });
+  assert.equal(issued.status, 200);
+  const stored = JSON.parse(await race.store.get(`lic:${raceHash}`));
+  assert.equal(stored.device_id, "mac-1");
+  assert.equal(stored.activation_id, "act-1");
+});
+
+test("a stored license still downloads when Polar validate is down", async () => {
+  const c = macManifest(ctx());
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "mac-keychain" } });
+  c.polar.validateKey = async () => {
+    throw new Error("polar down");
+  };
+  const issued = await call(c, "GET", "/api/download/mac", {
+    headers: { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "browser-uuid" },
+  });
+  assert.equal(issued.status, 200);
+  assert.match(issued.json.url, /\/api\/download\/file\?/);
+});
+
 test("price endpoint reads Polar and reports when it cannot", async () => {
   const c = ctx();
   const live = await call(c, "GET", "/api/price");

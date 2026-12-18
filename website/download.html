@@ -1,29 +1,32 @@
 <!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-<title>Download tokenmaxx</title>
-<meta name="description" content="Re-download tokenmaxx with your license key.">
+<title>Already bought? Download tokenmaxx</title>
+<meta name="description" content="Paste the license key from your Polar receipt to download tokenmaxx again.">
 <script src="currency.js"></script>
 <link rel="icon" href="mark.svg"><link rel="stylesheet" href="style.css">
 <style>
 .dl-main:not([hidden]){display:flex;flex-direction:column;align-items:flex-start;gap:10px;margin:8px 0 6px}
 .dl-main .primary{font-size:18px;padding:16px 28px}
 .dl-alt{font-size:15px;color:#445269;text-decoration:underline;text-underline-offset:2px;background:transparent}
+#key-form{float:none;width:100%}
 .keybox{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0 18px}
+#key-form button{font-size:16px;padding:12px 22px}
+.key-label{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
 .keybox input{flex:1;min-width:220px;font:15px ui-monospace,Menlo,monospace;padding:12px 14px;border:1px solid #dae3ef;border-radius:12px}
 .err{color:#9a2b2b}
 </style>
 <header><nav><a class="brand" href="./"><img src="mark.svg" width="33" alt="">tokenmaxx</a><a href="./#faq">FAQ</a></nav></header>
 <main class="research">
-<section><h1>Download tokenmaxx</h1>
-<p class="lead">Paste the license key from your receipt. Installers are not public.</p>
-<form class="keybox" id="key-form"><input id="key" name="key" autocomplete="off" placeholder="TMX-XXXX-XXXX" required><button class="primary" type="submit">Continue</button></form>
+<section><h1>Already bought?</h1>
+<p class="lead">Paste the license key from your Polar receipt. The installer stays private until that key checks out. Downloading does not use up the one computer on the key.</p>
+<form class="keybox" id="key-form" method="post" action="./download"><label class="key-label" for="key">License key</label><input id="key" name="key" autocomplete="off" spellcheck="false" placeholder="TMX-XXXX-XXXX" required><button class="primary" type="submit">Continue</button></form>
 <p class="err" id="err" hidden></p>
 <div class="dl-main" id="downloads" hidden>
 <button class="primary" id="dl-primary" type="button">Download for Mac (.dmg)</button>
 <a class="dl-alt" id="dl-alt" href="#">On Windows? Download for Windows</a>
 </div>
-<p class="note">Lost your key? <a href="https://api.tokenmaxx.pro/api/portal">Open the Polar customer portal</a>.</p></section>
+<p class="note">Lost your key? Sign in with the email from checkout at the <a href="https://api.tokenmaxx.pro/api/portal">Polar customer portal</a>, copy the key, and paste it here.</p></section>
 <footer><a class="brand" href="./"><img width="29" src="mark.svg" alt="">tokenmaxx</a><a href="./">Home</a></footer></main>
 <script>
 (function(){
@@ -49,10 +52,11 @@
       err.hidden=false;err.textContent='The license server is not reachable.';
       return;
     }
-    if(!res.ok||!data.url){err.hidden=false;err.textContent=res.status===401?'That key is missing or not valid.':res.status===403?'This key is revoked or already used on another device.':res.status===503?'Downloads are not configured yet.':'Download is not available right now.';return}
+    if(!res.ok||!data.url){err.hidden=false;err.textContent=res.status===401?'That license key isn\u2019t valid.':res.status===403?'This license key no longer works.':res.status===503?'Downloads are briefly unavailable. Try again in a few minutes.':'Download is not available right now.';return}
+    document.getElementById('downloads').hidden=false;
     location.href=data.url;
   }
-  document.getElementById('key-form').onsubmit=function(e){e.preventDefault();document.getElementById('downloads').hidden=false;download(win?'windows':'mac')};
+  document.getElementById('key-form').onsubmit=function(e){e.preventDefault();download(win?'windows':'mac')};
   primary.onclick=function(){download(win?'windows':'mac')};
   alt.onclick=function(e){e.preventDefault();download(win?'mac':'windows')};
 })();
