@@ -155,11 +155,14 @@ test("a buyer who closed the tab can find the license-key download page", async 
   const heroLinkAt = between.indexOf('href="./download"');
   assert.ok(buyAt >= 0 && heroLinkAt > buyAt);
   assert.match(between, /<p class="return"><a href="\.\/download">Already bought\? Download with your key<\/a><\/p>/);
-  assert.match(index, /<nav>[\s\S]*?<a href="\.\/download">Already bought\?<\/a>/);
+  const nav = index.match(/<nav>[\s\S]*?<\/nav>/)[0];
+  assert.equal(nav.includes('href="./download"'), false);
+  assert.equal(nav.includes("Already bought?"), false);
+  assert.match(nav, /<a href="#tray">Menu bar<\/a><a href="#savings">Savings<\/a><a href="#setup">Setup<\/a><a href="#faq">FAQ<\/a><a class="get buy"/);
   assert.match(index, /<details><summary>Already bought\?<\/summary>[\s\S]*?href="\.\/download">download page<\/a>/);
   assert.match(index, /<footer>[\s\S]*?<a href="\.\/download">Already bought\?<\/a>/);
   assert.match(index, /class="fine"[\s\S]*?<a href="\.\/download">Already bought\?<\/a>/);
-  assert.equal(index.match(/href="\.\/download"/g).length, 5);
+  assert.equal(index.match(/href="\.\/download"/g).length, 4);
   const css = await readFile(new URL("../style.css", import.meta.url), "utf8");
   assert.match(css, /\.intro \.return\{[^}]*font-size:15px/);
   assert.match(css, /\.intro \.return a\{[^}]*text-decoration:underline/);
