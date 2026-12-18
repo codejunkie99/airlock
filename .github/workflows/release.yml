@@ -5,6 +5,15 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: Installers to build
+        type: choice
+        required: true
+        default: all
+        options:
+          - all
+          - windows-only
 
 permissions:
   contents: write
@@ -36,8 +45,14 @@ jobs:
           python-version: "3.12"
 
       - name: Package tokenmaxx Windows x64 zip
+        id: package
         shell: pwsh
-        run: python scripts/package-windows.py --version "${{ github.ref_name }}"
+        run: |
+          $dest = (python scripts/package-windows.py --version "${{ github.ref }}" | Select-Object -Last 1).Trim()
+          $name = Split-Path $dest -Leaf
+          if ($name -notmatch '^tokenmaxx-(.+)-windows-x64\.zip$') { throw "unexpected zip name $name" }
+          "version=$($Matches[1])" >> $env:GITHUB_OUTPUT
+          "zip=$name" >> $env:GITHUB_OUTPUT
 
       - name: Upload Windows zip artifact
         uses: actions/upload-artifact@v4
@@ -47,28 +62,29 @@ jobs:
           if-no-files-found: error
 
       - name: Attach zip to the GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.platforms == 'windows-only')
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
-          files: dist/tokenmaxx-*-windows-x64.zip
+          tag_name: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', steps.package.outputs.version) || github.ref_name }}
+          files: dist/${{ steps.package.outputs.zip }}
           fail_on_unmatched_files: true
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Record Windows zip on the private release manifest
-        if: startsWith(github.ref, 'refs/tags/v')
-        continue-on-error: true
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.platforms == 'windows-only')
+        continue-on-error: ${{ github.event_name != 'workflow_dispatch' || inputs.platforms != 'windows-only' }}
         working-directory: website
         env:
           BLOB_READ_WRITE_TOKEN: ${{ secrets.BLOB_READ_WRITE_TOKEN }}
-          AIRLOCK_VERSION: ${{ github.ref_name }}
+          AIRLOCK_VERSION: ${{ steps.package.outputs.version }}
           RELEASE_DIST: ${{ github.workspace }}/dist
         run: npm ci && node scripts/upload-release.mjs --windows-only
 
   build-macos-arm64:
     name: Build macOS arm64 App, DMG & CLI
     needs: build-windows-x64
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.platforms != 'windows-only' }}
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
