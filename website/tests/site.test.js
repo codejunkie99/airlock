@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { access, readFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import vm from "node:vm";
 import test from "node:test";
 import { countryFrom } from "../api/geo.js";
-import { withPreviousWindows } from "../scripts/upload-release.mjs";
+import { mergeWindowsRelease, windowsZipName, withPreviousWindows } from "../scripts/upload-release.mjs";
+
+const exec = promisify(execFile);
 
 test("public installer files are gone and the site calls the API host", async () => {
   const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
@@ -11,7 +15,6 @@ test("public installer files are gone and the site calls the API host", async ()
   assert.equal(blob.includes("tokenmaxx-1.0.0-arm64.dmg"), false);
   assert.equal(blob.includes("tokenmaxx-Windows-x64.zip"), false);
   assert.match(blob, /https:\/\/api\.tokenmaxx\.pro\/api\/:path\*/);
-  const { access } = await import("node:fs/promises");
   await assert.rejects(access(new URL("../tokenmaxx-1.0.0-arm64.dmg", import.meta.url)));
   await assert.rejects(access(new URL("../tokenmaxx-Windows-x64.zip", import.meta.url)));
   const success = await readFile(new URL("../success.html", import.meta.url), "utf8");
@@ -228,4 +231,39 @@ test("a Mac-only publish keeps the Windows installer already in the manifest", (
   assert.equal(next.version, "1.0.1");
   const replaced = withPreviousWindows({ version: "1.0.1", windows: { blob_path: "releases/1.0.1/new.exe" } }, previous);
   assert.equal(replaced.windows.blob_path, "releases/1.0.1/new.exe");
+});
+
+test("windows x64 zip uses the name the release publisher accepts", async () => {
+  assert.equal(windowsZipName("v1.0.10"), "tokenmaxx-1.0.10-windows-x64.zip");
+  assert.equal(windowsZipName("1.0.10"), "tokenmaxx-1.0.10-windows-x64.zip");
+  assert.throws(() => windowsZipName("main"), /semver/);
+  const script = new URL("../../scripts/package-windows.py", import.meta.url);
+  const named = await exec("python3", [script.pathname, "--print-name", "--version", "v1.0.10"]);
+  assert.equal(named.stdout.trim(), "tokenmaxx-1.0.10-windows-x64.zip");
+  const tagRef = await exec("python3", [script.pathname, "--print-name", "--version", "refs/tags/v1.0.10"]);
+  assert.equal(tagRef.stdout.trim(), "tokenmaxx-1.0.10-windows-x64.zip");
+  const cargo = await exec("python3", [script.pathname, "--print-name"]);
+  const branchRef = await exec("python3", [script.pathname, "--print-name", "--version", "refs/heads/release/windows"]);
+  assert.equal(branchRef.stdout.trim(), cargo.stdout.trim());
+  await exec("python3", [script.pathname, "--self-test"]);
+  const success = await readFile(new URL("../success.html", import.meta.url), "utf8");
+  const download = await readFile(new URL("../download.html", import.meta.url), "utf8");
+  assert.match(success, /QUICKSTART\.txt/);
+  assert.match(success, /Windows 10 or Windows 11/);
+  assert.match(success, /\.\\airlock\.exe policy set --license-key/);
+  assert.match(success, /\.\\airlock\.exe install --with-rules/);
+  assert.match(success, /\.\\airlock\.exe doctor/);
+  assert.equal(download.includes("airlock.exe"), false);
+  assert.match(success, /Download for Windows \(\.zip\)/);
+  assert.match(download, /Download for Windows \(\.zip\)/);
+  assert.equal(success.includes("All sales final"), false);
+  assert.equal(download.includes("tokenmaxx-Windows-x64.zip"), false);
+  const merged = mergeWindowsRelease(
+    { version: "1.0.9", mac: { blob_path: "releases/1.0.9/app.dmg" } },
+    { blob_path: "releases/1.0.10/tokenmaxx-1.0.10-windows-x64.zip", filename: "tokenmaxx-1.0.10-windows-x64.zip", version: "1.0.10" },
+  );
+  assert.equal(merged.version, "1.0.9");
+  assert.equal(merged.mac.blob_path, "releases/1.0.9/app.dmg");
+  assert.equal(merged.windows.filename, "tokenmaxx-1.0.10-windows-x64.zip");
+  assert.throws(() => mergeWindowsRelease({ version: "1.0.9" }, { filename: "tokenmaxx-1.0.10-windows-x64.zip" }));
 });

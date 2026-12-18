@@ -31,6 +31,7 @@ Until that connection exists, deploy by hand from `main` with the Vercel CLI, ro
 1. Set the secrets below. A tag build without them does not publish an installer.
 2. Tag `vX.Y.Z` (semver, greater than the last tag). `CFBundleVersion` and `CFBundleShortVersionString` are that version with the leading `v` removed, so they increase when tags do.
 3. The macOS release job signs with Developer ID, notarizes, staples, runs Sparkle `sign_update`, and `website/scripts/upload-release.mjs` uploads the dmg plus `releases/latest.json` to the private Blob store `tokenmaxx-releases`. The API reads that manifest from Blob. Installed copies that already have a license pick it up from `https://api.tokenmaxx.pro/api/update/appcast.xml`.
+4. The same tag runs the Windows job on `windows-latest`. It builds `x86_64-pc-windows-msvc` and publishes `tokenmaxx-<version>-windows-x64.zip` on the GitHub Release (`airlock.exe`, `QUICKSTART.txt`, and `THIRD_PARTY_LICENSES.txt`). The macOS job downloads that zip into `dist/` before the Blob upload. The publisher accepts only that file name, stores it on `manifest.windows`, and `/api/release` then reports `windows: true` so `/success` and `/download` show the Windows button. A manual run can set `platforms` to `windows-only`: the macOS sign and notarize job is skipped, and the Windows job attaches the zip and merges it onto the current manifest without replacing the Mac disk image.
 
 People on the old ad-hoc 1.0.0 build cannot Sparkle-update. They download once from the success page after buying, then later builds update themselves.
 
@@ -121,4 +122,4 @@ Do not announce the product, post about it, or start any marketing from this che
 
 ## Windows
 
-The tao/wry `tokenmaxx.exe` GUI source is not in this repo. Windows license and update behavior for the engine is the JSON feed at `/api/update/windows/{arch}/{version}` (sha256, signed URL, same key and device rules). A full swap-and-relaunch shell needs the missing GUI project. The success page still tells unsigned Windows users about SmartScreen.
+`scripts/package-windows.py` builds `tokenmaxx-<version>-windows-x64.zip` from `target/release/airlock.exe`. Buyers unzip it and follow `QUICKSTART.txt`: save the `TMX-` key with `airlock.exe policy set --license-key`, then `airlock.exe install --with-rules`. The success page tells unsigned buyers about SmartScreen. The tao/wry `tokenmaxx.exe` GUI source is not in this repo. Windows update checks still use `/api/update/windows/{arch}/{version}`.

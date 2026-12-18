@@ -33,7 +33,7 @@
 <header><nav><a class="brand" href="./"><img src="mark.svg" width="33" alt="">tokenmaxx</a><a href="./#setup">Setup</a><a href="./#faq">FAQ</a></nav></header>
 <main class="research">
 <section class="done"><h1>Thanks for buying tokenmaxx</h1>
-<p class="lead">Your payment is confirmed. Copy your license key, download the app, then paste the key when tokenmaxx opens for the first time.</p>
+<p class="lead">Your payment is confirmed. Copy your license key, download the app, then activate tokenmaxx with that key.</p>
 <p class="note">Closed this tab before the download finished? Come back to the <a href="./download">download page</a> and paste the same license key.</p>
 <div class="key" id="key-line" hidden>
 <p class="key-label">Your license key</p>
@@ -46,7 +46,7 @@
 <p class="note" id="missing-checkout" hidden>This page needs the checkout link. <a href="./download">Open the download page</a> and paste the license key from your Polar receipt.</p>
 <div class="dl-main">
 <button class="primary" id="dl-mac" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701"/></svg>Download for Mac</button>
-<button class="dl-alt" id="dl-win" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 1h10.5v10.5H1zM12.5 1H23v10.5H12.5zM1 12.5h10.5V23H1zM12.5 12.5H23V23H12.5z"/></svg>Download for Windows</button>
+<button class="dl-alt" id="dl-win" type="button" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M1 1h10.5v10.5H1zM12.5 1H23v10.5H12.5zM1 12.5h10.5V23H1zM12.5 12.5H23V23H12.5z"/></svg>Download for Windows (.zip)</button>
 </div>
 <div class="guides" id="guide-mac"><ol class="guide">
 <li><div><b>Open the download</b><span>Double-click the .dmg file in your Downloads folder. Needs macOS 14 or later.</span></div></li>
@@ -54,9 +54,9 @@
 <li><div><b>Open tokenmaxx and paste your key</b><span>Launch it from Applications, paste your key, and click Activate. After that it lives in your menu bar.</span><div class="warn">If macOS blocks the first launch: on macOS 15 or later, open System Settings, then Privacy &amp; Security, and click <b>Open Anyway</b>. On earlier versions, Control-click tokenmaxx in Applications and choose <b>Open</b> twice.</div></div></li>
 </ol></div>
 <div class="guides" id="guide-win" hidden><ol class="guide">
-<li><div><b>Open the download</b><span>If it's a zip, choose Extract All and keep the files together. If it's an installer, run it. Needs 64-bit Windows 11.</span></div></li>
-<li><div><b>Open tokenmaxx and paste your key</b><span>Paste your key and click Activate. No administrator rights needed. Windows also needs the Microsoft Edge WebView2 Runtime, which most PCs already have.</span><div class="warn">If Windows shows "Windows protected your PC", click <b>More info</b>, then <b>Run anyway</b>. This build isn't code-signed yet.</div></div></li>
-<li><div><b>Check it works</b><span>On the Overview tab, choose Run diagnostic.</span></div></li>
+<li><div><b>Open the download</b><span>Right-click the zip, choose Extract All, and keep the files together. Needs 64-bit Windows 10 or Windows 11.</span></div></li>
+<li><div><b>Activate your key</b><span>Open QUICKSTART.txt in that folder. In PowerShell there, run <b>.\airlock.exe policy set --license-key</b> with your TMX- key. No administrator rights needed.</span><div class="warn">If Windows shows "Windows protected your PC", click <b>More info</b>, then <b>Run anyway</b>. This build isn't code-signed yet.</div></div></li>
+<li><div><b>Connect a coding agent</b><span>Run <b>.\airlock.exe install --with-rules</b>, restart the agent, then run <b>.\airlock.exe doctor</b>.</span></div></li>
 </ol></div>
 <p class="note">Last step: <a href="./#setup">connect your first coding agent</a> so tokenmaxx can start saving you tokens.</p></section>
 <footer><a class="brand" href="./"><img width="29" src="mark.svg" alt="">tokenmaxx</a><a href="./#savings">Savings</a></footer></main>

@@ -1,4 +1,6 @@
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
+#[cfg(not(windows))]
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 /// Configuration for the macOS kernel Seatbelt (`sandbox-exec`) wrapper.
@@ -253,6 +255,7 @@ pub fn wrap_for_sandbox(
 }
 
 /// `OsString`-preserving variant of `wrap_for_sandbox` used by `runner_unix`.
+#[cfg(not(windows))]
 pub fn wrap_for_sandbox_os(
     program: &Path,
     args: &[OsString],
@@ -298,8 +301,10 @@ mod tests {
         assert!(profile.contains("(deny file-read-data\n"));
         assert!(profile.contains("(deny file-write*\n"));
         for rel in SENSITIVE_HOME_SUBPATHS {
+            let full = cfg.home_dir.join(rel);
             let expected = format!(
-                "(subpath \"/Users/dev\\\"quoted\\\\dir/{rel}\")"
+                "(subpath \"{}\")",
+                escape_sbpl_string(&full.to_string_lossy())
             );
             assert!(
                 profile.contains(&expected),

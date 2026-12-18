@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Notarize the signed app, staple it, rebuild the disk image from that app,
 # then notarize and staple the disk image. Sparkle must sign this final image.
-# Do not leave a zip in dist/: the uploader treats every zip as the Windows build.
+# Do not leave a notarization zip in dist/. The publisher treats every zip there
+# as the Windows build. The Windows asset is copied into dist/ after this script.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
