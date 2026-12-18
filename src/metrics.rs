@@ -365,11 +365,355 @@ pub fn read_events_from_path(path: &Path) -> Vec<MetricEvent> {
 }
 
 pub fn reset_metrics_at_path(path: &Path) -> Result<(), String> {
+    let history = metric_history_path(path);
+    let _ = fs::remove_file(&history);
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(_) => fs::write(path, b"").map_err(|e| format!("failed to clear ledger: {e}")),
     }
+}
+
+fn metric_history_path(ledger: &Path) -> PathBuf {
+    let mut name = ledger.file_name().unwrap_or_default().to_os_string();
+    name.push(".days.json");
+    ledger.with_file_name(name)
+}
+
+fn fnv1a64(s: &str) -> u64 {
+    let mut h = 0xcbf29ce484222325u64;
+    for b in s.as_bytes() {
+        h ^= u64::from(*b);
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct MetricSlot {
+    start_ms: u64,
+    client: String,
+    project: String,
+    events: u64,
+    commands: u64,
+    turns_avoided: u64,
+    bytes_saved: u64,
+    sent_b: u64,
+    effective_raw_b: u64,
+    spills: u64,
+    failures: u64,
+    secrets_redacted: u64,
+    threats_blocked: u64,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+struct MetricHistory {
+    #[serde(default)]
+    v: u8,
+    #[serde(default)]
+    last_hash: u64,
+    #[serde(default)]
+    slots: std::collections::BTreeMap<String, MetricSlot>,
+}
+
+fn load_metric_history(path: &Path) -> MetricHistory {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_metric_history(path: &Path, history: &MetricHistory) {
+    let Ok(json) = serde_json::to_string(history) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let tmp = path.with_extension(format!("tmp.{}.json", std::process::id()));
+    if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+fn local_hour_start_ms(ts_ms: u64, offset_secs: i32) -> u64 {
+    let secs = (ts_ms / 1000) as i64;
+    let key = crate::civil_time::hour_key(secs, offset_secs);
+    crate::civil_time::hour_start_unix(&key, offset_secs)
+        .unwrap_or(secs)
+        .max(0) as u64
+        * 1000
+}
+
+fn add_event_to_history(history: &mut MetricHistory, e: &MetricEvent, offset_secs: i32) {
+    let start_ms = local_hour_start_ms(e.ts, offset_secs);
+    let key = format!("{start_ms}\u{1}{}\u{1}{}", e.client, e.project);
+    let slot = history.slots.entry(key).or_default();
+    if slot.client.is_empty() {
+        slot.start_ms = start_ms;
+        slot.client = e.client.clone();
+        slot.project = e.project.clone();
+    }
+    slot.events += 1;
+    slot.commands += e.jobs as u64;
+    if e.jobs > 1 {
+        slot.turns_avoided += (e.jobs - 1) as u64;
+    }
+    slot.bytes_saved += event_saved_bytes(e);
+    slot.sent_b += e.sent_b;
+    slot.effective_raw_b += e.effective_raw_b;
+    if e.spilled || e.host_spill_risk {
+        slot.spills += 1;
+    }
+    slot.failures += e.failed as u64;
+    slot.secrets_redacted += e.secrets_redacted as u64;
+    slot.threats_blocked += e.threats_blocked as u64;
+}
+
+/// Fold ledger lines that are not already in the day history. Rotation keeps the
+/// tail of the file, including the last line already folded, so those lines are
+/// not counted again and lines that were rotated away stay in the history.
+fn sync_metric_history(ledger: &Path, offset_override: Option<i32>) -> MetricHistory {
+    let raw = fs::read_to_string(ledger).unwrap_or_default();
+    let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+    let history_path = metric_history_path(ledger);
+    if lines.is_empty() && !history_path.is_file() {
+        return MetricHistory::default();
+    }
+    let mut history = load_metric_history(&history_path);
+    let start = if history.last_hash == 0 && history.slots.is_empty() {
+        0
+    } else if let Some(idx) = lines.iter().rposition(|l| fnv1a64(l) == history.last_hash) {
+        idx + 1
+    } else {
+        // The anchor line was not kept. What remains is a suffix already folded.
+        lines.len()
+    };
+    for line in &lines[start..] {
+        if let Ok(ev) = serde_json::from_str::<MetricEvent>(line.trim()) {
+            let offset = offset_override
+                .unwrap_or_else(|| crate::civil_time::local_offset_secs((ev.ts / 1000) as i64));
+            add_event_to_history(&mut history, &ev, offset);
+        }
+    }
+    if let Some(last) = lines.last() {
+        history.last_hash = fnv1a64(last);
+    }
+    history.v = 1;
+    if !lines.is_empty() || history_path.is_file() {
+        save_metric_history(&history_path, &history);
+    }
+    history
+}
+
+fn slot_overlaps(start_ms: u64, window: TimeWindow, now_ms: u64) -> bool {
+    let end_ms = start_ms.saturating_add(60 * 60 * 1_000);
+    if start_ms > now_ms {
+        return false;
+    }
+    let cutoff = match window {
+        TimeWindow::H24 => now_ms.saturating_sub(24 * 60 * 60 * 1_000),
+        TimeWindow::D7 => now_ms.saturating_sub(7 * 24 * 60 * 60 * 1_000),
+        TimeWindow::All => 0,
+    };
+    end_ms > cutoff
+}
+
+fn overlay_metric_history(
+    snap: &mut DashboardSnapshot,
+    history: &MetricHistory,
+    window: TimeWindow,
+    now_ms: u64,
+    client_filter: Option<&str>,
+    project_filter: Option<&str>,
+) {
+    let client_filter = client_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
+        .map(normalize_client);
+    let project_filter = project_filter
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"));
+    let slots: Vec<&MetricSlot> = history
+        .slots
+        .values()
+        .filter(|s| slot_overlaps(s.start_ms, window, now_ms))
+        .filter(|s| client_filter.as_ref().is_none_or(|c| &s.client == c))
+        .filter(|s| project_filter.is_none_or(|p| s.project == p))
+        .collect();
+    if slots.is_empty() {
+        return;
+    }
+    snap.totals.events = 0;
+    snap.totals.commands = 0;
+    snap.totals.turns_avoided = 0;
+    snap.totals.bytes_saved = 0;
+    snap.totals.sent_b = 0;
+    snap.totals.effective_raw_b = 0;
+    snap.totals.spills = 0;
+    snap.totals.failed_jobs = 0;
+    snap.totals.secrets_redacted = 0;
+    snap.totals.threats_blocked = 0;
+    for b in &mut snap.buckets {
+        b.events = 0;
+        b.commands = 0;
+        b.turns_avoided = 0;
+        b.bytes_saved = 0;
+        b.sent_b = 0;
+        b.spills = 0;
+        b.failures = 0;
+        b.est_tokens_saved = 0;
+    }
+    for s in &slots {
+        snap.totals.events += s.events;
+        snap.totals.commands += s.commands;
+        snap.totals.turns_avoided += s.turns_avoided;
+        snap.totals.bytes_saved += s.bytes_saved;
+        snap.totals.sent_b += s.sent_b;
+        snap.totals.effective_raw_b += s.effective_raw_b;
+        snap.totals.spills += s.spills;
+        snap.totals.failed_jobs += s.failures;
+        snap.totals.secrets_redacted += s.secrets_redacted;
+        snap.totals.threats_blocked += s.threats_blocked;
+        let idx = if let Some(i) = snap
+            .buckets
+            .iter()
+            .position(|b| s.start_ms >= b.start_ms && s.start_ms < b.end_ms)
+        {
+            Some(i)
+        } else if let Some(i) = snap.buckets.iter().position(|b| s.start_ms < b.start_ms) {
+            Some(i)
+        } else if snap.buckets.is_empty() {
+            None
+        } else {
+            Some(snap.buckets.len() - 1)
+        };
+        if let Some(i) = idx {
+            let b = &mut snap.buckets[i];
+            b.events += s.events;
+            b.commands += s.commands;
+            b.turns_avoided += s.turns_avoided;
+            b.bytes_saved += s.bytes_saved;
+            b.sent_b += s.sent_b;
+            b.spills += s.spills;
+            b.failures += s.failures;
+        }
+    }
+    if snap.totals.sent_b > 0 {
+        snap.totals.compression_ratio = (snap.totals.effective_raw_b as f64 / snap.totals.sent_b as f64).max(1.0);
+    }
+    let mut by_client_acc: std::collections::BTreeMap<String, (u64, u64, u64, u64, u64)> =
+        std::collections::BTreeMap::new();
+    let mut by_project_acc: std::collections::BTreeMap<String, (u64, u64, u64, u64, u64)> =
+        std::collections::BTreeMap::new();
+    for s in &slots {
+        let c = by_client_acc.entry(s.client.clone()).or_default();
+        c.0 += s.events;
+        c.1 += s.commands;
+        c.2 += s.turns_avoided;
+        c.3 += s.bytes_saved;
+        c.4 += s.failures;
+        let p = by_project_acc.entry(s.project.clone()).or_default();
+        p.0 += s.events;
+        p.1 += s.commands;
+        p.2 += s.bytes_saved;
+        p.3 += s.effective_raw_b;
+        p.4 += s.sent_b;
+    }
+    for row in &mut snap.by_client {
+        if let Some(v) = by_client_acc.remove(&row.id) {
+            row.events = v.0;
+            row.commands = v.1;
+            row.turns_avoided = v.2;
+            row.bytes_saved = v.3;
+            row.failed = v.4;
+        } else {
+            row.events = 0;
+            row.commands = 0;
+            row.turns_avoided = 0;
+            row.bytes_saved = 0;
+            row.failed = 0;
+        }
+    }
+    for (id, v) in by_client_acc {
+        snap.by_client.push(ClientRow {
+            name: client_display_name(&id),
+            id,
+            detected: false,
+            configured: false,
+            last_seen_ms: None,
+            events: v.0,
+            commands: v.1,
+            turns_avoided: v.2,
+            bytes_saved: v.3,
+            avg_ms: 0,
+            failed: v.4,
+        });
+    }
+    snap.by_client.sort_by(|a, b| {
+        b.bytes_saved
+            .cmp(&a.bytes_saved)
+            .then_with(|| b.commands.cmp(&a.commands))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    snap.by_project.clear();
+    for (project, v) in by_project_acc {
+        snap.by_project.push(ProjectRow {
+            project,
+            events: v.0,
+            commands: v.1,
+            bytes_saved: v.2,
+            effective_raw_b: v.3,
+            sent_b: v.4,
+            fail_pct: 0.0,
+            avg_ms: 0,
+        });
+    }
+    snap.by_project.sort_by(|a, b| {
+        b.commands
+            .cmp(&a.commands)
+            .then_with(|| b.bytes_saved.cmp(&a.bytes_saved))
+            .then_with(|| a.project.cmp(&b.project))
+    });
+
+    let model = crate::pricing::load_savings_model();
+    apply_savings_model(&mut snap.totals, &model);
+    let usd_rate = crate::policy::usd_per_million_tokens(&crate::policy::load_policy().pricing_preset);
+    snap.totals.est_usd_saved = (snap.totals.est_tokens_saved as f64 / 1_000_000.0) * usd_rate;
+    for b in &mut snap.buckets {
+        let (trim, batch) = savings_tokens(b.bytes_saved, b.turns_avoided, &model);
+        b.est_tokens_saved = trim + batch;
+    }
+}
+
+/// Ledger events plus daily history that survives rotation and midnight.
+pub fn snapshot_from_ledger(
+    ledger: &Path,
+    window: TimeWindow,
+    client_filter: Option<&str>,
+    project_filter: Option<&str>,
+    agents: Vec<AgentStatus>,
+    now_ms: u64,
+) -> DashboardSnapshot {
+    snapshot_from_ledger_with_offset(ledger, window, client_filter, project_filter, agents, now_ms, None)
+}
+
+fn snapshot_from_ledger_with_offset(
+    ledger: &Path,
+    window: TimeWindow,
+    client_filter: Option<&str>,
+    project_filter: Option<&str>,
+    agents: Vec<AgentStatus>,
+    now_ms: u64,
+    offset_override: Option<i32>,
+) -> DashboardSnapshot {
+    let events = read_events_from_path(ledger);
+    let history = sync_metric_history(ledger, offset_override);
+    let mut snap = aggregate(&events, window, client_filter, project_filter, agents, now_ms);
+    overlay_metric_history(&mut snap, &history, window, now_ms, client_filter, project_filter);
+    snap
 }
 
 pub fn resolve_mcp_client(raw: &str) -> String {
@@ -1879,5 +2223,93 @@ mod tests {
             extract_primary_ops("& 'f:/repos/airlock/target/release/airlock.exe' ui"),
             vec!["airlock"]
         );
+    }
+
+    #[test]
+    fn daily_history_survives_ledger_rotation_across_midnight() {
+        let dir = std::env::temp_dir().join(format!("airlock_metrics_days_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let ledger = dir.join("metrics.jsonl");
+        let mk = |ts: u64, raw: u64, sent: u64| {
+            let out = mk_run_out("ok\n", false, 0, 0, 0);
+            let fmt = FormattedOutput {
+                text: "ok\n".into(),
+                raw_bytes: raw as usize,
+                sent_bytes: sent as usize,
+                spilled: false,
+            };
+            let mut ev = build_run_event("claude-code", "run", "echo hi", Some("demo"), &out, &fmt);
+            ev.ts = ts;
+            ev
+        };
+        let day1 = crate::civil_time::parse_rfc3339_secs("2026-12-17T23:30:00Z").unwrap() * 1000;
+        let day2 = crate::civil_time::parse_rfc3339_secs("2026-12-18T00:30:00Z").unwrap() * 1000;
+        let later = crate::civil_time::parse_rfc3339_secs("2026-12-19T12:00:00Z").unwrap() * 1000;
+        let e1 = mk(day1, 1_000, 100);
+        let e2 = mk(day2, 400, 50);
+        let line1 = serde_json::to_string(&e1).unwrap();
+        let line2 = serde_json::to_string(&e2).unwrap();
+        fs::write(&ledger, format!("{line1}\n{line2}\n")).unwrap();
+        let snap = snapshot_from_ledger_with_offset(
+            &ledger,
+            TimeWindow::All,
+            None,
+            None,
+            Vec::new(),
+            later,
+            Some(0),
+        );
+        assert_eq!(snap.totals.events, 2);
+        assert_eq!(snap.totals.bytes_saved, event_saved_bytes(&e1) + event_saved_bytes(&e2));
+        assert_eq!(
+            snap.buckets.iter().map(|b| b.bytes_saved).sum::<u64>(),
+            snap.totals.bytes_saved
+        );
+
+        // End of the day: the ledger is rotated down to the newest line.
+        fs::write(&ledger, format!("{line2}\n")).unwrap();
+        let kept = snapshot_from_ledger_with_offset(
+            &ledger,
+            TimeWindow::All,
+            None,
+            None,
+            Vec::new(),
+            later,
+            Some(0),
+        );
+        assert_eq!(kept.totals.events, 2, "rotated ledger must not drop the previous local day");
+        assert_eq!(kept.totals.bytes_saved, event_saved_bytes(&e1) + event_saved_bytes(&e2));
+
+        let day3 = crate::civil_time::parse_rfc3339_secs("2026-12-19T11:00:00Z").unwrap() * 1000;
+        let e3 = mk(day3, 200, 20);
+        let line3 = serde_json::to_string(&e3).unwrap();
+        fs::write(&ledger, format!("{line2}\n{line3}\n")).unwrap();
+        let grown = snapshot_from_ledger_with_offset(
+            &ledger,
+            TimeWindow::All,
+            None,
+            None,
+            Vec::new(),
+            later,
+            Some(0),
+        );
+        assert_eq!(grown.totals.events, 3);
+        assert_eq!(
+            grown.totals.bytes_saved,
+            event_saved_bytes(&e1) + event_saved_bytes(&e2) + event_saved_bytes(&e3)
+        );
+        let h24 = snapshot_from_ledger_with_offset(
+            &ledger,
+            TimeWindow::H24,
+            None,
+            None,
+            Vec::new(),
+            later,
+            Some(0),
+        );
+        assert_eq!(h24.totals.events, 1);
+        assert_eq!(h24.totals.bytes_saved, event_saved_bytes(&e3));
+        let _ = fs::remove_dir_all(&dir);
     }
 }

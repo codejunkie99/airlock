@@ -220,11 +220,96 @@ struct AggProvider {
 
 #[derive(Default)]
 struct AggSource {
-    name: &'static str,
+    name: String,
     sessions: u64,
     tokens: TokenBucket,
     spend_usd: f64,
     context_spend_usd: f64,
+}
+
+/// One local hour of token usage. Past hours are kept after the log that produced
+/// them is rotated away; the current civil day is replaced by whatever the logs
+/// still show.
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct StoredTokens {
+    #[serde(default)]
+    input: u64,
+    #[serde(default)]
+    cached_read: u64,
+    #[serde(default)]
+    cache_write: u64,
+    #[serde(default)]
+    output: u64,
+}
+
+impl StoredTokens {
+    fn from_bucket(b: TokenBucket) -> Self {
+        Self {
+            input: b.input,
+            cached_read: b.cached_read,
+            cache_write: b.cache_write,
+            output: b.output,
+        }
+    }
+
+    fn to_bucket(&self) -> TokenBucket {
+        TokenBucket {
+            input: self.input,
+            cached_read: self.cached_read,
+            cache_write: self.cache_write,
+            output: self.output,
+        }
+    }
+
+    fn total(&self) -> u64 {
+        self.input
+            .saturating_add(self.cached_read)
+            .saturating_add(self.cache_write)
+            .saturating_add(self.output)
+    }
+
+    fn max_with(&mut self, other: &Self) {
+        self.input = self.input.max(other.input);
+        self.cached_read = self.cached_read.max(other.cached_read);
+        self.cache_write = self.cache_write.max(other.cache_write);
+        self.output = self.output.max(other.output);
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct StoredSource {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    sessions: u64,
+    #[serde(default)]
+    models: BTreeMap<String, StoredTokens>,
+}
+
+impl StoredSource {
+    fn total(&self) -> u64 {
+        self.models.values().fold(0u64, |sum, t| sum.saturating_add(t.total()))
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct StoredHour {
+    #[serde(default)]
+    sources: BTreeMap<String, StoredSource>,
+}
+
+impl StoredHour {
+    fn total(&self) -> u64 {
+        self.sources.values().fold(0u64, |sum, s| sum.saturating_add(s.total()))
+    }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+struct UsageHistory {
+    #[serde(default)]
+    v: u8,
+    #[serde(default)]
+    hours: BTreeMap<String, StoredHour>,
 }
 
 /// What the ledger needs to turn trimmed bytes and avoided requests into tokens,
@@ -254,6 +339,11 @@ struct ScanAccumulator {
     min_mtime_secs: Option<u64>,
     max_mtime_secs: Option<u64>,
     unknown_models: BTreeSet<String>,
+    /// Seconds east of UTC used to name civil hours.
+    offset_secs: i32,
+    /// `YYYY-MM-DDTHH` of the event currently being recorded.
+    hour_key: Option<String>,
+    hours: BTreeMap<String, StoredHour>,
     seq_requests: u64,
     seq_context_tokens: f64,
     carry_weighted: f64,
@@ -344,10 +434,36 @@ impl ScanAccumulator {
         }
     }
 
+    fn set_event_time(&mut self, ts: Option<u64>, file_mtime: Option<u64>) {
+        let secs = ts.or(file_mtime).unwrap_or(0);
+        if secs == 0 {
+            self.hour_key = None;
+            return;
+        }
+        self.hour_key = Some(crate::civil_time::hour_key(secs as i64, self.offset_secs));
+    }
+
+    fn remember_hour(&mut self, source_id: &str, source_name: &str, model: &str, bucket: TokenBucket) {
+        let Some(key) = self.hour_key.clone() else {
+            return;
+        };
+        let hour = self.hours.entry(key).or_default();
+        let src = hour.sources.entry(source_id.to_string()).or_default();
+        if src.name.is_empty() {
+            src.name = source_name.to_string();
+        }
+        let tok = src.models.entry(model.to_string()).or_default();
+        let add = StoredTokens::from_bucket(bucket);
+        tok.input = tok.input.saturating_add(add.input);
+        tok.cached_read = tok.cached_read.saturating_add(add.cached_read);
+        tok.cache_write = tok.cache_write.saturating_add(add.cache_write);
+        tok.output = tok.output.saturating_add(add.output);
+    }
+
     fn record_usage(
         &mut self,
         source_id: &str,
-        source_name: &'static str,
+        source_name: &str,
         provider_hint: Option<&str>,
         raw_model: &str,
         bucket: TokenBucket,
@@ -367,20 +483,22 @@ impl ScanAccumulator {
         let spend = rates.spend_usd(bucket);
         let ctx_spend = rates.context_spend_usd(bucket);
 
-        let prov = self.providers.entry(provider_id.to_string()).or_default();
-        prov.tokens.add(bucket);
-        prov.spend_usd += spend;
-        prov.context_spend_usd += ctx_spend;
-
-        let mdl = prov.models.entry(clean_model).or_default();
-        mdl.tokens.add(bucket);
-        mdl.spend_usd += spend;
+        {
+            let prov = self.providers.entry(provider_id.to_string()).or_default();
+            prov.tokens.add(bucket);
+            prov.spend_usd += spend;
+            prov.context_spend_usd += ctx_spend;
+            let mdl = prov.models.entry(clean_model.clone()).or_default();
+            mdl.tokens.add(bucket);
+            mdl.spend_usd += spend;
+        }
+        self.remember_hour(source_id, source_name, &clean_model, bucket);
 
         let src = self
             .sources
             .entry(source_id.to_string())
             .or_insert_with(|| AggSource {
-                name: source_name,
+                name: source_name.to_string(),
                 ..Default::default()
             });
         src.tokens.add(bucket);
@@ -388,18 +506,26 @@ impl ScanAccumulator {
         src.context_spend_usd += ctx_spend;
     }
 
-    fn record_session(&mut self, source_id: &str, source_name: &'static str, provider_ids: &[&str]) {
+    fn record_session(&mut self, source_id: &str, source_name: &str, provider_ids: &[&str]) {
         let src = self
             .sources
             .entry(source_id.to_string())
             .or_insert_with(|| AggSource {
-                name: source_name,
+                name: source_name.to_string(),
                 ..Default::default()
             });
         src.sessions = src.sessions.saturating_add(1);
         for pid in provider_ids {
             let prov = self.providers.entry((*pid).to_string()).or_default();
             prov.sessions = prov.sessions.saturating_add(1);
+        }
+        if let Some(key) = self.hour_key.clone() {
+            let hour = self.hours.entry(key).or_default();
+            let stored = hour.sources.entry(source_id.to_string()).or_default();
+            if stored.name.is_empty() {
+                stored.name = source_name.to_string();
+            }
+            stored.sessions = stored.sessions.saturating_add(1);
         }
     }
 }
@@ -521,7 +647,7 @@ fn scan_claude_code_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAc
     let Ok(file) = File::open(path) else { return };
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut line = String::new();
-    let mut per_message: HashMap<String, (String, TokenBucket)> = HashMap::new();
+    let mut per_message: HashMap<String, (String, TokenBucket, Option<u64>)> = HashMap::new();
     let mut order: Vec<String> = Vec::new();
     let mut tool_calls: HashMap<String, u32> = HashMap::new();
     let mut own_calls: HashMap<String, u32> = HashMap::new();
@@ -552,6 +678,10 @@ fn scan_claude_code_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAc
             .and_then(Value::as_str)
             .unwrap_or("claude-sonnet")
             .to_string();
+        let ts = v
+            .get("timestamp")
+            .or_else(|| msg.get("timestamp"))
+            .and_then(crate::civil_time::timestamp_secs);
         if model == "<synthetic>" {
             continue;
         }
@@ -601,18 +731,19 @@ fn scan_claude_code_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAc
             .entry(key)
             .and_modify(|existing| {
                 if bucket.total() >= existing.1.total() {
-                    *existing = (model.clone(), bucket);
+                    *existing = (model.clone(), bucket, ts.or(existing.2));
                 }
             })
-            .or_insert((model, bucket));
+            .or_insert((model, bucket, ts));
     }
 
     if !per_message.is_empty() {
         acc.note_mtime(path);
+        let file_mtime = file_mtime_secs(path);
         let contexts: Vec<u64> = order
             .iter()
             .filter_map(|k| per_message.get(k))
-            .map(|(_, b)| b.input + b.cached_read + b.cache_write)
+            .map(|(_, b, _)| b.input + b.cached_read + b.cache_write)
             .collect();
         acc.record_request_sequence(&contexts);
         let ends = stretch_ends(&contexts);
@@ -627,13 +758,17 @@ fn scan_claude_code_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAc
         acc.tool_requests += tool_calls.len() as u64;
         acc.multi_tool_requests += tool_calls.values().filter(|&&n| n > 1).count() as u64;
         let mut seen_providers: Vec<&str> = Vec::new();
-        for (_, (model, bucket)) in per_message {
-            let pid = classify_provider(&model, Some("anthropic"));
+        let mut last_ts = None;
+        for (model, bucket, ts) in per_message.values() {
+            last_ts = ts.or(last_ts);
+            let pid = classify_provider(model, Some("anthropic"));
             if !seen_providers.contains(&pid) {
                 seen_providers.push(pid);
             }
-            acc.record_usage("claude-code", "Claude Code", Some("anthropic"), &model, bucket);
+            acc.set_event_time(*ts, file_mtime);
+            acc.record_usage("claude-code", "Claude Code", Some("anthropic"), model, *bucket);
         }
+        acc.set_event_time(last_ts, file_mtime);
         acc.record_session("claude-code", "Claude Code", &seen_providers);
     }
 }
@@ -646,7 +781,7 @@ fn scan_codex_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAccumula
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut line = String::new();
     let mut session_model = String::from("codex");
-    let mut last_usage: Option<TokenBucket> = None;
+    let mut snapshots: Vec<(Option<u64>, u64, u64, u64, u64)> = Vec::new();
     let mut contexts: Vec<u64> = Vec::new();
 
     loop {
@@ -704,26 +839,70 @@ fn scan_codex_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAccumula
                     .and_then(Value::as_u64)
                     .unwrap_or(0);
                 let output = u.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
-                let uncached_input = raw_input.saturating_sub(cached);
-                let bucket = TokenBucket {
-                    input: uncached_input,
-                    cached_read: cached,
-                    cache_write,
-                    output,
-                };
-                if bucket.total() > 0 {
-                    last_usage = Some(bucket);
+                if raw_input.saturating_add(cached).saturating_add(cache_write).saturating_add(output) > 0 {
+                    let ts = v
+                        .get("timestamp")
+                        .and_then(crate::civil_time::timestamp_secs);
+                    snapshots.push((ts, raw_input, cached, cache_write, output));
                 }
             }
         }
     }
 
     acc.record_request_sequence(&contexts);
-    if let Some(bucket) = last_usage {
-        acc.note_mtime(path);
-        let pid = classify_provider(&session_model, Some("openai"));
+    if snapshots.is_empty() {
+        return;
+    }
+    acc.note_mtime(path);
+    let file_mtime = file_mtime_secs(path);
+    let pid = classify_provider(&session_model, Some("openai"));
+    let mut prev: Option<(u64, u64, u64, u64)> = None;
+    let mut last_ts = None;
+    for (ts, raw, cached, cache_write, output) in snapshots {
+        last_ts = ts.or(last_ts);
+        let bucket = codex_delta(prev, raw, cached, cache_write, output);
+        prev = Some((raw, cached, cache_write, output));
+        if bucket.total() == 0 {
+            continue;
+        }
+        acc.set_event_time(ts, file_mtime);
         acc.record_usage("codex", "Codex", Some("openai"), &session_model, bucket);
-        acc.record_session("codex", "Codex", &[pid]);
+    }
+    acc.set_event_time(last_ts, file_mtime);
+    acc.record_session("codex", "Codex", &[pid]);
+}
+
+/// `total_token_usage` is cumulative inside one Codex session and starts over when
+/// that counter resets (a new day in the same file). Each step is the increase, or
+/// the whole new total after a reset, so yesterday is not replaced by today.
+fn codex_delta(
+    prev: Option<(u64, u64, u64, u64)>,
+    raw: u64,
+    cached: u64,
+    cache_write: u64,
+    output: u64,
+) -> TokenBucket {
+    let bucket = |raw: u64, cached: u64, cache_write: u64, output: u64| TokenBucket {
+        input: raw.saturating_sub(cached),
+        cached_read: cached,
+        cache_write,
+        output,
+    };
+    let Some((p_raw, p_cached, p_write, p_out)) = prev else {
+        return bucket(raw, cached, cache_write, output);
+    };
+    if raw < p_raw {
+        return bucket(raw, cached, cache_write, output);
+    }
+    let d_raw = raw - p_raw;
+    let d_cached = cached.saturating_sub(p_cached);
+    let d_write = cache_write.saturating_sub(p_write);
+    let d_out = output.saturating_sub(p_out);
+    TokenBucket {
+        input: d_raw.saturating_sub(d_cached),
+        cached_read: d_cached,
+        cache_write: d_write,
+        output: d_out,
     }
 }
 
@@ -776,6 +955,11 @@ fn scan_antigravity_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAc
         if !seen_providers.contains(&pid) {
             seen_providers.push(pid);
         }
+        let ts = v
+            .get("created_at")
+            .or_else(|| v.get("timestamp"))
+            .and_then(crate::civil_time::timestamp_secs);
+        acc.set_event_time(ts, file_mtime_secs(path));
         acc.record_usage("antigravity", "Antigravity", Some("google"), model, bucket);
         any_usage = true;
     }
@@ -851,9 +1035,12 @@ fn scan_opencode_db(db_path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAccu
         if bucket.total() == 0 {
             continue;
         }
-        if let Ok(ts_ms) = ts_str.trim().parse::<u64>() {
-            acc.note_timestamp_secs(ts_ms / 1000);
-        }
+        let ts_secs = ts_str.trim().parse::<u64>().ok().map(|ms| {
+            let secs = ms / 1000;
+            acc.note_timestamp_secs(secs);
+            secs
+        });
+        acc.set_event_time(ts_secs, None);
         let model = v.get("modelID").and_then(Value::as_str).unwrap_or("opencode");
         let prov_hint = v.get("providerID").and_then(Value::as_str);
         let pid = classify_provider(model, prov_hint);
@@ -873,26 +1060,116 @@ fn scan_opencode_db(db_path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAccu
 }
 
 pub fn scan_local_usage(window_raw: &str) -> UsageScanReport {
-    let started = Instant::now();
-    let window = ScanWindow::parse(window_raw);
     let now_secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let cutoff_secs = window.cutoff_unix_secs(now_secs);
-    let mut acc = ScanAccumulator::default();
+    let offset = crate::civil_time::local_offset_secs(now_secs as i64);
+    let home = home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    scan_usage_in(
+        &home,
+        &usage_history_path(),
+        window_raw,
+        now_secs,
+        offset,
+    )
+}
 
-    if let Some(home) = home_dir() {
+fn usage_history_path() -> PathBuf {
+    crate::metrics::app_support_dir().join("usage-days.json")
+}
+
+fn load_usage_history(path: &Path) -> UsageHistory {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return UsageHistory::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+fn save_usage_history(path: &Path, history: &UsageHistory) {
+    let Ok(json) = serde_json::to_string(history) else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = fs::create_dir_all(parent);
+        }
+    }
+    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
+    if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, path).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+}
+
+/// Past hours never shrink (a rotated log must not wipe yesterday). Hours of the
+/// current civil day are replaced by what this scan still sees for that source.
+fn merge_usage_history(stored: &mut UsageHistory, observed: &BTreeMap<String, StoredHour>, today: &str) {
+    for (key, hour) in observed {
+        let is_today = key.starts_with(today);
+        let slot = stored.hours.entry(key.clone()).or_default();
+        if is_today {
+            for (id, src) in &hour.sources {
+                slot.sources.insert(id.clone(), src.clone());
+            }
+            continue;
+        }
+        for (id, src) in &hour.sources {
+            match slot.sources.get_mut(id) {
+                None => {
+                    slot.sources.insert(id.clone(), src.clone());
+                }
+                Some(prev) => {
+                    prev.sessions = prev.sessions.max(src.sessions);
+                    if prev.name.is_empty() {
+                        prev.name = src.name.clone();
+                    }
+                    for (model, tok) in &src.models {
+                        prev.models.entry(model.clone()).or_default().max_with(tok);
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn hour_overlaps_window(key: &str, window: ScanWindow, now_secs: u64, offset_secs: i32) -> bool {
+    let Some(start) = crate::civil_time::hour_start_unix(key, offset_secs) else {
+        return false;
+    };
+    let start = start.max(0) as u64;
+    match window.cutoff_unix_secs(now_secs) {
+        None => start <= now_secs,
+        Some(cutoff) => start <= now_secs && start.saturating_add(3599) >= cutoff,
+    }
+}
+
+fn scan_usage_in(
+    home: &Path,
+    history_path: &Path,
+    window_raw: &str,
+    now_secs: u64,
+    offset_secs: i32,
+) -> UsageScanReport {
+    let started = Instant::now();
+    let window = ScanWindow::parse(window_raw);
+    let mut acc = ScanAccumulator {
+        offset_secs,
+        ..ScanAccumulator::default()
+    };
+
+    // Read every log still on disk. The window is applied to persisted hours so a
+    // file whose mtime moved past midnight does not take yesterday's tokens with it.
+    if home.exists() {
         let mut cc_files = Vec::new();
         collect_jsonl_files(&home.join(".claude").join("projects"), 4, &mut cc_files);
         for p in &cc_files {
-            scan_claude_code_file(p, cutoff_secs, &mut acc);
+            scan_claude_code_file(p, None, &mut acc);
         }
 
         let mut cx_files = Vec::new();
         collect_jsonl_files(&home.join(".codex").join("sessions"), 5, &mut cx_files);
         for p in &cx_files {
-            scan_codex_file(p, cutoff_secs, &mut acc);
+            scan_codex_file(p, None, &mut acc);
         }
 
         let brain_root = home.join(".gemini").join("antigravity").join("brain");
@@ -904,7 +1181,7 @@ pub fn scan_local_usage(window_raw: &str) -> UsageScanReport {
                     .join("logs")
                     .join("transcript.jsonl");
                 if transcript.is_file() {
-                    scan_antigravity_file(&transcript, cutoff_secs, &mut acc);
+                    scan_antigravity_file(&transcript, None, &mut acc);
                 }
             }
         }
@@ -914,10 +1191,71 @@ pub fn scan_local_usage(window_raw: &str) -> UsageScanReport {
             .join("share")
             .join("opencode")
             .join("opencode.db");
-        scan_opencode_db(&opencode_db, cutoff_secs, &mut acc);
+        scan_opencode_db(&opencode_db, None, &mut acc);
     }
 
-    finalize_report(acc, window, started.elapsed().as_millis() as u64)
+    let today = crate::civil_time::civil_day(now_secs as i64, offset_secs);
+    let mut history = load_usage_history(history_path);
+    merge_usage_history(&mut history, &acc.hours, &today);
+    history.v = 1;
+    save_usage_history(history_path, &history);
+
+    let selected: Vec<(String, StoredHour)> = history
+        .hours
+        .iter()
+        .filter(|(key, hour)| hour.total() > 0 && hour_overlaps_window(key, window, now_secs, offset_secs))
+        .map(|(k, h)| (k.clone(), h.clone()))
+        .collect();
+    let distinct_days = {
+        let mut days: BTreeSet<String> = BTreeSet::new();
+        for (key, _) in &selected {
+            if key.len() >= 10 {
+                days.insert(key[..10].to_string());
+            }
+        }
+        days.len() as u64
+    };
+
+    let mut report_acc = ScanAccumulator {
+        offset_secs,
+        seq_requests: acc.seq_requests,
+        seq_context_tokens: acc.seq_context_tokens,
+        carry_weighted: acc.carry_weighted,
+        tool_requests: acc.tool_requests,
+        multi_tool_requests: acc.multi_tool_requests,
+        own_results: acc.own_results,
+        own_carry: acc.own_carry,
+        own_context: acc.own_context,
+        ..ScanAccumulator::default()
+    };
+    for (key, hour) in &selected {
+        if let Some(start) = crate::civil_time::hour_start_unix(key, offset_secs) {
+            report_acc.note_timestamp_secs(start.max(0) as u64);
+        }
+        for (id, src) in &hour.sources {
+            let mut providers: Vec<&str> = Vec::new();
+            for (model, tok) in &src.models {
+                let bucket = tok.to_bucket();
+                if bucket.total() == 0 {
+                    continue;
+                }
+                let pid = classify_provider(model, None);
+                if !providers.contains(&pid) {
+                    providers.push(pid);
+                }
+                report_acc.record_usage(id, &src.name, None, model, bucket);
+            }
+            for _ in 0..src.sessions {
+                report_acc.record_session(id, &src.name, &providers);
+            }
+        }
+    }
+
+    let mut report = finalize_report(report_acc, window, started.elapsed().as_millis() as u64);
+    if distinct_days > 0 {
+        report.days_observed = distinct_days.clamp(1, window.max_window_days());
+    }
+    report
 }
 
 fn finalize_report(acc: ScanAccumulator, window: ScanWindow, scan_ms: u64) -> UsageScanReport {
@@ -933,9 +1271,8 @@ fn finalize_report(acc: ScanAccumulator, window: ScanWindow, scan_ms: u64) -> Us
         ScanWindow::D7 => crate::metrics::TimeWindow::D7,
         ScanWindow::D30 | ScanWindow::All => crate::metrics::TimeWindow::All,
     };
-    let ledger_events = crate::metrics::read_events_from_path(&crate::metrics::metrics_path());
-    let ledger_snap = crate::metrics::aggregate(
-        &ledger_events,
+    let ledger_snap = crate::metrics::snapshot_from_ledger(
+        &crate::metrics::metrics_path(),
         ledger_window,
         None,
         None,
@@ -1308,5 +1645,107 @@ mod tests {
         assert_eq!(rep.model_mix.len(), 6);
         let fresh: u64 = rep.model_mix.iter().map(|r| r.2).sum();
         assert_eq!(fresh, rep.providers[0].input_tokens);
+    }
+
+    #[test]
+    fn codex_counter_reset_at_midnight_keeps_the_previous_day() {
+        let dir = std::env::temp_dir().join(format!("airlock_usage_scan_cx_reset_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let file_path = dir.join("cx.jsonl");
+        let mut f = File::create(&file_path).unwrap();
+        writeln!(
+            f,
+            r#"{{"timestamp":"2026-12-17T23:30:00Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":10000,"cached_input_tokens":0,"output_tokens":100}}}}}}}}"#
+        )
+        .unwrap();
+        writeln!(
+            f,
+            r#"{{"timestamp":"2026-12-18T00:30:00Z","type":"event_msg","payload":{{"type":"token_count","info":{{"total_token_usage":{{"input_tokens":400,"cached_input_tokens":0,"output_tokens":20}}}}}}}}"#
+        )
+        .unwrap();
+        let mut acc = ScanAccumulator::default();
+        scan_codex_file(&file_path, None, &mut acc);
+        let _ = fs::remove_dir_all(&dir);
+        let prov = acc.providers.get("openai").unwrap();
+        assert_eq!(prov.tokens.input, 10400);
+        assert_eq!(prov.tokens.output, 120);
+        assert_eq!(acc.hours.len(), 2);
+    }
+
+    #[test]
+    fn usage_history_keeps_yesterday_after_the_log_is_gone() {
+        let root = std::env::temp_dir().join(format!("airlock_usage_hist_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let projects = home.join(".claude").join("projects").join("demo");
+        fs::create_dir_all(&projects).unwrap();
+        let history = root.join("usage-days.json");
+        let session = projects.join("s.jsonl");
+        fs::write(
+            &session,
+            "\
+{\"timestamp\":\"2026-12-17T23:30:00Z\",\"message\":{\"id\":\"m1\",\"model\":\"claude-sonnet\",\"usage\":{\"input_tokens\":1000,\"output_tokens\":10}}}\n\
+{\"timestamp\":\"2026-12-18T00:30:00Z\",\"message\":{\"id\":\"m2\",\"model\":\"claude-sonnet\",\"usage\":{\"input_tokens\":200,\"output_tokens\":5}}}\n",
+        )
+        .unwrap();
+        let now = crate::civil_time::parse_rfc3339_secs("2026-12-18T01:00:00Z").unwrap();
+        let first = scan_usage_in(&home, &history, "all", now, 0);
+        assert_eq!(first.total_input_tokens, 1200);
+        assert_eq!(first.days_observed, 2);
+
+        // UTC-8 puts 07:30Z and 08:30Z on different local days. Same UTC day must not collapse them.
+        fs::write(
+            &session,
+            "\
+{\"timestamp\":\"2026-12-18T07:30:00Z\",\"message\":{\"id\":\"z1\",\"model\":\"claude-sonnet\",\"usage\":{\"input_tokens\":10,\"output_tokens\":1}}}\n\
+{\"timestamp\":\"2026-12-18T08:30:00Z\",\"message\":{\"id\":\"z2\",\"model\":\"claude-sonnet\",\"usage\":{\"input_tokens\":20,\"output_tokens\":1}}}\n",
+        )
+        .unwrap();
+        let zoned_now = crate::civil_time::parse_rfc3339_secs("2026-12-18T09:00:00Z").unwrap();
+        let zoned = scan_usage_in(&home, &root.join("zoned.json"), "all", zoned_now, -8 * 3600);
+        assert_eq!(zoned.days_observed, 2);
+        assert_eq!(zoned.total_input_tokens, 30);
+
+        fs::remove_file(&session).unwrap();
+        let later = crate::civil_time::parse_rfc3339_secs("2026-12-19T12:00:00Z").unwrap();
+        let kept = scan_usage_in(&home, &history, "all", later, 0);
+        assert_eq!(kept.total_input_tokens, 1200, "yesterday must survive log rotation");
+        assert_eq!(kept.total_output_tokens, 15);
+        let recent = scan_usage_in(&home, &history, "24h", later, 0);
+        assert_eq!(recent.total_input_tokens, 0);
+
+        fs::create_dir_all(&projects).unwrap();
+        fs::write(
+            &session,
+            "{\"timestamp\":\"2026-12-19T11:00:00Z\",\"message\":{\"id\":\"m3\",\"model\":\"claude-sonnet\",\"usage\":{\"input_tokens\":50,\"output_tokens\":2}}}\n",
+        )
+        .unwrap();
+        let grown = scan_usage_in(&home, &history, "all", later, 0);
+        assert_eq!(grown.total_input_tokens, 1250);
+        let today = scan_usage_in(&home, &history, "24h", later, 0);
+        assert_eq!(today.total_input_tokens, 50);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn day_window_uses_event_time_not_file_mtime() {
+        let root = std::env::temp_dir().join(format!("airlock_usage_mtime_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let home = root.join("home");
+        let projects = home.join(".claude").join("projects").join("demo");
+        fs::create_dir_all(&projects).unwrap();
+        fs::write(
+            projects.join("s.jsonl"),
+            "\
+{\"timestamp\":\"2026-12-15T12:00:00Z\",\"message\":{\"id\":\"old\",\"model\":\"claude-sonnet\",\"usage\":{\"input_tokens\":9000,\"output_tokens\":1}}}\n\
+{\"timestamp\":\"2026-12-18T11:00:00Z\",\"message\":{\"id\":\"new\",\"model\":\"claude-sonnet\",\"usage\":{\"input_tokens\":40,\"output_tokens\":1}}}\n",
+        )
+        .unwrap();
+        let now = crate::civil_time::parse_rfc3339_secs("2026-12-18T12:00:00Z").unwrap();
+        let report = scan_usage_in(&home, &root.join("usage-days.json"), "24h", now, 0);
+        assert_eq!(report.total_input_tokens, 40);
+        let all = scan_usage_in(&home, &root.join("usage-days.json"), "all", now, 0);
+        assert_eq!(all.total_input_tokens, 9040);
+        let _ = fs::remove_dir_all(&root);
     }
 }

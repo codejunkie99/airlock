@@ -40,7 +40,7 @@ struct CommandHistory {
 final class AppState: ObservableObject {
     @Published var status: AirlockStatusPayload?
     @Published var doctorReport: DoctorReport?
-    @Published var selectedWindow: String = "24h"
+    @Published var selectedWindow: String = "all"
     @Published var history = CommandHistory()
     var requestedTab: CommandTab {
         get { history.current.tab }
@@ -66,6 +66,7 @@ final class AppState: ObservableObject {
     private static let widthKey = "airlock.pref.sidebarWidth"
     private static let pinsKey = "airlock.pref.pinnedProjectNames"
     private static let addedWorkspacesKey = "airlock.pref.addedWorkspaceFolders"
+    private static let windowKey = "airlock.pref.usageWindow"
 
     @Published var sidebarWidth = SidebarMetrics.defaultWidth {
         didSet {
@@ -268,6 +269,10 @@ final class AppState: ObservableObject {
         }
         pinnedProjects = defaults.stringArray(forKey: Self.pinsKey) ?? []
         addedWorkspaces = defaults.stringArray(forKey: Self.addedWorkspacesKey) ?? []
+        if let saved = defaults.string(forKey: Self.windowKey),
+           ["24h", "7d", "all"].contains(&saved.as_str()) {
+            selectedWindow = saved
+        }
         startPolling()
         startPricingEventMonitor()
         initialLoadTask = Task { [weak self] in
@@ -381,6 +386,9 @@ final class AppState: ObservableObject {
 
     func setWindow(_ window: String) {
         selectedWindow = window
+        if servicesEnabled {
+            UserDefaults.standard.set(window, forKey: Self.windowKey)
+        }
         windowRefreshTask?.cancel()
         windowRefreshTask = Task { [weak self] in
             await self?.refresh(force: true)

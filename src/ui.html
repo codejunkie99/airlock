@@ -1240,7 +1240,7 @@
   const initialPreset = normalizePresetId(storedPresetRaw);
 
   const st = {
-    win: lsGet("airlock_win", "24h"),
+    win: lsGet("airlock_win", "all"),
     chartMode: lsGet("airlock_chart", "data"),
     theme: lsGet("airlock_theme", "dark"),
     client: null,
@@ -1262,7 +1262,7 @@
     pollTimer: null
   };
 
-  if (!["24h", "7d", "all"].includes(st.win)) st.win = "24h";
+  if (!["24h", "7d", "all"].includes(st.win)) st.win = "all";
   if (!["data", "commands"].includes(st.chartMode)) st.chartMode = "data";
   if (!["dark", "light"].includes(st.theme)) st.theme = "dark";
 
