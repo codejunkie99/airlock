@@ -245,6 +245,59 @@ fn opencode_config_dir(homes: &HomePaths) -> PathBuf {
     homes.user_profile.join(".config").join("opencode")
 }
 
+/// Windsurf is no longer supported, but earlier builds added tokenmaxx to its MCP config and a
+/// `pre_run_command` hook. Uninstall and `agent disable windsurf` still remove both.
+fn legacy_windsurf_paths(homes: &HomePaths) -> [PathBuf; 2] {
+    let dir = homes.user_profile.join(".codeium").join("windsurf");
+    [dir.join("mcp_config.json"), dir.join("hooks.json")]
+}
+
+/// The legacy Windsurf files that still hold a tokenmaxx server or hook.
+fn legacy_windsurf_leftovers(homes: &HomePaths) -> Vec<PathBuf> {
+    let [config, hooks] = legacy_windsurf_paths(homes);
+    let has_server = read_json_object_or_empty(&config)
+        .ok()
+        .is_some_and(|v| json_get_path(&v, &["mcpServers", "airlock"]).is_some());
+    let has_hook = fs::read_to_string(&hooks).is_ok_and(|raw| raw.contains("hook windsurf"));
+    [(config, has_server), (hooks, has_hook)]
+        .into_iter()
+        .filter_map(|(path, present)| present.then_some(path))
+        .collect()
+}
+
+/// Removes tokenmaxx from Windsurf's MCP config and hooks, keeping everything else. Returns the files changed.
+fn remove_legacy_windsurf(homes: &HomePaths) -> Result<Vec<PathBuf>, String> {
+    let [config, hooks] = legacy_windsurf_paths(homes);
+    let mut removed = Vec::new();
+    if config.is_file() && remove_json_servers(&config, &["mcpServers"])? {
+        removed.push(config);
+    }
+    if hooks.is_file() && remove_windsurf_hook(&hooks)? {
+        removed.push(hooks);
+    }
+    Ok(removed)
+}
+
+fn remove_windsurf_hook(path: &Path) -> Result<bool, String> {
+    let mut root_val = read_json_object_or_empty(path)?;
+    let Some(events) = json_get_obj_path_mut(&mut root_val, &["hooks"]) else {
+        return Ok(false);
+    };
+    let Some(arr) = events.get_mut("pre_run_command").and_then(Value::as_array_mut) else {
+        return Ok(false);
+    };
+    let before = arr.len();
+    arr.retain(|h| !h.get("command").and_then(Value::as_str).is_some_and(|c| c.contains("hook windsurf")));
+    if arr.len() == before {
+        return Ok(false);
+    }
+    if arr.is_empty() {
+        events.remove("pre_run_command");
+    }
+    write_json_pretty(path, &root_val)?;
+    Ok(true)
+}
+
 /// Rule file tokenmaxx owns for OpenCode. It is loaded through the config's `instructions`
 /// array rather than a global `AGENTS.md`, because creating that file would turn off
 /// OpenCode's fallback to `~/.claude/CLAUDE.md`.
@@ -620,6 +673,11 @@ pub fn evaluate_pre_tool_use_hook(host: HookHost, stdin_json: &str) -> String {
 }
 
 pub fn run_hook(host_raw: &str) -> Result<HookOutcome, String> {
+    // Windsurf hooks left by earlier builds allow every command, so they never break Windsurf's
+    // terminal before uninstall or `agent disable windsurf` removes them.
+    if matches!(host_raw.trim().to_ascii_lowercase().as_str(), "windsurf" | "codeium") {
+        return Ok(HookOutcome { stdout: String::new(), stderr: None, exit_code: 0 });
+    }
     let host = HookHost::parse(host_raw)?;
     let mut input = String::new();
     let _ = std::io::stdin().read_to_string(&mut input);
@@ -835,6 +893,13 @@ pub fn disable_single_agent(agent_id: &str) -> Result<String, String> {
 }
 
 fn disable_single_agent_in(homes: &HomePaths, agent_id: &str) -> Result<String, String> {
+    if agent_id == "windsurf" {
+        let removed = remove_legacy_windsurf(homes)?;
+        if removed.is_empty() {
+            return Ok("windsurf was already unconfigured".to_string());
+        }
+        return Ok(removed.iter().map(|p| format!("removed from {}", p.display())).collect::<Vec<_>>().join("; "));
+    }
     let targets = detect_targets(homes);
     let matched: Vec<&AgentTarget> = targets.iter().filter(|t| t.id == agent_id).collect();
     if matched.is_empty() {
@@ -1755,6 +1820,25 @@ pub fn run_uninstall_with_paths(homes: &HomePaths, dry_run: bool) -> Result<Stri
                         }
                     }
                 }
+            }
+        }
+    }
+
+    let windsurf_leftovers = legacy_windsurf_leftovers(homes);
+    if !windsurf_leftovers.is_empty() {
+        out.push_str("\nWindsurf (no longer supported):\n");
+        if dry_run {
+            for path in &windsurf_leftovers {
+                out.push_str(&format!("  ✔ would remove airlock from {}\n", path.display()));
+            }
+        } else {
+            match remove_legacy_windsurf(homes) {
+                Ok(removed) => {
+                    for path in removed {
+                        out.push_str(&format!("  ✔ removed airlock from {}\n", path.display()));
+                    }
+                }
+                Err(e) => out.push_str(&format!("  ✗ failed: {e}\n")),
             }
         }
     }
@@ -3742,6 +3826,46 @@ mod tests {
         assert!(!is_hook_disabled_str(" 0 "));
         assert!(is_hook_disabled_str("1"));
         assert!(is_hook_disabled_str("true"));
+    }
+
+    #[test]
+    fn windsurf_leftovers_from_older_builds_stay_harmless_and_removable() {
+        let (base, homes) = temp_homes("legacy_windsurf");
+        let dir = homes.user_profile.join(".codeium").join("windsurf");
+        fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("mcp_config.json");
+        let hooks = dir.join("hooks.json");
+        let seed = || {
+            fs::write(&config, r#"{"mcpServers":{"airlock":{"command":"/x/airlock","args":["mcp"]},"other":{"command":"o"}}}"#).unwrap();
+            fs::write(
+                &hooks,
+                r#"{"hooks":{"pre_run_command":[{"command":"./windsurf-log.sh"},{"command":"/x/airlock hook windsurf","show_output":true}]}}"#,
+            )
+            .unwrap();
+        };
+
+        // A stale hook allows the command instead of failing on an unknown host.
+        let outcome = run_hook("windsurf").unwrap();
+        assert_eq!(outcome.exit_code, 0);
+        assert!(outcome.stderr.is_none());
+
+        seed();
+        let msg = disable_single_agent_in(&homes, "windsurf").unwrap();
+        assert!(msg.contains("mcp_config.json") && msg.contains("hooks.json"), "{msg}");
+        let cfg: Value = serde_json::from_str(&fs::read_to_string(&config).unwrap()).unwrap();
+        assert!(cfg["mcpServers"].get("airlock").is_none());
+        assert!(cfg["mcpServers"].get("other").is_some());
+        let h: Value = serde_json::from_str(&fs::read_to_string(&hooks).unwrap()).unwrap();
+        assert_eq!(h["hooks"]["pre_run_command"].as_array().unwrap().len(), 1);
+        assert_eq!(disable_single_agent_in(&homes, "windsurf").unwrap(), "windsurf was already unconfigured");
+
+        seed();
+        assert_eq!(legacy_windsurf_leftovers(&homes).len(), 2);
+        let un = run_uninstall_with_paths(&homes, false).unwrap();
+        assert!(un.contains("Windsurf (no longer supported)"), "{un}");
+        assert!(legacy_windsurf_leftovers(&homes).is_empty());
+
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

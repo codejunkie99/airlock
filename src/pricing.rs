@@ -1606,18 +1606,21 @@ impl PricingCatalog {
     /// Replaces each agent's list-price rate with the rate from the local model mix.
     /// Agents not tied to one provider (Cursor, OpenCode) use the mix across all agents.
     pub fn with_usage_mix(&self, rows: &[UsageMixRow]) -> PricingCatalog {
-        self.with_mix(rows, usage_mix_rate, "live fresh and cache rates")
+        self.with_mix(rows, usage_mix_rate, "live fresh and cache rates", true)
     }
 
     /// Replaces each agent's rate with its cache-read rate across the local model mix: what the
-    /// agent pays to re-read context it already sent. Agents with no priced cache reads keep their rate.
+    /// agent pays to re-read context it already sent. An agent tied to one provider never takes
+    /// another provider's cache price: with none priced for its own, it keeps its rate.
     pub fn with_cache_read_mix(&self, rows: &[UsageMixRow]) -> PricingCatalog {
-        self.with_mix(rows, cache_read_mix_rate, "live cache-read rates")
+        self.with_mix(rows, cache_read_mix_rate, "live cache-read rates", false)
     }
 
-    fn with_mix(&self, rows: &[UsageMixRow], mix_rate: MixRate, priced_at: &str) -> PricingCatalog {
+    /// `borrow_across_providers`: whether an agent tied to one provider falls back to the mix
+    /// across all agents when its own provider has nothing priced.
+    fn with_mix(&self, rows: &[UsageMixRow], mix_rate: MixRate, priced_at: &str, borrow_across_providers: bool) -> PricingCatalog {
         let mut out = self.clone();
-        let everything = mix_rate(self, rows, None);
+        let everything = mix_rate(self, rows, None).map(|r| (r, "Your model mix across all agents".to_string()));
         for tool in &mut out.tools {
             let own = match tool.id.as_str() {
                 "claude-code" | "claude-desktop" => Some(("Anthropic", "anthropic")),
@@ -1625,9 +1628,12 @@ impl PricingCatalog {
                 "antigravity" => Some(("Google", "google")),
                 _ => None,
             };
-            let picked = own
-                .and_then(|(name, id)| mix_rate(self, rows, Some(id)).map(|r| (r, format!("Your {name} model mix"))))
-                .or_else(|| everything.map(|r| (r, "Your model mix across all agents".to_string())));
+            let picked = match own {
+                Some((name, id)) => mix_rate(self, rows, Some(id))
+                    .map(|r| (r, format!("Your {name} model mix")))
+                    .or_else(|| everything.clone().filter(|_| borrow_across_providers)),
+                None => everything.clone(),
+            };
             if let Some(((rate, coverage), label)) = picked {
                 tool.usd_per_million = (rate * 10_000.0).round() / 10_000.0;
                 tool.derivation = format!("{label} · {priced_at} · {:.1}% of tokens priced", coverage * 100.0);
@@ -1818,6 +1824,21 @@ mod tests {
         assert_eq!(reads.tool_rate("cursor"), 0.5);
         // No local usage: every agent keeps the rate it had.
         assert_eq!(blended.with_cache_read_mix(&[]).tools, blended.tools);
+    }
+
+    #[test]
+    fn cache_read_mix_never_prices_an_agent_at_another_providers_cache_rate() {
+        let rows = vec![
+            ("anthropic".to_string(), "claude-opus-9-high".to_string(), 1_000_000, 8_000_000, 1_000_000),
+            // Google's cache-read price is not listed for this model.
+            ("google".to_string(), "gemini-9-pro".to_string(), 1_000_000, 9_000_000, 0),
+        ];
+        let blended = mix_catalog().with_usage_mix(&rows);
+        let reads = blended.with_cache_read_mix(&rows);
+        assert_eq!(reads.tool_rate("antigravity"), blended.tool_rate("antigravity"));
+        assert_ne!(reads.tool_rate("antigravity"), 0.5);
+        // Agents not tied to a provider still use the priced cache reads across all agents.
+        assert_eq!(reads.tool_rate("cursor"), 0.5);
     }
 
     #[test]
