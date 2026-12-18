@@ -6,8 +6,12 @@ body{margin:0;color:#101622;font:16px -apple-system,BlinkMacSystemFont,"Helvetic
 header{isolation:isolate;position:relative;text-align:center;padding:0 5%}
 nav,footer,.row,.brand,.primary{display:flex;align-items:center}
 nav,footer{max-width:1140px;margin:auto;height:84px;gap:34px;font-weight:500;font-size:15px}
-footer{flex-wrap:nowrap;white-space:nowrap}
+footer{flex-direction:column;align-items:stretch;white-space:normal;height:auto;gap:12px;padding:26px 0 36px}
 footer a{white-space:nowrap}
+footer .foot-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px}
+footer .foot-links .buy{margin-left:auto}
+footer .operator{margin:0;font-size:14px;font-weight:500;color:#445269;line-height:1.45}
+footer .operator a{color:#1260f8;text-decoration:underline;text-underline-offset:2px}
 .brand{margin-right:auto;font-size:23px;font-weight:750;letter-spacing:-1.2px;gap:10px}
 a{color:inherit;text-decoration:none}
 a:hover,summary:hover{color:#125cec}
@@ -113,7 +117,7 @@ form button{padding:4px 11px;font-size:22px}
 
 @media(max-width:800px){
  nav{gap:16px;height:70px;font-size:14px}
-footer{flex-wrap:wrap;white-space:normal;height:auto;gap:12px 22px;padding:18px 0 22px}
+footer{height:auto;gap:8px;padding:20px 0 28px}
 footer a{white-space:nowrap}
 nav .get{display:none}
 .brand{font-size:19px;gap:6px}
@@ -148,13 +152,25 @@ nav a.get.buy{padding:11px 21px;border-radius:30px;background:#101622;color:#fff
 @media(max-width:800px){
  nav a:not(.brand){padding:12px 0}
  .float{right:16px;bottom:calc(16px + env(safe-area-inset-bottom))}
- footer{display:grid;grid-template-columns:1fr 1fr;gap:4px 16px;padding:22px 0 28px}
- footer .brand{grid-column:1/-1;margin-bottom:6px}
- footer a:not(.brand){padding:10px 0}
- footer .buy{gap:.3em}
+ footer{padding:22px 0 28px}
+ footer .foot-id{flex-direction:column;align-items:flex-start;gap:4px}
+ footer .foot-links{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+ footer .foot-links a{padding:10px 0}
+ footer .foot-links .buy{margin-left:0;gap:.3em}
  summary{padding:18px 0}
 }
 @media(max-width:400px){
  nav{gap:13px;font-size:13.5px}
  .brand{font-size:17px}
 }
+
+.legal h1{font-size:clamp(40px,5.4vw,64px)}
+.legal h2{font-size:22px;letter-spacing:-.03em;margin:34px 0 8px;line-height:1.25}
+.legal h2+p,.legal p,.legal li{max-width:680px}
+.legal h2+p{margin:0 0 12px}
+.legal .lead{margin-bottom:18px}
+.legal .updated{margin:0 0 18px;font-size:14px;color:#5b6b82}
+.legal ul{margin:8px 0 0;padding-left:20px}
+.legal li{padding:4px 0}
+.legal section a{color:#1260f8;text-decoration:underline;text-underline-offset:2px}
+.legal .policy{max-width:680px;margin:8px 0 0;padding:16px 18px;border:1px solid #dae3ef;border-radius:16px;background:#f5f8fc;color:#101622}
