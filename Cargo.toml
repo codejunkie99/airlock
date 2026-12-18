@@ -1,6 +1,6 @@
 [package]
 name = "airlock"
-version = "1.0.0"
+version = "1.0.7"
 edition = "2021"
 license = "MIT"
 description = "tokenmaxx: macOS AI agent firewall, real-time secret scrubber, token-saving command runner, and MCP server"
@@ -39,6 +39,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_JobObjects",
     "Win32_System_Pipes",
     "Win32_System_Threading",
+    "Win32_System_Time",
 ] }
 
 [target.'cfg(unix)'.dependencies]

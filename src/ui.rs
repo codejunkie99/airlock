@@ -114,6 +114,7 @@ pub fn start_ui_server_background(
 }
 
 fn find_chromium_app_browser() -> Option<PathBuf> {
+    #[cfg_attr(all(not(windows), not(target_os = "macos")), allow(unused_mut))]
     let mut candidates: Vec<PathBuf> = Vec::new();
     #[cfg(windows)]
     {
@@ -551,13 +552,12 @@ fn handle_connection(stream: &mut TcpStream, state: &UiServerState) {
                 .store(metrics::now_unix_ms(), Ordering::Relaxed);
             state.goodbye_ms.store(0, Ordering::Relaxed);
             let params = parse_query(query_str);
-            let window = TimeWindow::parse(params.get("window").map(String::as_str).unwrap_or("24h"));
+            let window = TimeWindow::parse(params.get("window").map(String::as_str).unwrap_or("all"));
             let client = params.get("client").map(String::as_str);
             let project = params.get("project").map(String::as_str);
-            let events = metrics::read_events_from_path(&state.ledger_path);
             let agents = install::inspect_agent_status();
-            let snap = metrics::aggregate(
-                &events,
+            let snap = metrics::snapshot_from_ledger(
+                &state.ledger_path,
                 window,
                 client,
                 project,

@@ -1,5 +1,6 @@
 mod approval_ipc;
 mod builtins_code;
+mod civil_time;
 mod builtins_text;
 mod checkpoint;
 mod diff;
@@ -380,8 +381,8 @@ enum Commands {
     },
     /// Print instant measured efficiency & health summary from the local ledger
     Stats {
-        /// Rolling window: 24h, 7d, or all
-        #[arg(long, default_value = "24h")]
+        /// Rolling window: 24h, 7d, or all. All keeps every local day.
+        #[arg(long, default_value = "all")]
         window: String,
         /// Output machine-readable JSON snapshot
         #[arg(long)]
@@ -413,8 +414,8 @@ enum Commands {
     },
     /// Combined machine-readable status snapshot for tokenmaxx.app
     Status {
-        /// Rolling window: 24h, 7d, or all
-        #[arg(long, default_value = "24h")]
+        /// Rolling window: 24h, 7d, or all. All keeps every local day.
+        #[arg(long, default_value = "all")]
         window: String,
         /// Output JSON
         #[arg(long)]
@@ -1500,10 +1501,9 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
             service.waiting().await?;
         }
         Commands::Stats { window, json } => {
-            let events = metrics::read_events_from_path(&metrics::metrics_path());
             let agents = install::inspect_agent_status();
-            let snap = metrics::aggregate(
-                &events,
+            let snap = metrics::snapshot_from_ledger(
+                &metrics::metrics_path(),
                 metrics::TimeWindow::parse(&window),
                 None,
                 None,
@@ -1520,11 +1520,10 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
             ui::run_ui_server(port, no_open, browser, None)?;
         }
         Commands::Status { window, json } => {
-            let events = metrics::read_events_from_path(&metrics::metrics_path());
             let agents_brief = install::inspect_agent_status();
             let agents_detail = install::inspect_agent_details();
-            let snap = metrics::aggregate(
-                &events,
+            let snap = metrics::snapshot_from_ledger(
+                &metrics::metrics_path(),
                 metrics::TimeWindow::parse(&window),
                 None,
                 None,

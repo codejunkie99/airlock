@@ -2,10 +2,13 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
-use std::ffi::{CStr, CString, OsStr, OsString};
+#[cfg(target_os = "macos")]
+use std::ffi::{CStr, CString};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::hash::{Hash, Hasher};
 use std::io::Read;
+#[cfg(target_os = "macos")]
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::io::FromRawFd;
@@ -636,19 +639,27 @@ pub fn run_external_with_options<R: Read + Send + 'static>(
 
 /// Inspects the Unix filesystem hosting `path` (mount point, fs type, is_apfs).
 pub fn inspect_volume(path: &Path) -> Option<(String, String, bool)> {
-    let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
-    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
-    if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } != 0 {
-        return None;
+    #[cfg(target_os = "macos")]
+    {
+        let c_path = CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } != 0 {
+            return None;
+        }
+        let mount_point = unsafe { CStr::from_ptr(stat.f_mntonname.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
+        let fs_type = unsafe { CStr::from_ptr(stat.f_fstypename.as_ptr()) }
+            .to_string_lossy()
+            .into_owned();
+        let is_apfs = fs_type.eq_ignore_ascii_case("apfs");
+        Some((mount_point, fs_type, is_apfs))
     }
-    let mount_point = unsafe { CStr::from_ptr(stat.f_mntonname.as_ptr()) }
-        .to_string_lossy()
-        .into_owned();
-    let fs_type = unsafe { CStr::from_ptr(stat.f_fstypename.as_ptr()) }
-        .to_string_lossy()
-        .into_owned();
-    let is_apfs = fs_type.eq_ignore_ascii_case("apfs");
-    Some((mount_point, fs_type, is_apfs))
+    #[cfg(not(target_os = "macos"))]
+    {
+        // Linux `statfs` does not carry the mount name the way macOS does.
+        Some((path.display().to_string(), "unknown".to_string(), false))
+    }
 }
 
 /// Terminates a running process group immediately (used by `session.rs` and timeout paths).
