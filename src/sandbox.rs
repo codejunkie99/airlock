@@ -253,6 +253,7 @@ pub fn wrap_for_sandbox(
 }
 
 /// `OsString`-preserving variant of `wrap_for_sandbox` used by `runner_unix`.
+#[cfg(not(windows))]
 pub fn wrap_for_sandbox_os(
     program: &Path,
     args: &[OsString],
