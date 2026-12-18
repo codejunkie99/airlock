@@ -114,6 +114,7 @@ Replace `<AIRLOCK_BIN>` with an absolute binary path (for example `/Users/<you>/
 | **Claude Desktop** | `~/Library/Application Support/Claude/claude_desktop_config.json` | Project / Custom Instructions |
 | **Cursor** | `~/.cursor/mcp.json` or `.cursor/mcp.json` | `.cursor/rules/airlock.mdc` or `AGENTS.md` |
 | **Codex CLI** | `~/.codex/config.toml` *(TOML below)* | `~/.codex/AGENTS.md` or `AGENTS.md` |
+| **OpenCode** | `~/.config/opencode/opencode.json` *(JSON below)*, or `opencode mcp add airlock --global -- "<AIRLOCK_BIN>" mcp` | `~/.config/opencode/airlock.md`, listed in the config's `instructions` |
 
 Standard JSON clients (add `"--root", "/path/to/repo"` to `args` to fence built-ins):
 
@@ -134,6 +135,22 @@ Codex CLI (`~/.codex/config.toml`):
 [mcp_servers.airlock]
 command = "<AIRLOCK_BIN>"
 args = ["mcp"]
+```
+
+OpenCode (`~/.config/opencode/opencode.json`):
+
+```json
+{
+  "mcp": {
+    "servers": {
+      "airlock": {
+        "type": "local",
+        "command": ["<AIRLOCK_BIN>", "mcp"]
+      }
+    }
+  },
+  "instructions": ["/Users/<you>/.config/opencode/airlock.md"]
+}
 ```
 
 ---
