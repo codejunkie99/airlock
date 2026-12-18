@@ -270,7 +270,7 @@ final class AppState: ObservableObject {
         pinnedProjects = defaults.stringArray(forKey: Self.pinsKey) ?? []
         addedWorkspaces = defaults.stringArray(forKey: Self.addedWorkspacesKey) ?? []
         if let saved = defaults.string(forKey: Self.windowKey),
-           ["24h", "7d", "all"].contains(&saved.as_str()) {
+           ["24h", "7d", "all"].contains(saved) {
             selectedWindow = saved
         }
         startPolling()
