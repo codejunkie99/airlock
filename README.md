@@ -2,7 +2,7 @@
 
 **Local AI-agent firewall, secret vault, APFS rewind engine, universal MCP proxy, and fast 3-tool MCP runner for Apple Silicon macOS.**
 
-tokenmaxx sits between your AI coding agents (Claude Code, Cursor, Antigravity, Codex, Claude Desktop, and Windsurf) and your Mac. It combines a native SwiftUI menu bar app (`tokenmaxx.app`) with a single compiled Rust engine (`airlock`) to inspect commands, sandbox subprocesses in the macOS kernel, scrub credentials before they reach models, rewind workspace mutations, and speed up local tool calls.
+tokenmaxx sits between your AI coding agents (Claude Code, Cursor, Antigravity, Codex, Claude Desktop, and OpenCode) and your Mac. It combines a native SwiftUI menu bar app (`tokenmaxx.app`) with a single compiled Rust engine (`airlock`) to inspect commands, sandbox subprocesses in the macOS kernel, scrub credentials before they reach models, rewind workspace mutations, and speed up local tool calls.
 
 ---
 
@@ -56,7 +56,7 @@ Restart your agent (or reload MCP servers) after enabling tokenmaxx. To remove t
 | `airlock mcp [--root <dir>]` | Start the 3-tool stdio MCP server (`run`, `run_batch`, `session`) |
 | `airlock proxy --name <name> -- <cmd...>` | Run a transparent stdio MCP firewall, scrubber, and inspector proxy |
 | `airlock mcp-servers <list\|wrap\|unwrap>` | Discover and proxy-wrap third-party MCP servers across agents |
-| `airlock hook <host>` | Evaluate native shell `PreToolUse` hooks (`antigravity`, `claude-code`, `cursor`, `codex`, `windsurf`) |
+| `airlock hook <host>` | Evaluate native shell `PreToolUse` hooks (`antigravity`, `claude-code`, `cursor`, `codex`) |
 | `airlock checkpoint <list\|create\|diff\|rewind>` | Manage zero-copy APFS workspace snapshots and one-click rewind |
 | `airlock vault <list\|set\|delete>` | Store and manage macOS Keychain Ghost Secrets (reads values via stdin only) |
 | `airlock policy <get\|set\|init-repo>` | Read or update firewall posture, guards, roots, and repo `airlock.toml` |
@@ -121,8 +121,12 @@ The engine prices savings from your own model mix without these services.
 Every pricing sync, and once an hour while the app runs, it rescans the last
 30 days of agent logs and weights each model's live fresh-input, cache-read
 and cache-write prices by the tokens actually used. Cache prices a source
-does not list are left out instead of guessed. The services below add
-OpenCode usage.
+does not list are left out instead of guessed. Trimmed output is priced at
+that blend: it would have been sent once and re-read until the agent
+compacts. A request saved by batching only re-reads context the agent
+already sent, so it is priced at the agent's cache-read rate. All Tools adds
+up each agent's dollars at its own rates. The services below add OpenCode
+usage.
 
 The app and `airlock` keep their own model prices in sync with LiteLLM's
 price map, covering chat models from every provider it lists. models.dev

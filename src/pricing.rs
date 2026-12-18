@@ -153,7 +153,7 @@ impl PricingCatalog {
             "cursor" => "cursor",
             "codex" | "gpt-5" | "gpt5" | "gpt-4o" => "codex",
             "antigravity" | "gemini-pro" | "gemini" => "antigravity",
-            "windsurf" => "windsurf",
+            "opencode" => "opencode",
             "claude-opus" | "opus" => {
                 // Preserve exact legacy Opus pricing if an older policy explicitly selected it
                 if let Some(m) = self
@@ -173,7 +173,7 @@ impl PricingCatalog {
         self.tools
             .first()
             .map(|t| t.usd_per_million)
-            .unwrap_or(2.30)
+            .unwrap_or(2.45)
     }
 
     pub fn lookup_model_rates(
@@ -297,6 +297,7 @@ pub fn load_catalog_from(path: &Path) -> PricingCatalog {
     if cat.tools.is_empty() {
         cat.tools = embedded_baseline_catalog().tools;
     }
+    normalize_tools(&mut cat.tools);
     if cat.models.is_empty() {
         cat.models = embedded_baseline_catalog().models;
     }
@@ -352,13 +353,17 @@ fn with_catalog<R>(f: impl FnOnce(&PricingCatalog) -> R) -> R {
     f(&load_catalog())
 }
 
-pub fn tool_usd_per_million(preset: &str) -> f64 {
-    live_catalog().tool_rate(preset)
-}
-
 /// The synced catalog with each agent's rate replaced by the local model mix, when one exists.
 pub fn live_catalog() -> PricingCatalog {
     load_catalog().with_usage_mix(&load_usage_mix_from(&usage_mix_path()))
+}
+
+/// The live catalog and the same agents at their cache-read rates (see `with_cache_read_mix`).
+pub fn live_catalog_and_cache_reads() -> (PricingCatalog, PricingCatalog) {
+    let rows = load_usage_mix_from(&usage_mix_path());
+    let live = load_catalog().with_usage_mix(&rows);
+    let reads = live.with_cache_read_mix(&rows);
+    (live, reads)
 }
 
 pub fn lookup_model_rates(raw_model: &str, provider_id: &str) -> (DynamicModelRates, bool) {
@@ -1031,18 +1036,11 @@ fn derive_tool_rates(
     // Cursor: 50/50 Anthropic + OpenAI coding blend
     let cursor_rate = round_nickel((claude_rate + codex_rate) * 0.5);
 
-    // Windsurf: standard-tier blend across Anthropic, Google, and OpenAI
-    let standard_anthropic = latest_sonnet.unwrap_or(claude_rate);
-    let standard_google = latest_google_fast.unwrap_or(antigravity_rate);
-    let standard_openai = codex_rate;
-    let windsurf_rate = round_nickel((standard_anthropic + standard_google + standard_openai) / 3.0);
-
     // All Tools: cross-tool average
-    let all_tools_rate = round_nickel(
-        (claude_rate + cursor_rate + antigravity_rate + codex_rate + windsurf_rate) / 5.0,
-    );
+    let all_tools_rate =
+        round_nickel((claude_rate + cursor_rate + antigravity_rate + codex_rate) / 4.0);
 
-    vec![
+    let mut tools = vec![
         ToolPricingEntry {
             id: "all-tools".to_string(),
             name: "All Tools".to_string(),
@@ -1085,14 +1083,43 @@ fn derive_tool_rates(
             usd_per_million: claude_rate,
             derivation: "Anthropic flagship tier".to_string(),
         },
-        ToolPricingEntry {
-            id: "windsurf".to_string(),
-            name: "Windsurf".to_string(),
-            short_name: "Windsurf".to_string(),
-            usd_per_million: windsurf_rate,
-            derivation: "Multi-provider standard blend".to_string(),
-        },
-    ]
+    ];
+    normalize_tools(&mut tools);
+    tools
+}
+
+/// The pricing picker's order: All Tools, then the agents in the order the Agents tab lists them.
+const TOOL_ORDER: [&str; 7] = ["all-tools", "antigravity", "claude-code", "claude-desktop", "cursor", "codex", "opencode"];
+
+/// Keeps the tools to the agents tokenmaxx connects, in the Agents tab's order. Catalogs
+/// saved by older builds still list Windsurf and have no OpenCode, which runs any provider.
+fn normalize_tools(tools: &mut Vec<ToolPricingEntry>) {
+    tools.retain(|t| TOOL_ORDER.contains(&t.id.as_str()));
+    if !tools.iter().any(|t| t.id == "opencode") {
+        let blend = tools.iter().find(|t| t.id == "all-tools").map_or(2.45, |t| t.usd_per_million);
+        tools.push(ToolPricingEntry {
+            id: "opencode".to_string(),
+            name: "OpenCode".to_string(),
+            short_name: "OpenCode".to_string(),
+            usd_per_million: blend,
+            derivation: "Blended across all coding tools".to_string(),
+        });
+    }
+    tools.sort_by_key(|t| TOOL_ORDER.iter().position(|id| *id == t.id));
+}
+
+/// The agent whose activity a pricing preset shows; `None` for All Tools. Older saved
+/// presets named a model rather than an agent.
+pub fn preset_agent(preset: &str) -> Option<&'static str> {
+    match preset.trim().to_ascii_lowercase().as_str() {
+        "claude-code" | "claude-sonnet" | "sonnet" | "claude-opus" | "opus" => Some("claude-code"),
+        "claude-desktop" => Some("claude-desktop"),
+        "cursor" => Some("cursor"),
+        "codex" | "gpt-5" | "gpt5" | "gpt-4o" => Some("codex"),
+        "antigravity" | "gemini-pro" | "gemini" => Some("antigravity"),
+        "opencode" => Some("opencode"),
+        _ => None,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1372,12 +1399,12 @@ pub fn embedded_baseline_catalog() -> PricingCatalog {
         );
     }
 
-    let tools = vec![
+    let mut tools = vec![
         ToolPricingEntry {
             id: "all-tools".to_string(),
             name: "All Tools".to_string(),
             short_name: "All Tools".to_string(),
-            usd_per_million: 2.30,
+            usd_per_million: 2.45,
             derivation: "Blended across all coding tools".to_string(),
         },
         ToolPricingEntry {
@@ -1415,14 +1442,8 @@ pub fn embedded_baseline_catalog() -> PricingCatalog {
             usd_per_million: 3.00,
             derivation: "Anthropic flagship tier".to_string(),
         },
-        ToolPricingEntry {
-            id: "windsurf".to_string(),
-            name: "Windsurf".to_string(),
-            short_name: "Windsurf".to_string(),
-            usd_per_million: 1.85,
-            derivation: "Multi-provider standard blend".to_string(),
-        },
     ];
+    normalize_tools(&mut tools);
 
     PricingCatalog {
         schema_version: 1,
@@ -1559,12 +1580,47 @@ fn usage_mix_rate(catalog: &PricingCatalog, rows: &[UsageMixRow], provider: Opti
     (priced > 0.0).then(|| (cost / priced, priced / total))
 }
 
+/// Cost per million cache-read tokens across one provider's models (or all of them), weighted
+/// by how many cache reads each model served. Only listed cache-read prices count.
+/// Returns the rate and the share of cache reads that had a real price.
+fn cache_read_mix_rate(catalog: &PricingCatalog, rows: &[UsageMixRow], provider: Option<&str>) -> Option<(f64, f64)> {
+    let (mut cost, mut priced, mut total) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (group, model, _, reads, _) in rows {
+        if provider.is_some_and(|want| want != group) {
+            continue;
+        }
+        let reads = *reads as f64;
+        total += reads;
+        let (rates, matched) = catalog.lookup_model_rates(model, group);
+        if matched && rates.cache_read_quoted {
+            cost += reads * rates.cached_read_per_m;
+            priced += reads;
+        }
+    }
+    (priced > 0.0).then(|| (cost / priced, priced / total))
+}
+
+type MixRate = fn(&PricingCatalog, &[UsageMixRow], Option<&str>) -> Option<(f64, f64)>;
+
 impl PricingCatalog {
     /// Replaces each agent's list-price rate with the rate from the local model mix.
-    /// Agents without their own logs (Cursor, Windsurf) use the mix across all agents.
+    /// Agents not tied to one provider (Cursor, OpenCode) use the mix across all agents.
     pub fn with_usage_mix(&self, rows: &[UsageMixRow]) -> PricingCatalog {
+        self.with_mix(rows, usage_mix_rate, "live fresh and cache rates", true)
+    }
+
+    /// Replaces each agent's rate with its cache-read rate across the local model mix: what the
+    /// agent pays to re-read context it already sent. An agent tied to one provider never takes
+    /// another provider's cache price: with none priced for its own, it keeps its rate.
+    pub fn with_cache_read_mix(&self, rows: &[UsageMixRow]) -> PricingCatalog {
+        self.with_mix(rows, cache_read_mix_rate, "live cache-read rates", false)
+    }
+
+    /// `borrow_across_providers`: whether an agent tied to one provider falls back to the mix
+    /// across all agents when its own provider has nothing priced.
+    fn with_mix(&self, rows: &[UsageMixRow], mix_rate: MixRate, priced_at: &str, borrow_across_providers: bool) -> PricingCatalog {
         let mut out = self.clone();
-        let everything = usage_mix_rate(self, rows, None);
+        let everything = mix_rate(self, rows, None).map(|r| (r, "Your model mix across all agents".to_string()));
         for tool in &mut out.tools {
             let own = match tool.id.as_str() {
                 "claude-code" | "claude-desktop" => Some(("Anthropic", "anthropic")),
@@ -1572,15 +1628,15 @@ impl PricingCatalog {
                 "antigravity" => Some(("Google", "google")),
                 _ => None,
             };
-            let picked = own
-                .and_then(|(name, id)| usage_mix_rate(self, rows, Some(id)).map(|r| (r, format!("Your {name} model mix"))))
-                .or_else(|| everything.map(|r| (r, "Your model mix across all agents".to_string())));
+            let picked = match own {
+                Some((name, id)) => mix_rate(self, rows, Some(id))
+                    .map(|r| (r, format!("Your {name} model mix")))
+                    .or_else(|| everything.clone().filter(|_| borrow_across_providers)),
+                None => everything.clone(),
+            };
             if let Some(((rate, coverage), label)) = picked {
                 tool.usd_per_million = (rate * 10_000.0).round() / 10_000.0;
-                tool.derivation = format!(
-                    "{label} · live fresh and cache rates · {:.1}% of tokens priced",
-                    coverage * 100.0
-                );
+                tool.derivation = format!("{label} · {priced_at} · {:.1}% of tokens priced", coverage * 100.0);
             }
         }
         out
@@ -1628,8 +1684,44 @@ mod tests {
         assert_eq!(by_id["codex"], 2.00);
         assert_eq!(by_id["antigravity"], 2.25);
         assert_eq!(by_id["cursor"], 2.50);
-        assert_eq!(by_id["windsurf"], 1.85);
-        assert_eq!(by_id["all-tools"], 2.30);
+        assert_eq!(by_id["all-tools"], 2.45);
+        assert_eq!(by_id["opencode"], 2.45);
+        let ids: Vec<&str> = parsed.tools.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, TOOL_ORDER);
+    }
+
+    #[test]
+    fn saved_catalog_from_older_build_drops_windsurf_and_gains_opencode() {
+        let dir = std::env::temp_dir().join(format!("airlock_tools_{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("pricing.json");
+        let mut old = embedded_baseline_catalog();
+        old.tools.retain(|t| t.id != "opencode");
+        old.tools.reverse();
+        old.tools.push(ToolPricingEntry {
+            id: "windsurf".to_string(),
+            name: "Windsurf".to_string(),
+            short_name: "Windsurf".to_string(),
+            usd_per_million: 1.85,
+            derivation: "Multi-provider standard blend".to_string(),
+        });
+        fs::write(&path, serde_json::to_string(&old).unwrap()).unwrap();
+
+        let cat = load_catalog_from(&path);
+        let ids: Vec<&str> = cat.tools.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, TOOL_ORDER);
+        assert_eq!(cat.tool_rate("opencode"), cat.tool_rate("all-tools"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn presets_name_the_agent_they_show() {
+        assert_eq!(preset_agent("all-tools"), None);
+        assert_eq!(preset_agent("windsurf"), None);
+        assert_eq!(preset_agent("Claude-Code"), Some("claude-code"));
+        assert_eq!(preset_agent("opus"), Some("claude-code"));
+        assert_eq!(preset_agent("gemini-pro"), Some("antigravity"));
+        assert_eq!(preset_agent("opencode"), Some("opencode"));
     }
 
     #[test]
@@ -1720,6 +1812,33 @@ mod tests {
     fn usage_mix_keeps_synced_rates_without_local_usage() {
         let cat = mix_catalog();
         assert_eq!(cat.with_usage_mix(&[]).tools, cat.tools);
+    }
+
+    #[test]
+    fn cache_read_mix_prices_agents_at_what_a_re_read_costs() {
+        let rows = vec![("anthropic".to_string(), "claude-opus-9-high".to_string(), 1_000_000, 8_000_000, 1_000_000)];
+        let blended = mix_catalog().with_usage_mix(&rows);
+        let reads = blended.with_cache_read_mix(&rows);
+        // Cache reads are $0.50/M against the $1.525/M blend of fresh, read and write tokens.
+        assert_eq!(reads.tool_rate("claude-code"), 0.5);
+        assert_eq!(reads.tool_rate("cursor"), 0.5);
+        // No local usage: every agent keeps the rate it had.
+        assert_eq!(blended.with_cache_read_mix(&[]).tools, blended.tools);
+    }
+
+    #[test]
+    fn cache_read_mix_never_prices_an_agent_at_another_providers_cache_rate() {
+        let rows = vec![
+            ("anthropic".to_string(), "claude-opus-9-high".to_string(), 1_000_000, 8_000_000, 1_000_000),
+            // Google's cache-read price is not listed for this model.
+            ("google".to_string(), "gemini-9-pro".to_string(), 1_000_000, 9_000_000, 0),
+        ];
+        let blended = mix_catalog().with_usage_mix(&rows);
+        let reads = blended.with_cache_read_mix(&rows);
+        assert_eq!(reads.tool_rate("antigravity"), blended.tool_rate("antigravity"));
+        assert_ne!(reads.tool_rate("antigravity"), 0.5);
+        // Agents not tied to a provider still use the priced cache reads across all agents.
+        assert_eq!(reads.tool_rate("cursor"), 0.5);
     }
 
     #[test]

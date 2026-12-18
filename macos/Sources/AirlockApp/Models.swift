@@ -419,9 +419,12 @@ struct DashboardSnapshot: Codable, Sendable {
     let byProject: [ProjectRow]
     let alerts: [DiagnosticAlert]
     let recent: [MetricEvent]
+    /// The agent the engine narrowed these numbers to (the overview's tool picker); nil for All Tools.
+    var clientFilter: String? = nil
 
     enum CodingKeys: String, CodingKey {
         case window, totals, buckets, alerts, recent
+        case clientFilter = "client_filter"
         case nowMs = "now_ms"
         case totalLedgerEvents = "total_ledger_events"
         case filteredEvents = "filtered_events"

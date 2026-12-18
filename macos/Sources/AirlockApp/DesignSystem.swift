@@ -1142,12 +1142,12 @@ struct PixelAgentMark: View {
                 false, true,  false,
                 true,  false, true
             ] // 5 lit
-        case "windsurf":
+        case "opencode":
             return [
                 true,  true,  true,
-                true,  true,  true,
-                false, true,  false
-            ] // 7 lit
+                true,  false, true,
+                true,  true,  true
+            ] // 8 lit
         default:
             let hash = fnv1a64(agentId.lowercased())
             var grid = Array(repeating: false, count: 9)
@@ -1181,8 +1181,8 @@ struct PixelAgentMark: View {
             return SoftTone.purple.vivid
         case "codex", "codex cli":
             return AirlockTheme.chartTeal
-        case "windsurf":
-            return AirlockTheme.chartCyan
+        case "opencode":
+            return AirlockTheme.chartPink
         default:
             let palette: [Color] = [
                 SoftTone.purple.vivid,

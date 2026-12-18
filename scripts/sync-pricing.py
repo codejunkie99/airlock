@@ -87,17 +87,17 @@ def derive_tools(
     )
     codex_rate = round_nickel(latest_o_code or 2.00)
     cursor_rate = round_nickel((claude_rate + codex_rate) * 0.5)
-    windsurf_rate = round_nickel(((latest_sonnet or claude_rate) + (latest_g_fast or antigravity_rate) + codex_rate) / 3.0)
-    all_tools_rate = round_nickel((claude_rate + cursor_rate + antigravity_rate + codex_rate + windsurf_rate) / 5.0)
+    all_tools_rate = round_nickel((claude_rate + cursor_rate + antigravity_rate + codex_rate) / 4.0)
 
+    # Same agents and order as the app's Agents tab (src/pricing.rs TOOL_ORDER).
     return [
         {"id": "all-tools", "name": "All Tools", "short_name": "All Tools", "usd_per_million": all_tools_rate, "derivation": "Blended across all coding tools"},
+        {"id": "antigravity", "name": "Antigravity", "short_name": "Antigravity", "usd_per_million": antigravity_rate, "derivation": "Google Gemini coding tier"},
         {"id": "claude-code", "name": "Claude Code", "short_name": "Claude Code", "usd_per_million": claude_rate, "derivation": "Anthropic flagship coding tier"},
+        {"id": "claude-desktop", "name": "Claude Desktop", "short_name": "Claude", "usd_per_million": claude_rate, "derivation": "Anthropic flagship tier"},
         {"id": "cursor", "name": "Cursor", "short_name": "Cursor", "usd_per_million": cursor_rate, "derivation": "Anthropic + OpenAI coding blend"},
         {"id": "codex", "name": "Codex", "short_name": "Codex", "usd_per_million": codex_rate, "derivation": "OpenAI flagship coding tier"},
-        {"id": "antigravity", "name": "Antigravity", "short_name": "Antigravity", "usd_per_million": antigravity_rate, "derivation": "Google Gemini coding tier"},
-        {"id": "claude-desktop", "name": "Claude Desktop", "short_name": "Claude", "usd_per_million": claude_rate, "derivation": "Anthropic flagship tier"},
-        {"id": "windsurf", "name": "Windsurf", "short_name": "Windsurf", "usd_per_million": windsurf_rate, "derivation": "Multi-provider standard blend"},
+        {"id": "opencode", "name": "OpenCode", "short_name": "OpenCode", "usd_per_million": all_tools_rate, "derivation": "Blended across all coding tools"},
     ]
 
 

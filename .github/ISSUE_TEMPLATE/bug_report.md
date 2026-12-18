@@ -15,7 +15,7 @@ A concise description of what happened vs. what you expected.
 
 ## Environment & `airlock doctor`
 - **macOS version & chip:** (e.g., macOS 15.x, Apple M3 Pro)
-- **AI client (if MCP/hook):** (e.g., Claude Code, Claude Desktop, Antigravity, Cursor, Windsurf, Codex CLI, ZCode, DSH)
+- **AI client (if MCP/hook):** (e.g., Claude Code, Claude Desktop, Antigravity, Cursor, Codex CLI, OpenCode, ZCode, DSH)
 - **`airlock --version`:**
 
 <details>
