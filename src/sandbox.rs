@@ -298,8 +298,10 @@ mod tests {
         assert!(profile.contains("(deny file-read-data\n"));
         assert!(profile.contains("(deny file-write*\n"));
         for rel in SENSITIVE_HOME_SUBPATHS {
+            let full = cfg.home_dir.join(rel);
             let expected = format!(
-                "(subpath \"/Users/dev\\\"quoted\\\\dir/{rel}\")"
+                "(subpath \"{}\")",
+                escape_sbpl_string(&full.to_string_lossy())
             );
             assert!(
                 profile.contains(&expected),
