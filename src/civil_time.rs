@@ -137,10 +137,11 @@ pub fn local_offset_secs(unix_secs: i64) -> i32 {
     #[cfg(windows)]
     {
         let _ = unix_secs;
-        use windows_sys::Win32::System::Time::{
-            GetTimeZoneInformation, TIME_ZONE_ID_DAYLIGHT, TIME_ZONE_ID_STANDARD,
-            TIME_ZONE_INFORMATION,
-        };
+        use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
+        // windows-sys 0.61 keeps TIME_ZONE_ID_INVALID in this module and drops the
+        // standard and daylight names. The values are the Win32 constants.
+        const TIME_ZONE_ID_STANDARD: u32 = 1;
+        const TIME_ZONE_ID_DAYLIGHT: u32 = 2;
         let mut info: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
         let rc = unsafe { GetTimeZoneInformation(&mut info) };
         let mut bias = info.Bias;
