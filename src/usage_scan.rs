@@ -381,7 +381,9 @@ impl ScanAccumulator {
     /// Adds one session's input-side context size per request, in order.
     fn record_request_sequence(&mut self, contexts: &[u64]) {
         let mut seg = 0u64;
-        let flush = |len: u64, acc: &mut f64| *acc += (len * len.saturating_sub(1)) as f64 / 2.0;
+        let flush = |len: u64, acc: &mut f64| {
+            *acc += (len.saturating_sub(1) * len.saturating_sub(2)) as f64 / 2.0;
+        };
         for (i, &c) in contexts.iter().enumerate() {
             if i > 0 && (c as f64) < COMPACTION_DROP * contexts[i - 1] as f64 {
                 flush(seg, &mut self.carry_weighted);
@@ -752,9 +754,9 @@ fn scan_claude_code_file(path: &Path, cutoff_secs: Option<u64>, acc: &mut ScanAc
         let ends = stretch_ends(&contexts);
         for (i, k) in order.iter().enumerate() {
             if let Some(&n) = own_calls.get(k) {
-                // Its result goes out with request i + 1 and every later one in the stretch.
+                // Request i + 1 is the first transmission. Only later requests are re-sends.
                 acc.own_results += u64::from(n);
-                acc.own_carry += f64::from(n) * ends[i].saturating_sub(i + 1) as f64;
+                acc.own_carry += f64::from(n) * ends[i].saturating_sub(i + 2) as f64;
                 acc.own_context += f64::from(n) * contexts[i] as f64;
             }
         }
@@ -1509,8 +1511,8 @@ mod tests {
         acc.record_request_sequence(&[20_000, 40_000, 60_000, 80_000, 100_000, 30_000, 50_000, 70_000]);
         let m = acc.savings_model();
         assert_eq!(m.requests, 8);
-        // (5*4/2 + 3*2/2) / 8 = 13 / 8
-        assert_eq!(m.carry, 1.6);
+        // First sends are excluded: (4*3/2 + 2*1/2) / 8 = 7 / 8.
+        assert_eq!(m.carry, 0.9);
         assert_eq!(m.avg_context_tokens, 56_250.0);
         assert_eq!(SavingsModel::default(), ScanAccumulator::default().savings_model());
         assert_eq!(stretch_ends(&[20_000, 40_000, 60_000, 80_000, 100_000, 30_000, 50_000, 70_000]), vec![5, 5, 5, 5, 5, 8, 8, 8]);
@@ -1539,7 +1541,7 @@ mod tests {
         let mut acc = ScanAccumulator::default();
         scan_claude_code_file(&path, None, &mut acc);
         let m = acc.savings_model();
-        assert_eq!(m.carry, 3.0);
+        assert_eq!(m.carry, 2.0);
         assert_eq!(m.avg_context_tokens, 20_000.0);
         assert_eq!(m.requests, 6);
         let _ = std::fs::remove_dir_all(&dir);

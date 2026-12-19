@@ -2219,7 +2219,7 @@ struct AirlockMacApp: App {
             case .paused: return "Paused"
             case .strict, .active:
                 let saved = delegate.appState.totals.estTokensSaved
-                return saved > 0 ? Formatters.compactTokens(saved) : mode.displayName
+                return saved > 0 ? "~" + Formatters.compactTokens(saved) : mode.displayName
             }
         }()
         return HStack(spacing: 4) {
