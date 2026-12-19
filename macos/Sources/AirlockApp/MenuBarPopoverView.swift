@@ -23,7 +23,7 @@ struct MenuBarPopoverView: View {
         let mode = appState.policy.mode
         let totals = appState.totals
         let savings = Formatters.savedUSD(totals.estUsdSaved)
-        let summary = "\(AirlockFormat.plural(totals.estTokensSaved, singular: "token")) saved across \(AirlockFormat.plural(totals.commands, singular: "command")) · \(savings) estimated"
+        let summary = "~\(AirlockFormat.plural(totals.estTokensSaved, singular: "token")) · ~\(savings)\n\(totals.savingsExplanation)"
 
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 10) {
@@ -62,7 +62,7 @@ struct MenuBarPopoverView: View {
                 HStack(spacing: 0) {
                     popoverStat(
                         value: Formatters.compactTokens(totals.estTokensSaved),
-                        label: "Tokens saved",
+                        label: "Est. tokens saved",
                         ink: AirlockTheme.ink
                     )
                     .help(summary)
@@ -426,14 +426,13 @@ extension Formatters {
 extension AirlockStatusPayload {
     var traySavingsPoints: [SparkPoint] {
         let totals = snapshot.totals
-        // Each bucket's tokens come from the engine (trimming carried through later
-        // requests, plus requests batching avoided); dollars follow at the window's rate.
+        // New engines price each bucket using the agents active in that bucket.
         let rate = totals.estTokensSaved > 0 ? totals.estUsdSaved / Double(totals.estTokensSaved) : 0
         return zip(activityPoints, snapshot.buckets).map { point, bucket in
             let saved = bucket.estTokensSaved ?? bucket.bytesSaved / 4
-            let amount = Double(saved) * rate
+            let amount = bucket.estUsdSaved ?? Double(saved) * rate
             let tokens = Formatters.compactTokens(saved)
-            let label = "\(AirlockFormat.compactCount(bucket.commands)) cmds · \(Formatters.compactBytes(bucket.bytesSaved)) · \(tokens) tokens · ~\(Formatters.savedUSD(amount)) saved"
+            let label = "\(AirlockFormat.compactCount(bucket.commands)) cmds · \(Formatters.compactBytes(bucket.bytesSaved)) · ~\(tokens) tokens · ~\(Formatters.savedUSD(amount)) saved"
             return SparkPoint(id: point.id, date: point.date, value: point.value,
                               label: label, detail: point.detail, tone: point.tone)
         }

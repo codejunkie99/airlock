@@ -1553,7 +1553,7 @@ async fn async_main(cli: Cli) -> anyhow::Result<()> {
                 println!("{}", serde_json::to_string_pretty(&payload)?);
             } else {
                 println!(
-                    "tokenmaxx v{} | mode={} | hud={} | tokens_saved={} | secrets_redacted={} | threats_blocked={}",
+                    "tokenmaxx v{} | mode={} | hud={} | est_tokens_saved={} | secrets_redacted={} | threats_blocked={}",
                     env!("CARGO_PKG_VERSION"),
                     pol.mode.label(),
                     if hud_connected { "connected" } else { "offline" },

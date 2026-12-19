@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { access, readFile } from "node:fs/promises";
+import { promisify } from "node:util";
 import vm from "node:vm";
 import test from "node:test";
 import { countryFrom } from "../api/geo.js";
-import { withPreviousWindows } from "../scripts/upload-release.mjs";
+import { mergeWindowsRelease, windowsZipName, withPreviousWindows } from "../scripts/upload-release.mjs";
+
+const exec = promisify(execFile);
 
 test("public installer files are gone and the site calls the API host", async () => {
   const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
@@ -11,7 +15,6 @@ test("public installer files are gone and the site calls the API host", async ()
   assert.equal(blob.includes("tokenmaxx-1.0.0-arm64.dmg"), false);
   assert.equal(blob.includes("tokenmaxx-Windows-x64.zip"), false);
   assert.match(blob, /https:\/\/api\.tokenmaxx\.pro\/api\/:path\*/);
-  const { access } = await import("node:fs/promises");
   await assert.rejects(access(new URL("../tokenmaxx-1.0.0-arm64.dmg", import.meta.url)));
   await assert.rejects(access(new URL("../tokenmaxx-Windows-x64.zip", import.meta.url)));
   const success = await readFile(new URL("../success.html", import.meta.url), "utf8");
@@ -171,7 +174,7 @@ test("legal pages name the operator and clean urls rewrite", async () => {
     assert.match(html, /https:\/\/tokenmaxx\.pro/, name);
     assert.match(html, /adas\.bits@gmail\.com/, name);
     assert.match(html, /Merchant of Record/, name);
-    assert.match(html, /All sales are final once the license key is issued, except where required by applicable law; for duplicate charges, billing errors, or technical issues, email/, name);
+    assert.match(html, /You can request a refund within 3 days of purchase/, name);
     assert.match(html, /href="style\.css"/, name);
     assert.match(html, /src="mark\.svg"/, name);
     assert.equal(html.includes("href=\"terms.html\""), false, name);
@@ -226,6 +229,41 @@ test("a buyer who closed the tab can find the license-key download page", async 
   assert.equal(rewrite.destination, "/download.html");
 });
 
+test("every buy button navigates directly to the hosted checkout and records the click", async () => {
+  const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  const links = [...html.matchAll(/<a [^>]*data-checkout="([^"]+)" href="([^"]+)"/g)];
+  assert.deepEqual(links.map((link) => link[1]), ["nav", "hero", "setup", "footer", "floating"]);
+  assert.ok(links.every((link) => link[2].startsWith("https://buy.polar.sh/") && link[2].endsWith("?theme=light")));
+  assert.match(html, /3-day money-back guarantee/);
+  assert.doesNotMatch(html, /Only \d+ spots left|Limited time|<s>\$20<\/s>/);
+  assert.doesNotMatch(html, /embed\.global\.js/);
+
+  const code = await readFile(new URL("../checkout.js", import.meta.url), "utf8");
+  const events = [];
+  let handleClick, prevented = 0;
+  const link = { dataset: { checkout: "hero" }, addEventListener: (_, listener) => { handleClick = listener; } };
+  const window = { tokenmaxxTrack: (name) => events.push(name) };
+  vm.runInNewContext(code, {
+    window,
+    document: { querySelectorAll: () => [link] },
+  });
+  const click = (options = {}) => handleClick({ button: 0, preventDefault: () => { prevented++; }, ...options });
+  click();
+  click({ metaKey: true });
+  click({ defaultPrevented: true });
+  assert.deepEqual(events, ["Buy clicked", "Buy clicked"]);
+  assert.equal(prevented, 0, "tracking never delays native payment navigation");
+});
+
+test("analytics strips checkout identifiers from event URLs", async () => {
+  const code = await readFile(new URL("../analytics.js", import.meta.url), "utf8");
+  const window = {};
+  vm.runInNewContext(code, { window, URL, location: { origin: "https://tokenmaxx.pro" } });
+  const [kind, beforeSend] = window.vaq[0];
+  assert.equal(kind, "beforeSend");
+  assert.equal(beforeSend({ url: "https://tokenmaxx.pro/success?checkout_id=private#key", type: "pageview" }).url, "https://tokenmaxx.pro/success");
+});
+
 test("mac-only release keeps the Mac button and hides Windows on both download pages", async () => {
   const code = await readFile(new URL("../platforms.js", import.meta.url), "utf8");
   const root = {};
@@ -275,4 +313,39 @@ test("a Mac-only publish keeps the Windows installer already in the manifest", (
   assert.equal(next.version, "1.0.1");
   const replaced = withPreviousWindows({ version: "1.0.1", windows: { blob_path: "releases/1.0.1/new.exe" } }, previous);
   assert.equal(replaced.windows.blob_path, "releases/1.0.1/new.exe");
+});
+
+test("windows x64 zip uses the name the release publisher accepts", async () => {
+  assert.equal(windowsZipName("v1.0.10"), "tokenmaxx-1.0.10-windows-x64.zip");
+  assert.equal(windowsZipName("1.0.10"), "tokenmaxx-1.0.10-windows-x64.zip");
+  assert.throws(() => windowsZipName("main"), /semver/);
+  const script = new URL("../../scripts/package-windows.py", import.meta.url);
+  const named = await exec("python3", [script.pathname, "--print-name", "--version", "v1.0.10"]);
+  assert.equal(named.stdout.trim(), "tokenmaxx-1.0.10-windows-x64.zip");
+  const tagRef = await exec("python3", [script.pathname, "--print-name", "--version", "refs/tags/v1.0.10"]);
+  assert.equal(tagRef.stdout.trim(), "tokenmaxx-1.0.10-windows-x64.zip");
+  const cargo = await exec("python3", [script.pathname, "--print-name"]);
+  const branchRef = await exec("python3", [script.pathname, "--print-name", "--version", "refs/heads/release/windows"]);
+  assert.equal(branchRef.stdout.trim(), cargo.stdout.trim());
+  await exec("python3", [script.pathname, "--self-test"]);
+  const success = await readFile(new URL("../success.html", import.meta.url), "utf8");
+  const download = await readFile(new URL("../download.html", import.meta.url), "utf8");
+  assert.match(success, /QUICKSTART\.txt/);
+  assert.match(success, /Windows 10 or Windows 11/);
+  assert.match(success, /\.\\airlock\.exe policy set --license-key/);
+  assert.match(success, /\.\\airlock\.exe install --with-rules/);
+  assert.match(success, /\.\\airlock\.exe doctor/);
+  assert.equal(download.includes("airlock.exe"), false);
+  assert.match(success, /Download for Windows \(\.zip\)/);
+  assert.match(download, /Download for Windows \(\.zip\)/);
+  assert.equal(success.includes("All sales final"), false);
+  assert.equal(download.includes("tokenmaxx-Windows-x64.zip"), false);
+  const merged = mergeWindowsRelease(
+    { version: "1.0.9", mac: { blob_path: "releases/1.0.9/app.dmg" } },
+    { blob_path: "releases/1.0.10/tokenmaxx-1.0.10-windows-x64.zip", filename: "tokenmaxx-1.0.10-windows-x64.zip", version: "1.0.10" },
+  );
+  assert.equal(merged.version, "1.0.9");
+  assert.equal(merged.mac.blob_path, "releases/1.0.9/app.dmg");
+  assert.equal(merged.windows.filename, "tokenmaxx-1.0.10-windows-x64.zip");
+  assert.throws(() => mergeWindowsRelease({ version: "1.0.9" }, { filename: "tokenmaxx-1.0.10-windows-x64.zip" }));
 });

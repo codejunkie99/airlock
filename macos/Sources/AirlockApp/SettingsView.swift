@@ -148,7 +148,7 @@ struct SettingsTabView: View {
             settingsRow(
                 icon: "menubar.rectangle",
                 title: "Show Status in Menu Bar",
-                subtitle: "Display active mode or saved token count beside the menu bar shield."
+                subtitle: "Display active mode or estimated tokens saved beside the menu bar shield."
             ) {
                 Toggle("", isOn: Binding(
                     get: { appState.preferences.showMenuBarMetric },

@@ -93,7 +93,7 @@ Run `airlock doctor` on your Mac to benchmark built-in latency, 12x parallel bur
 
 ## Local usage and tray savings on macOS
 
-The tray shows estimated USD savings alongside trimmed tokens. Hover over
+The tray shows estimated USD and input-token savings based on recorded output. Hover over
 the activity graph for an interval or over the dollar amount for the latest
 linked Codex request. The Agents tab lists usage separately from MCP setup.
 
@@ -114,19 +114,27 @@ prompts or completions to the database. The report lists the ten latest
 records. Reinstall after updating either script.
 
 Codex response records can be linked to Airlock results by turn, timing
-and output size. Unmatched results have no savings amount. Claude Code,
+and output size. Matched results estimate the direct removed input at the request's
+current input rate. Unmatched results have no savings amount. Claude Code,
 Antigravity and OpenCode readers depend on the available local logs.
 
-The engine prices savings from your own model mix without these services.
-Every pricing sync, and once an hour while the app runs, it rescans the last
-30 days of agent logs and weights each model's live fresh-input, cache-read
-and cache-write prices by the tokens actually used. Cache prices a source
-does not list are left out instead of guessed. Trimmed output is priced at
-that blend: it would have been sent once and re-read until the agent
-compacts. A request saved by batching only re-reads context the agent
-already sent, so it is priced at the agent's cache-read rate. All Tools adds
-up each agent's dollars at its own rates. The services below add OpenCode
-usage.
+The engine compares returned tool output with the recorded command output, capped
+at 30,000 bytes per command to approximate the native shell's output limit.
+Downloaded web content is excluded. Older raw records have only aggregate output
+sizes and use one cap for the entire result. The estimate converts four bytes
+to one input token and counts each removed token once. Grouped commands and
+possible later context transmissions are tracked separately from token savings.
+
+Every pricing sync, and once an hour while the app runs, the engine rescans the
+last 30 days of agent logs. Direct input savings are priced using the current
+fresh-input and cache-write model mix for each agent. All Tools adds each agent's
+estimated dollars. Actual counterfactual API charges depend on model tokenization,
+cache behavior and billing terms. The estimates are not invoice credits.
+
+Hourly metric history survives ledger rotation. Existing history keeps its
+activity totals, and savings from retained raw output records are recalculated.
+Output records previously discarded cannot be reconstructed; the CLI reports
+savings coverage when only part of the history has usable measurements.
 
 The app and `airlock` keep their own model prices in sync with LiteLLM's
 price map, covering chat models from every provider it lists. models.dev

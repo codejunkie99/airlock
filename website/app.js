@@ -626,7 +626,7 @@ const on=$('#on')
 // Plan rows stay in USD, so payback runs against the live USD price; the INR price keeps the same ratio to it.
 let price=3.99 // the HTML's own figure until the live one arrives
 const usd=n=>'$'+n.toFixed(2), rupee=n=>'₹'+(+n).toLocaleString('en-IN')
-// Swap a figure in an element's own text; the struck-out $20 sits in <s> and is left alone.
+// Swap a price in an element's own text.
 const swap=(sel,re,to)=>document.querySelectorAll(sel).forEach(el=>el.childNodes.forEach(n=>{if(n.nodeType===3)n.data=n.data.replace(re,to)}))
 function live(){
  fetch('https://api.tokenmaxx.pro/api/price').then(r=>r.ok?r.json():null).then(data=>{
@@ -644,28 +644,16 @@ function live(){
    if(+data.inr>0)ld.dataset.priceInr=data.inr
    try{const j=JSON.parse(ld.textContent);j.offers.price=document.documentElement.dataset.currency==='INR'?ld.dataset.priceInr:data.price;ld.textContent=JSON.stringify(j)}catch{}
   }
-  document.querySelectorAll('.deal').forEach(el=>el.textContent=off(p))
-  if(p>=20)document.querySelectorAll('.price-usd s,.deal').forEach(el=>el.remove()) // launch discount over
   on.onchange()
-  spots(data,p)
+  nextPrice(data,p)
  }).catch(()=>{})
 }
-const off=p=>Math.round((1-p/20)*100)+'% off'
-// Under Buy: spots left before the next price step, on a bar that slides forward as sales land.
-// The API sends only spots left and progress, never the sales count.
-function spots({next,inr},p){
- const box=$('.sales'),bar=box.querySelector('.bar')
- box.hidden=!(next&&Number.isInteger(next.left)&&+next.price>p)
+ // Explain the actual price ladder without presenting software licenses as limited stock.
+ function nextPrice({next},p){
+  const box=$('.sales')
+  box.hidden=!(next&&Number.isInteger(next.left)&&next.left>0&&+next.price>p)
  if(box.hidden)return
- const both=(u,r)=>`<span class="price-usd">${usd(u)}</span><span class="price-inr">${+r>0?rupee(r):usd(u)}</span>`
- const pct=Math.round(+next.progress*100)||0
- box.querySelector('p').innerHTML=`Only <b>${plural(next.left,'spot')} left</b> at this price`
- box.querySelector('.now').innerHTML=both(p,inr)
- box.querySelector('.next').innerHTML=both(+next.price,next.inr)
- bar.setAttribute('aria-valuenow',pct)
- bar.setAttribute('aria-valuetext',`${plural(next.left,'spot')} left at this price`)
- void bar.offsetWidth // start the slide from the last width, not from hidden
- bar.firstChild.style.width=Math.max(4,pct)+'%'
+  box.querySelector('p').innerHTML=`Launch price increases to <span class="price-usd">${usd(+next.price)}</span><span class="price-inr">${+next.inr>0?rupee(next.inr):usd(+next.price)}</span> after ${plural(next.left,'more purchase')}.`
 }
 const money=n=>'$'+Math.round(n).toLocaleString('en-US')
 const plural=(n,unit)=>n+' '+unit+(n===1?'':'s')
@@ -694,7 +682,9 @@ function scrollToHash(behavior){
  const id=hashId()
  if(id==null)return
  if(!id){window.scrollTo({top:0,behavior:motion});return}
- document.getElementById(id)?.scrollIntoView({block:'start',behavior:motion})
+ const target=document.getElementById(id)
+ if(target?.tagName==='DETAILS')target.open=true
+ target?.scrollIntoView({block:'start',behavior:motion})
 }
 function followHash(){
  scrollToHash('auto')

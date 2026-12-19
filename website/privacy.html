@@ -18,11 +18,12 @@
 <p>Polar acts as the Merchant of Record for payments and tax. Polar collects the name, email, billing details, and tax information you enter at checkout, and Polar’s privacy policy applies to that payment data: <a href="https://polar.sh/legal/privacy">polar.sh/legal/privacy</a>.</p>
 
 <h2>The website</h2>
-<p>The marketing site does not ask you to create a tokenmaxx account, and it does not set advertising or analytics cookies.</p>
+<p>The marketing site does not ask you to create a tokenmaxx account. It does not run advertising trackers.</p>
 <ul>
 <li>Your browser’s time zone is read on your device to choose a US dollar or rupee price before the page finishes loading. That time zone is not sent to us.</li>
 <li>The page then requests <code>/api/geo</code>. The host answers with a country code taken from its IP geolocation header, so visitors in India see the rupee price. The response is not stored as a profile, and it is marked not to be cached.</li>
 <li>The public price shown on the homepage is also read from <code>api.tokenmaxx.pro</code>. That request does not include your name or email.</li>
+<li>The homepage and the purchase-complete page use Vercel Analytics to count visits and Buy clicks. Before an event is sent, the page address is cut down to the public path, so a checkout id in the address is not included. Vercel’s privacy policy is at <a href="https://vercel.com/docs/analytics/privacy-policy">vercel.com/docs/analytics/privacy-policy</a>.</li>
 </ul>
 
 <h2>Checkout and the license</h2>
@@ -33,8 +34,7 @@
 <li>the Polar customer id and checkout id tied to that purchase</li>
 <li>the device id of the computer the key is activated on</li>
 </ul>
-<p>The purchase-complete page and the download page store a random device id in local storage on that browser (<code>tokenmaxx.browser-device</code>). It is sent only with the license key when you download an installer, so the download can be matched to an activated key. It is not an advertising id.</p>
-<p>The license key is shown to you on the purchase-complete page. Keep it. Anyone with the key can try to activate it.</p>
+<p>A download sends the license key to <code>api.tokenmaxx.pro</code> so the installer can be checked against that key. The license key is shown to you on the purchase-complete page. Keep it. Anyone with the key can try to activate it.</p>
 
 <h2>The app on your computer</h2>
 <p>tokenmaxx runs locally. Prompts and tool results go from your agent to the model provider you already use. They are not sent to tokenmaxx for us to read or train on.</p>
@@ -50,7 +50,7 @@
 <p>Email <a href="mailto:adas.bits@gmail.com">adas.bits@gmail.com</a> to ask what we hold, to correct it, or to delete the device and activation record for your key. We will reply. A deletion request does not by itself refund a purchase, and we may keep a minimal record that a license was issued or revoked where we need it for fraud prevention or accounting. Polar remains the place to request a copy of checkout and invoice data.</p>
 
 <h2>Refunds</h2>
-<p class="policy">All sales are final once the license key is issued, except where required by applicable law; for duplicate charges, billing errors, or technical issues, email <a href="mailto:adas.bits@gmail.com">adas.bits@gmail.com</a>.</p>
+<p class="policy">You can request a refund within 3 days of purchase. Email <a href="mailto:adas.bits@gmail.com">adas.bits@gmail.com</a> with the email you used at checkout.</p>
 <p>Details are in the <a href="/refund">Refund Policy</a>. When a refund is issued, the license key is revoked.</p>
 
 <h2>Children</h2>

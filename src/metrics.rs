@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -21,47 +22,43 @@ const LOOP_WINDOW_MS: u64 = 5 * 60 * 1_000;
 /// without tokenmaxx, so trimming it saves nothing.
 pub const HOST_OUTPUT_CAP_B: u64 = 30_000;
 
-/// Bytes this event kept out of the model's context, against what the agent's own
-/// shell tool would have passed on: each job in a batch would have been one capped call.
+/// Compare the result we returned with the measured, individually capped command outputs.
+/// Older records have only an aggregate raw size. Exclude web downloads and use one
+/// cap for the aggregate because individual command output lengths were not stored.
 pub fn event_saved_bytes(e: &MetricEvent) -> u64 {
-    let cap = HOST_OUTPUT_CAP_B.saturating_mul(u64::from(e.jobs.max(1)));
-    e.effective_raw_b.min(cap).saturating_sub(e.sent_b)
+    let baseline = e.baseline_b.unwrap_or_else(|| {
+        e.effective_raw_b.saturating_sub(e.web_raw_b).min(HOST_OUTPUT_CAP_B)
+    });
+    baseline.saturating_sub(e.sent_b)
 }
 
-/// Turns the measured byte and request counts into tokens saved. With no measured
-/// model (no agent logs yet) trimming counts once and batching counts nothing.
-pub fn apply_savings_model(totals: &mut MeasuredTotals, model: &crate::usage_scan::SavingsModel) {
-    let (trim, batch) = savings_tokens(totals.bytes_saved, totals.turns_avoided, model);
-    totals.kept_out_tokens = totals.bytes_saved / 4;
-    totals.carry_multiplier = 1.0 + model.carry.max(0.0);
-    totals.trim_tokens_saved = trim;
-    totals.batch_tokens_saved = batch;
-    totals.est_tokens_saved = trim + batch;
+/// Estimate the direct input tokens removed from tool output. Neither subsequent
+/// retransmissions nor hypothetical extra model requests can be observed in this ledger.
+fn estimate_tokens(bytes: u64) -> u64 {
+    bytes / 4
 }
 
-/// Dollars saved with each agent's tokens priced at that agent's own rates, so All Tools is
-/// the sum of the tools. Takes `(client, bytes_saved, turns_avoided)` per agent.
-///
-/// A trimmed token would have been sent once and then re-read until compaction, so it takes the
-/// agent's blended rate. A request avoided by batching only re-reads context that is already
-/// cached, so it takes the agent's cache-read rate.
-fn usd_saved<'a>(per_client: impl IntoIterator<Item = (&'a str, u64, u64)>, model: &crate::usage_scan::SavingsModel) -> f64 {
-    let (blended, cache_reads) = crate::pricing::live_catalog_and_cache_reads();
+fn apply_direct_savings(totals: &mut MeasuredTotals) {
+    let tokens = estimate_tokens(totals.bytes_saved);
+    totals.kept_out_tokens = tokens;
+    totals.carry_multiplier = 1.0;
+    totals.trim_tokens_saved = tokens;
+    totals.batch_tokens_saved = 0;
+    totals.est_tokens_saved = tokens;
+}
+
+/// Estimate the price of the removed input using current input pricing for each client.
+/// Fractional token estimates avoid dropping bytes across client and chart boundaries.
+fn usd_for_bytes(catalog: &crate::pricing::PricingCatalog, client: &str, bytes: u64) -> f64 {
+    bytes as f64 / 4.0 * catalog.tool_rate(client) / 1_000_000.0
+}
+
+fn usd_saved<'a>(catalog: &crate::pricing::PricingCatalog, per_client: impl IntoIterator<Item = (&'a str, u64)>) -> f64 {
     per_client
         .into_iter()
-        .map(|(client, bytes, turns)| {
-            let (trim, batch) = savings_tokens(bytes, turns, model);
-            (trim as f64 * blended.tool_rate(client) + batch as f64 * cache_reads.tool_rate(client)) / 1_000_000.0
-        })
+        .map(|(client, bytes)| usd_for_bytes(catalog, client, bytes))
         // Not `sum()`: an empty f64 sum is -0.0, which formats as "$-0.00".
         .fold(0.0, |total, usd| total + usd)
-}
-
-/// Tokens saved by trimming `bytes_saved` and by `turns_avoided` fewer requests.
-fn savings_tokens(bytes_saved: u64, turns_avoided: u64, model: &crate::usage_scan::SavingsModel) -> (u64, u64) {
-    let trim = ((bytes_saved / 4) as f64 * (1.0 + model.carry.max(0.0))).round() as u64;
-    let per_request = model.avg_context_tokens.max(0.0) * (1.0 - model.parallel_share.clamp(0.0, 1.0));
-    (trim, (turns_avoided as f64 * per_request).round() as u64)
 }
 
 static ROTATE_TICK: AtomicU64 = AtomicU64::new(0);
@@ -87,6 +84,12 @@ pub struct MetricEvent {
     pub web_hits: u32,
     pub web_cached: u32,
     pub effective_raw_b: u64,
+    /// Actual command output size capped for each command, without downloaded web payloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_b: Option<u64>,
+    /// Identifies a ledger entry even when two invocations have identical metrics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_id: Option<String>,
     pub web_raw_b: u64,
     pub sent_b: u64,
     pub spilled: bool,
@@ -150,20 +153,20 @@ pub struct MeasuredTotals {
     pub web_raw_b: u64,
     pub sent_b: u64,
     pub bytes_saved: u64,
+    /// Number of events for which an output comparison could be reconstructed.
+    pub savings_events: u64,
     pub web_trimmed_b: u64,
     pub shell_trimmed_b: u64,
     pub compression_ratio: f64,
-    /// Every token this window saved: `trim_tokens_saved + batch_tokens_saved`.
+    /// Direct input token estimate using four bytes per token.
     pub est_tokens_saved: u64,
     /// Tokens trimming kept out of context, counted once (`bytes_saved / 4`).
     pub kept_out_tokens: u64,
-    /// How many times a kept-out token would have been sent: once, plus the later
-    /// requests in its session before a compaction, measured from local agent logs.
+    /// Legacy JSON field; direct savings always count a single transmission.
     pub carry_multiplier: f64,
-    /// `kept_out_tokens * carry_multiplier`.
+    /// Direct input token estimate.
     pub trim_tokens_saved: u64,
-    /// Requests batching avoided, times the measured average context each one would
-    /// have re-sent, less the share the agent would have run in parallel anyway.
+    /// Legacy JSON field; unobserved avoided model requests are never billed as savings.
     pub batch_tokens_saved: u64,
     pub median_ms: u64,
     pub p95_ms: u64,
@@ -188,6 +191,7 @@ pub struct TimeBucket {
     pub failures: u64,
     /// Same method as the totals' `est_tokens_saved`, for this bucket alone.
     pub est_tokens_saved: u64,
+    pub est_usd_saved: f64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -315,21 +319,54 @@ pub fn record_event(event: &MetricEvent) {
 }
 
 pub fn record_event_to_path(path: &Path, event: &MetricEvent) {
-    let Ok(mut line) = serde_json::to_string(event) else {
+    let Ok(_lock) = lock_ledger(path) else {
+        return;
+    };
+    let mut event = event.clone();
+    event.event_id = Some(format!(
+        "{}-{}-{}",
+        std::process::id(),
+        SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    let Ok(mut line) = serde_json::to_string(&event) else {
         return;
     };
     line.push('\n');
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            let _ = fs::create_dir_all(parent);
+    let Ok(mut f) = OpenOptions::new().read(true).create(true).append(true).open(path) else {
+        return;
+    };
+    // A previous process may have terminated during an append. Keep its torn
+    // fragment separate from the new record so readers can still recover the latter.
+    if f.metadata().is_ok_and(|meta| meta.len() > 0) {
+        let mut last = [0];
+        let complete = f.seek(SeekFrom::End(-1)).is_ok()
+            && f.read_exact(&mut last).is_ok() && last[0] == b'\n';
+        if !complete && f.write_all(b"\n").is_err() {
+            return;
         }
     }
-    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(path) {
-        let _ = f.write_all(line.as_bytes());
+    if f.write_all(line.as_bytes()).is_err() {
+        return;
     }
+    drop(f);
     if ROTATE_TICK.fetch_add(1, Ordering::Relaxed).is_multiple_of(64) {
         maybe_rotate_ledger(path);
     }
+}
+
+/// Use a stable sibling lock because the ledger itself is replaced at rotation.
+/// Every writer, history sync and reset must hold it for their complete operation.
+fn lock_ledger(path: &Path) -> io::Result<File> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    let file = OpenOptions::new().read(true).write(true).create(true).truncate(false)
+        .open(path.with_file_name(name))?;
+    file.lock()?;
+    Ok(file)
 }
 
 fn maybe_rotate_ledger(path: &Path) {
@@ -339,8 +376,11 @@ fn maybe_rotate_ledger(path: &Path) {
     if meta.len() <= MAX_LEDGER_BYTES {
         return;
     }
-    // Fold first so the anchor line is inside the tail this rotation keeps.
-    sync_metric_history(path, None);
+    // Never remove raw events until their totals have been successfully persisted.
+    let (_, persisted) = sync_metric_history(path, None);
+    if !persisted {
+        return;
+    }
     let Ok(raw) = fs::read_to_string(path) else {
         return;
     };
@@ -385,8 +425,13 @@ pub fn read_events_from_path(path: &Path) -> Vec<MetricEvent> {
 }
 
 pub fn reset_metrics_at_path(path: &Path) -> Result<(), String> {
+    let _lock = lock_ledger(path).map_err(|e| format!("failed to lock ledger: {e}"))?;
     let history = metric_history_path(path);
-    let _ = fs::remove_file(&history);
+    match fs::remove_file(&history) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("failed to clear metric history: {e}")),
+    }
     match fs::remove_file(path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -418,12 +463,23 @@ struct MetricSlot {
     commands: u64,
     turns_avoided: u64,
     bytes_saved: u64,
+    #[serde(default)]
+    savings_events: u64,
+    #[serde(default)]
+    web_trimmed_b: u64,
+    /// Preserve the superseded measurement for old history without charging it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    legacy_bytes_saved: u64,
     sent_b: u64,
     effective_raw_b: u64,
     spills: u64,
     failures: u64,
     secrets_redacted: u64,
     threats_blocked: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -448,9 +504,9 @@ fn load_metric_history(path: &Path) -> Option<MetricHistory> {
     serde_json::from_str(&raw).ok()
 }
 
-fn save_metric_history(path: &Path, history: &MetricHistory) {
+fn save_metric_history(path: &Path, history: &MetricHistory) -> bool {
     let Ok(json) = serde_json::to_string(history) else {
-        return;
+        return false;
     };
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -463,9 +519,17 @@ fn save_metric_history(path: &Path, history: &MetricHistory) {
         path.file_name().unwrap_or_default().to_string_lossy(),
         std::process::id()
     ));
-    if fs::write(&tmp, json).is_ok() && fs::rename(&tmp, path).is_err() {
+    let persisted = (|| -> io::Result<()> {
+        let mut file = File::create(&tmp)?;
+        file.write_all(json.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })().is_ok();
+    if !persisted {
         let _ = fs::remove_file(&tmp);
     }
+    persisted
 }
 
 fn local_hour_start_ms(ts_ms: u64, offset_secs: i32) -> u64 {
@@ -492,6 +556,8 @@ fn add_event_to_history(history: &mut MetricHistory, e: &MetricEvent, offset_sec
         slot.turns_avoided += (e.jobs - 1) as u64;
     }
     slot.bytes_saved += event_saved_bytes(e);
+    slot.savings_events += 1;
+    slot.web_trimmed_b += e.web_raw_b.saturating_sub(e.sent_b).min(event_saved_bytes(e));
     slot.sent_b += e.sent_b;
     slot.effective_raw_b += e.effective_raw_b;
     if e.spilled {
@@ -506,16 +572,21 @@ fn add_event_to_history(history: &mut MetricHistory, e: &MetricEvent, offset_sec
 /// Fold ledger lines that are not already in the day history. Rotation keeps the
 /// tail of the file, including the last line already folded, so those lines are
 /// not counted again and lines that were rotated away stay in the history.
-fn sync_metric_history(ledger: &Path, offset_override: Option<i32>) -> MetricHistory {
-    let raw = fs::read_to_string(ledger).unwrap_or_default();
+fn sync_metric_history(ledger: &Path, offset_override: Option<i32>) -> (MetricHistory, bool) {
+    let raw = match fs::read_to_string(ledger) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(_) => return (MetricHistory::default(), false),
+    };
     let lines: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
     let history_path = metric_history_path(ledger);
     if lines.is_empty() && !history_path.is_file() {
-        return MetricHistory::default();
+        return (MetricHistory::default(), true);
     }
     let Some(mut history) = load_metric_history(&history_path) else {
-        return MetricHistory::default();
+        return (MetricHistory::default(), false);
     };
+    let previous_max_ts = history.max_ts;
     let (start, only_newer) = if history.last_hash == 0 && history.slots.is_empty() {
         (0, false)
     } else if let Some(idx) = lines.iter().rposition(|l| fnv1a64(l) == history.last_hash) {
@@ -524,9 +595,40 @@ fn sync_metric_history(ledger: &Path, offset_override: Option<i32>) -> MetricHis
         // Rotation dropped the anchor. Fold only events newer than the last one kept.
         (0, true)
     };
+    let migrating = history.v < 2;
+    if migrating {
+        // Older summaries may contain inflated output comparisons. Rebuild savings
+        // from retained raw events while preserving all historical activity.
+        for slot in history.slots.values_mut() {
+            slot.legacy_bytes_saved = slot.bytes_saved;
+            slot.bytes_saved = 0;
+            slot.savings_events = 0;
+            slot.web_trimmed_b = 0;
+        }
+        for (index, line) in lines.iter().enumerate() {
+            if let Ok(ev) = serde_json::from_str::<MetricEvent>(line.trim()) {
+                let already_folded = index < start || (only_newer && ev.ts <= previous_max_ts);
+                if !already_folded {
+                    continue;
+                }
+                let offset = offset_override
+                    .unwrap_or_else(|| crate::civil_time::local_offset_secs((ev.ts / 1000) as i64));
+                let hour = local_hour_start_ms(ev.ts, offset);
+                let key = format!("{hour}\u{1}{}\u{1}{}", ev.client, ev.project);
+                if let Some(slot) = history.slots.get_mut(&key).filter(|slot| slot.savings_events < slot.events) {
+                    slot.bytes_saved += event_saved_bytes(&ev);
+                    slot.savings_events += 1;
+                    slot.web_trimmed_b += ev.web_raw_b.saturating_sub(ev.sent_b).min(event_saved_bytes(&ev));
+                }
+            }
+        }
+    }
+    if !migrating && start == lines.len() {
+        return (history, true);
+    }
     for line in &lines[start..] {
         if let Ok(ev) = serde_json::from_str::<MetricEvent>(line.trim()) {
-            if only_newer && ev.ts <= history.max_ts {
+            if only_newer && ev.ts <= previous_max_ts {
                 continue;
             }
             let offset = offset_override
@@ -534,14 +636,12 @@ fn sync_metric_history(ledger: &Path, offset_override: Option<i32>) -> MetricHis
             add_event_to_history(&mut history, &ev, offset);
         }
     }
-    if let Some(last) = lines.last() {
+    if let Some(last) = lines.iter().rev().find(|line| serde_json::from_str::<MetricEvent>(line.trim()).is_ok()) {
         history.last_hash = fnv1a64(last);
     }
-    history.v = 1;
-    if !lines.is_empty() || history_path.is_file() {
-        save_metric_history(&history_path, &history);
-    }
-    history
+    history.v = 2;
+    let persisted = save_metric_history(&history_path, &history);
+    (history, persisted)
 }
 
 fn slot_overlaps(start_ms: u64, window: TimeWindow, now_ms: u64) -> bool {
@@ -565,6 +665,13 @@ fn overlay_metric_history(
     client_filter: Option<&str>,
     project_filter: Option<&str>,
 ) {
+    snap.total_ledger_events = history.slots.values().map(|slot| slot.events).sum();
+    snap.available_clients.extend(history.slots.values().map(|slot| slot.client.clone()));
+    snap.available_clients.sort();
+    snap.available_clients.dedup();
+    snap.available_projects.extend(history.slots.values().map(|slot| slot.project.clone()));
+    snap.available_projects.sort();
+    snap.available_projects.dedup();
     let client_filter = client_filter
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
@@ -582,10 +689,18 @@ fn overlay_metric_history(
     if slots.is_empty() {
         return;
     }
+    let catalog = crate::pricing::live_input_catalog();
+    if window == TimeWindow::All {
+        let earliest = slots.iter().map(|slot| slot.start_ms).min();
+        snap.buckets = build_buckets(&[], window, now_ms, earliest, &catalog);
+    }
     snap.totals.events = 0;
     snap.totals.commands = 0;
     snap.totals.turns_avoided = 0;
     snap.totals.bytes_saved = 0;
+    snap.totals.savings_events = 0;
+    snap.totals.web_trimmed_b = 0;
+    snap.totals.shell_trimmed_b = 0;
     snap.totals.sent_b = 0;
     snap.totals.effective_raw_b = 0;
     snap.totals.spills = 0;
@@ -601,12 +716,16 @@ fn overlay_metric_history(
         b.spills = 0;
         b.failures = 0;
         b.est_tokens_saved = 0;
+        b.est_usd_saved = 0.0;
     }
     for s in &slots {
         snap.totals.events += s.events;
         snap.totals.commands += s.commands;
         snap.totals.turns_avoided += s.turns_avoided;
         snap.totals.bytes_saved += s.bytes_saved;
+        snap.totals.savings_events += s.savings_events;
+        snap.totals.web_trimmed_b += s.web_trimmed_b;
+        snap.totals.shell_trimmed_b += s.bytes_saved.saturating_sub(s.web_trimmed_b);
         snap.totals.sent_b += s.sent_b;
         snap.totals.effective_raw_b += s.effective_raw_b;
         snap.totals.spills += s.spills;
@@ -632,11 +751,13 @@ fn overlay_metric_history(
             b.commands += s.commands;
             b.turns_avoided += s.turns_avoided;
             b.bytes_saved += s.bytes_saved;
+            b.est_usd_saved += usd_for_bytes(&catalog, &s.client, s.bytes_saved);
             b.sent_b += s.sent_b;
             b.spills += s.spills;
             b.failures += s.failures;
         }
     }
+    snap.filtered_events = snap.totals.events;
     if snap.totals.sent_b > 0 {
         snap.totals.compression_ratio = (snap.totals.effective_raw_b as f64 / snap.totals.sent_b as f64).max(1.0);
     }
@@ -658,8 +779,8 @@ fn overlay_metric_history(
         p.3 += s.effective_raw_b;
         p.4 += s.sent_b;
     }
-    let client_totals: Vec<(String, (u64, u64))> =
-        by_client_acc.iter().map(|(c, v)| (c.clone(), (v.3, v.2))).collect();
+    let client_totals: Vec<(String, u64)> =
+        by_client_acc.iter().map(|(c, v)| (c.clone(), v.3)).collect();
     for row in &mut snap.by_client {
         if let Some(v) = by_client_acc.remove(&row.id) {
             row.events = v.0;
@@ -718,12 +839,10 @@ fn overlay_metric_history(
             .then_with(|| a.project.cmp(&b.project))
     });
 
-    let model = crate::pricing::load_savings_model();
-    apply_savings_model(&mut snap.totals, &model);
-    snap.totals.est_usd_saved = usd_saved(client_totals.iter().map(|(c, (bytes, turns))| (c.as_str(), *bytes, *turns)), &model);
+    apply_direct_savings(&mut snap.totals);
+    snap.totals.est_usd_saved = usd_saved(&catalog, client_totals.iter().map(|(c, bytes)| (c.as_str(), *bytes)));
     for b in &mut snap.buckets {
-        let (trim, batch) = savings_tokens(b.bytes_saved, b.turns_avoided, &model);
-        b.est_tokens_saved = trim + batch;
+        b.est_tokens_saved = estimate_tokens(b.bytes_saved);
     }
 }
 
@@ -748,10 +867,30 @@ fn snapshot_from_ledger_with_offset(
     now_ms: u64,
     offset_override: Option<i32>,
 ) -> DashboardSnapshot {
+    let lock = lock_ledger(ledger);
     let events = read_events_from_path(ledger);
-    let history = sync_metric_history(ledger, offset_override);
+    let (history, persisted) = if lock.is_ok() {
+        sync_metric_history(ledger, offset_override)
+    } else {
+        (MetricHistory::default(), false)
+    };
+    drop(lock);
     let mut snap = aggregate(&events, window, client_filter, project_filter, agents, now_ms);
-    overlay_metric_history(&mut snap, &history, window, now_ms, client_filter, project_filter);
+    // When every event is retained, the raw ledger is exact, including the
+    // boundaries of rolling windows. Use hourly history only for archived events.
+    if history.slots.values().map(|slot| slot.events).sum::<u64>() > events.len() as u64 {
+        overlay_metric_history(&mut snap, &history, window, now_ms, client_filter, project_filter);
+    }
+    if !persisted {
+        snap.alerts.push(DiagnosticAlert {
+            severity: "warn",
+            kind: "metric_history_unavailable",
+            title: "Metric history could not be saved".to_string(),
+            detail: "Raw records have been retained. Older savings may be unavailable until the history file can be read and saved.".to_string(),
+            client: None,
+            project: None,
+        });
+    }
     snap
 }
 
@@ -1181,6 +1320,7 @@ pub fn build_run_event(
     let web_raw_b = out.web_raw_bytes as u64;
     let sent_b = formatted.sent_bytes as u64;
     let effective_raw_b = (formatted.raw_bytes as u64).max(web_raw_b).max(sent_b);
+    let baseline_b = ((out.stdout.len() + out.stderr.len()) as u64).min(HOST_OUTPUT_CAP_B);
     let web_hits = out.web_hits.max(usize::from(out.web_tag.is_some())) as u32;
     let slowest_op = ops.first().cloned();
     MetricEvent {
@@ -1201,6 +1341,8 @@ pub fn build_run_event(
         web_hits,
         web_cached: out.web_cached_hits as u32,
         effective_raw_b,
+        baseline_b: Some(baseline_b),
+        event_id: None,
         web_raw_b,
         sent_b,
         spilled: formatted.spilled,
@@ -1237,6 +1379,7 @@ pub fn build_batch_event(
     let mut web_cached = 0u32;
     let mut web_raw_b = 0u64;
     let mut per_job_raw_sum = 0u64;
+    let mut baseline_b = 0u64;
     let mut slowest_ms = 0u64;
     let mut slowest_op: Option<String> = None;
     let mut first_fail_sig_src: Option<(String, &str)> = None;
@@ -1274,6 +1417,7 @@ pub fn build_batch_event(
                 web_raw_b += j_web_raw;
                 let j_out_len = (o.stdout.len() + o.stderr.len()) as u64;
                 per_job_raw_sum += j_out_len.max(j_web_raw);
+                baseline_b += j_out_len.min(HOST_OUTPUT_CAP_B);
                 let j_ms = o.elapsed_ms as u64;
                 if j_ms >= slowest_ms {
                     slowest_ms = j_ms;
@@ -1321,6 +1465,8 @@ pub fn build_batch_event(
         web_hits,
         web_cached,
         effective_raw_b,
+        baseline_b: Some(baseline_b),
+        event_id: None,
         web_raw_b,
         sent_b,
         spilled: formatted.spilled,
@@ -1369,6 +1515,8 @@ pub fn build_session_event(
         web_hits: 0,
         web_cached: 0,
         effective_raw_b: sent_b,
+        baseline_b: Some(sent_b),
+        event_id: None,
         web_raw_b: 0,
         sent_b,
         spilled: false,
@@ -1463,6 +1611,7 @@ pub fn aggregate(
 
         let ev_saved = event_saved_bytes(e);
         totals.bytes_saved += ev_saved;
+        totals.savings_events += 1;
         let ev_web_trimmed = e.web_raw_b.saturating_sub(e.sent_b).min(ev_saved);
         totals.web_trimmed_b += ev_web_trimmed;
         totals.shell_trimmed_b += ev_saved.saturating_sub(ev_web_trimmed);
@@ -1492,8 +1641,7 @@ pub fn aggregate(
     } else {
         totals.compression_ratio = 1.0;
     }
-    let model = crate::pricing::load_savings_model();
-    apply_savings_model(&mut totals, &model);
+    apply_direct_savings(&mut totals);
 
     if !latencies.is_empty() {
         latencies.sort_unstable();
@@ -1506,10 +1654,10 @@ pub fn aggregate(
     }
 
     // Rolling time buckets
-    let mut buckets = build_buckets(&filtered, window, now_ms);
+    let catalog = crate::pricing::live_input_catalog();
+    let mut buckets = build_buckets(&filtered, window, now_ms, None, &catalog);
     for b in &mut buckets {
-        let (trim, batch) = savings_tokens(b.bytes_saved, b.turns_avoided, &model);
-        b.est_tokens_saved = trim + batch;
+        b.est_tokens_saved = estimate_tokens(b.bytes_saved);
     }
 
     // Per-client comparison rows (merged with install.rs status)
@@ -1536,10 +1684,7 @@ pub fn aggregate(
         ent.failed += e.failed as u64;
         ent.last_seen = Some(ent.last_seen.map_or(e.ts, |prev| prev.max(e.ts)));
     }
-    totals.est_usd_saved = usd_saved(
-        client_map.iter().map(|(c, acc)| (c.as_str(), acc.bytes_saved, acc.turns_avoided)),
-        &model,
-    );
+    totals.est_usd_saved = usd_saved(&catalog, client_map.iter().map(|(c, acc)| (c.as_str(), acc.bytes_saved)));
     let agent_lookup: HashMap<&str, &AgentStatus> =
         agents.iter().map(|a| (a.id, a)).collect();
 
@@ -1660,7 +1805,13 @@ pub fn aggregate(
     }
 }
 
-fn build_buckets(events: &[&MetricEvent], window: TimeWindow, now_ms: u64) -> Vec<TimeBucket> {
+fn build_buckets(
+    events: &[&MetricEvent],
+    window: TimeWindow,
+    now_ms: u64,
+    earliest: Option<u64>,
+    catalog: &crate::pricing::PricingCatalog,
+) -> Vec<TimeBucket> {
     let (count, span_ms, start_ms) = match window {
         TimeWindow::H24 => {
             let hour = 60 * 60 * 1_000u64;
@@ -1671,10 +1822,10 @@ fn build_buckets(events: &[&MetricEvent], window: TimeWindow, now_ms: u64) -> Ve
             (7usize, day, now_ms.saturating_sub(7 * day))
         }
         TimeWindow::All => {
-            let min_ts = events.iter().map(|e| e.ts).min().unwrap_or(now_ms);
+            let min_ts = earliest.or_else(|| events.iter().map(|e| e.ts).min()).unwrap_or(now_ms);
             let total_span = now_ms.saturating_sub(min_ts).max(24 * 60 * 60 * 1_000);
             let n = 14usize;
-            let step = (total_span / n as u64).max(1);
+            let step = total_span.div_ceil(n as u64).max(1);
             (n, step, now_ms.saturating_sub(step * n as u64))
         }
     };
@@ -1694,6 +1845,7 @@ fn build_buckets(events: &[&MetricEvent], window: TimeWindow, now_ms: u64) -> Ve
                 spills: 0,
                 failures: 0,
                 est_tokens_saved: 0,
+                est_usd_saved: 0.0,
             }
         })
         .collect();
@@ -1709,7 +1861,9 @@ fn build_buckets(events: &[&MetricEvent], window: TimeWindow, now_ms: u64) -> Ve
         if ev.jobs > 1 {
             b.turns_avoided += (ev.jobs - 1) as u64;
         }
-        b.bytes_saved += event_saved_bytes(ev);
+        let saved = event_saved_bytes(ev);
+        b.bytes_saved += saved;
+        b.est_usd_saved += usd_for_bytes(catalog, &ev.client, saved);
         b.sent_b += ev.sent_b;
         if ev.spilled || ev.host_spill_risk {
             b.spills += 1;
@@ -1885,15 +2039,14 @@ pub fn format_stats_cli(snap: &DashboardSnapshot) -> String {
     } else {
         let t = &snap.totals;
         out.push_str(&format!(
-            "Context Trimmed [MEASURED]:  {} -> {} ({:.1}x smaller; {} saved, ~{} tok)\n",
+            "Context output: {} -> {} ({:.1}x smaller; {} estimated avoided input bytes)\n",
             fmt_bytes(t.effective_raw_b),
             fmt_bytes(t.sent_b),
             t.compression_ratio,
-            fmt_bytes(t.bytes_saved),
-            t.est_tokens_saved
+            fmt_bytes(t.bytes_saved)
         ));
         out.push_str(&format!(
-            "Turns Folded    [MEASURED]:  {} commands in {} batches ({} turns avoided, {:.1}x avg batch, {} DAG)\n",
+            "Commands Batched [MEASURED]: {} commands in {} batches ({} additional commands grouped, {:.1}x avg batch, {} DAG)\n",
             t.commands, t.batches, t.turns_avoided, t.avg_batch_size, t.dag_batches
         ));
         out.push_str(&format!(
@@ -1913,18 +2066,21 @@ pub fn format_stats_cli(snap: &DashboardSnapshot) -> String {
             ));
         }
 
-        // Honest ESTIMATE line with transparent assumptions
+        // Time is a separate operational estimate; grouped commands are not verified model turns.
         let est_spawn_s = (t.builtin_jobs as f64) * 0.25;
         let est_turn_s = (t.turns_avoided as f64) * 2.5;
         let est_mins = (est_spawn_s + est_turn_s) / 60.0;
         out.push_str(&format!(
-            "Savings         [ESTIMATED]: ~{:.1}m agent wait saved · ~${:.2} input-token spend (250ms/spawn, 2.5s/turn)\n",
-            est_mins, t.est_usd_saved
+            "Input Savings   [ESTIMATED]: ~{} tokens · ~${:.2} (4 bytes/token, current input rates)\n",
+            t.est_tokens_saved, t.est_usd_saved
         ));
         out.push_str(&format!(
-            "  tokens:       {} kept out x{:.1} re-sends = {} from trimming · {} from {} fewer requests\n",
-            t.kept_out_tokens, t.carry_multiplier, t.trim_tokens_saved, t.batch_tokens_saved, t.turns_avoided
+            "Wait Savings    [ESTIMATED]: ~{:.1}m (250ms/built-in, 2.5s/grouped command)\n",
+            est_mins
         ));
+        if t.savings_events < t.events {
+            out.push_str(&format!("  Savings coverage: {} of {} events have retained output measurements.\n", t.savings_events, t.events));
+        }
     }
 
     if !snap.by_client.is_empty() {
@@ -1938,7 +2094,7 @@ pub fn format_stats_cli(snap: &DashboardSnapshot) -> String {
                 "unconfigured"
             };
             out.push_str(&format!(
-                "  {:<15} {:<12} {:>5} cmds · {:>4} turns folded · {:>9} trimmed · {}ms avg\n",
+                "  {:<15} {:<12} {:>5} cmds · {:>4} grouped · {:>9} trimmed · {}ms avg\n",
                 c.name,
                 format!("[{cfg}]"),
                 c.commands,
@@ -2014,10 +2170,9 @@ mod tests {
         assert_eq!(ev.web_cached, 1);
 
         let snap = aggregate(&[ev], TimeWindow::H24, None, None, Vec::new(), now_unix_ms());
-        // Without tokenmaxx the agent's own tool passes on at most HOST_OUTPUT_CAP_B,
-        // so only the part of the page under that cap counts as saved.
-        assert_eq!(snap.totals.bytes_saved, HOST_OUTPUT_CAP_B - 2_420);
-        assert_eq!(snap.totals.web_trimmed_b, HOST_OUTPUT_CAP_B - 2_420);
+        // Downloaded HTML is not part of the command output that would enter a model.
+        assert_eq!(snap.totals.bytes_saved, 0);
+        assert_eq!(snap.totals.web_trimmed_b, 0);
         assert_eq!(snap.totals.shell_trimmed_b, 0);
     }
 
@@ -2026,6 +2181,7 @@ mod tests {
         let fmt = FormattedOutput { text: "ok".into(), raw_bytes: 2, sent_bytes: 2, spilled: false };
         let mut e = build_run_event("claude-code", "run", "echo ok", None, &output, &fmt);
         e.effective_raw_b = raw;
+        e.baseline_b = None;
         e.sent_b = sent;
         e.jobs = jobs;
         e
@@ -2035,23 +2191,22 @@ mod tests {
     fn saved_bytes_stop_at_what_the_agents_own_shell_would_pass_on() {
         // A 40 MB search the agent's Bash would have cut to 30 KB saved 30 KB, not 40 MB.
         assert_eq!(event_saved_bytes(&ev_bytes(40_000_000, 8_000, 1)), HOST_OUTPUT_CAP_B - 8_000);
-        // A batch of 3 would have been 3 separate calls, each with its own cap.
-        assert_eq!(event_saved_bytes(&ev_bytes(200_000, 9_000, 3)), 3 * HOST_OUTPUT_CAP_B - 9_000);
+        // Old batches have no individual output lengths, so use a single cap.
+        assert_eq!(event_saved_bytes(&ev_bytes(200_000, 9_000, 3)), HOST_OUTPUT_CAP_B - 9_000);
         // Under the cap nothing changes.
         assert_eq!(event_saved_bytes(&ev_bytes(12_000, 8_800, 1)), 3_200);
         assert_eq!(event_saved_bytes(&ev_bytes(500, 900, 1)), 0);
     }
 
     #[test]
-    fn savings_model_carries_trims_and_values_avoided_requests() {
+    fn direct_savings_never_count_hypothetical_requests_or_retransmissions() {
         let mut t = MeasuredTotals { bytes_saved: 400_000, turns_avoided: 10, ..Default::default() };
-        let model = crate::usage_scan::SavingsModel { carry: 49.0, avg_context_tokens: 200_000.0, parallel_share: 0.25, requests: 1 };
-        apply_savings_model(&mut t, &model);
+        apply_direct_savings(&mut t);
         assert_eq!(t.kept_out_tokens, 100_000);
-        assert_eq!(t.carry_multiplier, 50.0);
-        assert_eq!(t.trim_tokens_saved, 5_000_000);
-        assert_eq!(t.batch_tokens_saved, 1_500_000); // 10 x 200k x (1 - 0.25)
-        assert_eq!(t.est_tokens_saved, 6_500_000);
+        assert_eq!(t.carry_multiplier, 1.0);
+        assert_eq!(t.trim_tokens_saved, 100_000);
+        assert_eq!(t.batch_tokens_saved, 0);
+        assert_eq!(t.est_tokens_saved, 100_000);
     }
 
     #[test]
@@ -2068,15 +2223,6 @@ mod tests {
         assert!((usd(None) - parts).abs() < 1e-9, "{} != {parts}", usd(None));
         // An agent with no activity shows $0.00, not "$-0.00".
         assert!(usd(Some("cursor")).is_sign_positive() && usd(Some("cursor")) == 0.0);
-    }
-
-    #[test]
-    fn with_no_measured_model_trims_count_once_and_batches_count_nothing() {
-        let mut t = MeasuredTotals { bytes_saved: 400_000, turns_avoided: 10, ..Default::default() };
-        apply_savings_model(&mut t, &crate::usage_scan::SavingsModel::default());
-        assert_eq!(t.carry_multiplier, 1.0);
-        assert_eq!(t.est_tokens_saved, 100_000);
-        assert_eq!(t.batch_tokens_saved, 0);
     }
 
     #[test]
@@ -2258,7 +2404,7 @@ mod tests {
     #[test]
     fn rolling_window_buckets_and_cross_filters_match_exact_totals() {
         let now = 2_000_000_000_000u64;
-        let out = mk_run_out("ok\n", false, 0, 0, 0);
+        let out = mk_run_out(&"x".repeat(1_000), false, 0, 0, 0);
         let fmt = FormattedOutput {
             text: "ok\n".into(),
             raw_bytes: 1_000,
@@ -2384,7 +2530,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let ledger = dir.join("metrics.jsonl");
         let mk = |ts: u64, raw: u64, sent: u64| {
-            let out = mk_run_out("ok\n", false, 0, 0, 0);
+            let out = mk_run_out(&"x".repeat(raw as usize), false, 0, 0, 0);
             let fmt = FormattedOutput {
                 text: "ok\n".into(),
                 raw_bytes: raw as usize,
@@ -2472,7 +2618,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let ledger = dir.join("metrics.jsonl");
         let mk = |ts: u64, raw: u64| {
-            let out = mk_run_out("ok\n", false, 0, 0, 0);
+            let out = mk_run_out(&"x".repeat(raw as usize), false, 0, 0, 0);
             let fmt = FormattedOutput {
                 text: "ok\n".into(),
                 raw_bytes: raw as usize,
@@ -2518,6 +2664,106 @@ mod tests {
             kept.totals.bytes_saved,
             event_saved_bytes(&e1) + event_saved_bytes(&e2) + event_saved_bytes(&e3)
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn batch_baseline_caps_each_job_and_excludes_web_downloads() {
+        let jobs = vec![
+            BatchJob { id: None, cmd: "cat large".into(), cwd: None, timeout_ms: None, after: vec![], after_any: vec![] },
+            BatchJob { id: None, cmd: "fetch".into(), cwd: None, timeout_ms: None, after: vec![], after_any: vec![] },
+        ];
+        let output = BatchOutput {
+            results: vec![
+                Ok(mk_run_out(&"x".repeat(100_000), false, 0, 0, 0)),
+                Ok(mk_run_out(&"x".repeat(100), false, 0, 200_000, 0)),
+            ],
+            total_elapsed_ms: 10,
+        };
+        let formatted = FormattedOutput { text: String::new(), raw_bytes: 100_100, sent_bytes: 8_000, spilled: true };
+        let event = build_batch_event("claude-code", "batch", &jobs, &output, &formatted);
+        assert_eq!(event.baseline_b, Some(HOST_OUTPUT_CAP_B + 100));
+        assert_eq!(event_saved_bytes(&event), HOST_OUTPUT_CAP_B + 100 - 8_000);
+        let snapshot = aggregate(&[event], TimeWindow::All, None, None, Vec::new(), now_unix_ms());
+        assert_eq!(snapshot.totals.est_tokens_saved, (HOST_OUTPUT_CAP_B + 100 - 8_000) / 4);
+        let bucket_usd: f64 = snapshot.buckets.iter().map(|b| b.est_usd_saved).sum();
+        assert!((bucket_usd - snapshot.totals.est_usd_saved).abs() < 1e-9);
+    }
+
+    #[test]
+    fn rotation_never_drops_unsaved_history_and_keeps_all_savings() {
+        let dir = std::env::temp_dir().join(format!("airlock_metrics_rotation_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let ledger = dir.join("metrics.jsonl");
+        let history_path = metric_history_path(&ledger);
+        let mut event = ev_bytes(4_000, 1_000, 1);
+        event.op_sig = "x".repeat(4_000);
+        let count = ROTATE_KEEP_LINES + 100;
+        let line = serde_json::to_string(&event).unwrap() + "\n";
+        fs::write(&ledger, line.repeat(count)).unwrap();
+        assert!(fs::metadata(&ledger).unwrap().len() > MAX_LEDGER_BYTES);
+        fs::write(&history_path, "unreadable history").unwrap();
+        {
+            let _lock = lock_ledger(&ledger).unwrap();
+            maybe_rotate_ledger(&ledger);
+        }
+        assert_eq!(read_events_from_path(&ledger).len(), count);
+        fs::remove_file(&history_path).unwrap();
+        {
+            let _lock = lock_ledger(&ledger).unwrap();
+            maybe_rotate_ledger(&ledger);
+        }
+        assert_eq!(read_events_from_path(&ledger).len(), ROTATE_KEEP_LINES);
+        let snapshot = snapshot_from_ledger(&ledger, TimeWindow::All, None, None, Vec::new(), now_unix_ms());
+        assert_eq!(snapshot.totals.events, count as u64);
+        assert_eq!(snapshot.totals.savings_events, count as u64);
+        assert_eq!(snapshot.totals.est_tokens_saved, count as u64 * 750);
+        assert_eq!(snapshot.buckets.iter().map(|b| b.bytes_saved).sum::<u64>(), snapshot.totals.bytes_saved);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_history_rebuilds_retained_savings_without_losing_activity() {
+        let dir = std::env::temp_dir().join(format!("airlock_metrics_migrate_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let ledger = dir.join("metrics.jsonl");
+        let mut archived = ev_bytes(40_000, 2_000, 2);
+        archived.ts = 1_700_000_000_000;
+        let mut retained = ev_bytes(8_000, 4_000, 1);
+        retained.ts = archived.ts + 3_600_000;
+        let mut old = MetricHistory { v: 1, ..Default::default() };
+        add_event_to_history(&mut old, &archived, 0);
+        add_event_to_history(&mut old, &retained, 0);
+        let line = serde_json::to_string(&retained).unwrap();
+        old.last_hash = fnv1a64(&line);
+        assert!(save_metric_history(&metric_history_path(&ledger), &old));
+        fs::write(&ledger, format!("{line}\n")).unwrap();
+        let snapshot = snapshot_from_ledger_with_offset(&ledger, TimeWindow::All, None, None, Vec::new(), retained.ts + 1000, Some(0));
+        assert_eq!(snapshot.totals.events, 2);
+        assert_eq!(snapshot.totals.savings_events, 1);
+        assert_eq!(snapshot.totals.est_tokens_saved, 1000);
+        let again = snapshot_from_ledger_with_offset(&ledger, TimeWindow::All, None, None, Vec::new(), retained.ts + 1000, Some(0));
+        assert_eq!(again.totals.est_tokens_saved, 1000);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn duplicate_looking_events_and_torn_tail_are_counted_once_each() {
+        let dir = std::env::temp_dir().join(format!("airlock_metrics_duplicates_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let ledger = dir.join("metrics.jsonl");
+        let event = ev_bytes(4_000, 1_000, 1);
+        record_event_to_path(&ledger, &event);
+        let first = snapshot_from_ledger(&ledger, TimeWindow::All, None, None, Vec::new(), now_unix_ms());
+        assert_eq!(first.totals.events, 1);
+        OpenOptions::new().append(true).open(&ledger).unwrap().write_all(b"{\"torn\":").unwrap();
+        record_event_to_path(&ledger, &event);
+        let second = snapshot_from_ledger(&ledger, TimeWindow::All, None, None, Vec::new(), now_unix_ms());
+        assert_eq!(second.totals.events, 2);
+        assert_eq!(second.totals.est_tokens_saved, 1500);
         let _ = fs::remove_dir_all(&dir);
     }
 }
