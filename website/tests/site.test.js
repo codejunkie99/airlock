@@ -182,24 +182,23 @@ test("a buyer who closed the tab can find the license-key download page", async 
   assert.equal(rewrite.destination, "/download.html");
 });
 
-test("buy links open Polar embedded checkout on tokenmaxx.pro", async () => {
+test("buy links open Polar hosted checkout in light theme", async () => {
   const index = await readFile(new URL("../index.html", import.meta.url), "utf8");
-  const checkout = "https://buy.polar.sh/polar_cl_mp0d8xmEStHqyY2kuHPxne66hO40xNQJDKguG1DlGPQ";
+  const checkout = "https://buy.polar.sh/polar_cl_mp0d8xmEStHqyY2kuHPxne66hO40xNQJDKguG1DlGPQ?theme=light";
   const links = [...index.matchAll(/<a\b[^>]*href="(https:\/\/buy\.polar\.sh\/[^"]+)"[^>]*>/g)];
   assert.equal(links.length, 5);
   for (const [tag, href] of links) {
     assert.equal(href, checkout);
-    assert.match(tag, /\sdata-polar-checkout(?:\s|>)/);
-    assert.match(tag, /\sdata-polar-checkout-theme="light"/);
+    assert.equal(tag.includes("data-polar-checkout"), false);
+    assert.equal(tag.includes("data-polar-checkout-theme"), false);
   }
+  assert.equal(index.includes("data-polar-checkout"), false);
+  assert.equal(index.includes("embed.global.js"), false);
+  assert.equal(index.includes("@polar-sh/checkout"), false);
   assert.equal(index.includes("$3.99"), true);
   assert.equal(index.includes("₹400"), true);
   assert.equal(index.includes("All sales final"), false);
-  assert.match(
-    index,
-    /<script defer data-auto-init src="https:\/\/cdn\.jsdelivr\.net\/npm\/@polar-sh\/checkout@0\.6\.2\/dist\/embed\.global\.js"><\/script>/,
-  );
-  assert.equal(index.includes("@polar-sh/checkout@latest"), false);
+  assert.equal(index.includes("All sales final, no refunds"), false);
   const success = await readFile(new URL("../success.html", import.meta.url), "utf8");
   assert.match(success, /\/api\/checkout\?checkout_id=/);
   assert.equal(success.includes("embed.global.js"), false);
