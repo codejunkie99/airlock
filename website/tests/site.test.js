@@ -174,7 +174,7 @@ test("legal pages name the operator and clean urls rewrite", async () => {
     assert.match(html, /https:\/\/tokenmaxx\.pro/, name);
     assert.match(html, /adas\.bits@gmail\.com/, name);
     assert.match(html, /Merchant of Record/, name);
-    assert.match(html, /You can request a refund within 3 days of purchase/, name);
+    assert.match(html, /All sales are final once the license key is issued, except where required by applicable law; for duplicate charges, billing errors, or technical issues, email/, name);
     assert.match(html, /href="style\.css"/, name);
     assert.match(html, /src="mark\.svg"/, name);
     assert.equal(html.includes("href=\"terms.html\""), false, name);
@@ -227,41 +227,6 @@ test("a buyer who closed the tab can find the license-key download page", async 
   const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
   const rewrite = vercel.rewrites.find((rule) => rule.source === "/download");
   assert.equal(rewrite.destination, "/download.html");
-});
-
-test("every buy button navigates directly to the hosted checkout and records the click", async () => {
-  const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
-  const links = [...html.matchAll(/<a [^>]*data-checkout="([^"]+)" href="([^"]+)"/g)];
-  assert.deepEqual(links.map((link) => link[1]), ["nav", "hero", "setup", "footer", "floating"]);
-  assert.ok(links.every((link) => link[2].startsWith("https://buy.polar.sh/") && link[2].endsWith("?theme=light")));
-  assert.match(html, /3-day money-back guarantee/);
-  assert.doesNotMatch(html, /Only \d+ spots left|Limited time|<s>\$20<\/s>/);
-  assert.doesNotMatch(html, /embed\.global\.js/);
-
-  const code = await readFile(new URL("../checkout.js", import.meta.url), "utf8");
-  const events = [];
-  let handleClick, prevented = 0;
-  const link = { dataset: { checkout: "hero" }, addEventListener: (_, listener) => { handleClick = listener; } };
-  const window = { tokenmaxxTrack: (name) => events.push(name) };
-  vm.runInNewContext(code, {
-    window,
-    document: { querySelectorAll: () => [link] },
-  });
-  const click = (options = {}) => handleClick({ button: 0, preventDefault: () => { prevented++; }, ...options });
-  click();
-  click({ metaKey: true });
-  click({ defaultPrevented: true });
-  assert.deepEqual(events, ["Buy clicked", "Buy clicked"]);
-  assert.equal(prevented, 0, "tracking never delays native payment navigation");
-});
-
-test("analytics strips checkout identifiers from event URLs", async () => {
-  const code = await readFile(new URL("../analytics.js", import.meta.url), "utf8");
-  const window = {};
-  vm.runInNewContext(code, { window, URL, location: { origin: "https://tokenmaxx.pro" } });
-  const [kind, beforeSend] = window.vaq[0];
-  assert.equal(kind, "beforeSend");
-  assert.equal(beforeSend({ url: "https://tokenmaxx.pro/success?checkout_id=private#key", type: "pageview" }).url, "https://tokenmaxx.pro/success");
 });
 
 test("mac-only release keeps the Mac button and hides Windows on both download pages", async () => {

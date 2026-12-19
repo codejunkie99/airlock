@@ -61,7 +61,6 @@
 <p class="note">Last step: <a href="./#setup">connect your first coding agent</a> so tokenmaxx can start saving you tokens.</p></section>
 <footer><div class="foot-row foot-id"><a class="brand" href="./"><img width="29" src="mark.svg" alt="">tokenmaxx</a><p class="operator">Operated by Arnav Das · <a href="mailto:adas.bits@gmail.com">adas.bits@gmail.com</a></p></div><div class="foot-row foot-links"><a href="./#savings">Savings</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/refund">Refund Policy</a><a href="mailto:adas.bits@gmail.com">Contact</a></div></footer></main>
 <script src="platforms.js"></script>
-<script src="analytics.js"></script><script defer src="/_vercel/insights/script.js"></script>
 <script>
 (function(){
   var win=/win/i.test((navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||'');
@@ -90,10 +89,6 @@
       keyEl.textContent=data.key;
       document.getElementById('key-line').hidden=false;
       if(location.protocol!=='file:'){var open=document.getElementById('open-app');open.href='airlock://activate?key='+encodeURIComponent(data.key);open.hidden=false}
-      // Count only a payment that the license API has verified, once per checkout in this browser tab.
-      var recorded=false;
-      try{recorded=sessionStorage.getItem('tokenmaxx-paid:'+checkout)==='1';sessionStorage.setItem('tokenmaxx-paid:'+checkout,'1')}catch(e){}
-      if(!recorded)window.tokenmaxxTrack?.('Purchase completed');
       return;
     }
     if(data.status==='revoked'){err.hidden=false;err.textContent='This purchase was refunded, so its license key no longer works.';return}
