@@ -136,6 +136,53 @@ async function runCurrency({ search = "", timeZone = "UTC", country = "", reject
   };
 }
 
+test("legal pages name the operator and clean urls rewrite", async () => {
+  const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
+  const pages = {
+    "/terms": "/terms.html",
+    "/privacy": "/privacy.html",
+    "/refund": "/refund.html",
+    "/refunds": "/refund.html",
+  };
+  for (const [source, destination] of Object.entries(pages)) {
+    const rule = vercel.rewrites.find((item) => item.source === source);
+    assert.ok(rule, source);
+    assert.equal(rule.destination, destination);
+  }
+  const required = [
+    "index.html",
+    "research.html",
+    "success.html",
+    "download.html",
+    "terms.html",
+    "privacy.html",
+    "refund.html",
+  ];
+  for (const name of required) {
+    const html = await readFile(new URL(`../${name}`, import.meta.url), "utf8");
+    assert.match(html, /Operated by Arnav Das/, name);
+    assert.match(html, /mailto:adas\.bits@gmail\.com/, name);
+    assert.match(html, /href="\/terms"/, name);
+    assert.match(html, /href="\/privacy"/, name);
+    assert.match(html, /href="\/refund"/, name);
+    assert.match(html, />Contact</, name);
+  }
+  for (const name of ["terms.html", "privacy.html", "refund.html"]) {
+    const html = await readFile(new URL(`../${name}`, import.meta.url), "utf8");
+    assert.match(html, /Arnav Das/, name);
+    assert.match(html, /individual operator/, name);
+    assert.match(html, /https:\/\/tokenmaxx\.pro/, name);
+    assert.match(html, /adas\.bits@gmail\.com/, name);
+    assert.match(html, /Merchant of Record/, name);
+    assert.match(html, /All sales are final once the license key is issued, except where required by applicable law; for duplicate charges, billing errors, or technical issues, email/, name);
+    assert.match(html, /href="style\.css"/, name);
+    assert.match(html, /src="mark\.svg"/, name);
+    assert.equal(html.includes("href=\"terms.html\""), false, name);
+    assert.equal(html.includes("href=\"privacy.html\""), false, name);
+    assert.equal(html.includes("href=\"refund.html\""), false, name);
+  }
+});
+
 test("a buyer who closed the tab can find the license-key download page", async () => {
   const index = await readFile(new URL("../index.html", import.meta.url), "utf8");
   const download = await readFile(new URL("../download.html", import.meta.url), "utf8");
