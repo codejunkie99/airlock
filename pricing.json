@@ -2,10 +2,10 @@
   "schema_version": 1,
   "source": "models.dev",
   "source_url": "https://models.dev/api.json",
-  "etag": "\"ffa5fc0f78723fac814f07db231228da\"",
+  "etag": "\"b39bfa2aa5eeb153c86e1ce1bbe56640\"",
   "last_modified": null,
-  "checked_at_ms": 1797510612185,
-  "updated_at_ms": 1797510612185,
+  "checked_at_ms": 1797680103593,
+  "updated_at_ms": 1797680103593,
   "ttl_hours": 24,
   "auto_sync": true,
   "last_trigger": "github_schedule",
@@ -493,6 +493,12 @@
       "cache_write_per_m": 0.3,
       "output_per_m": 2.5
     },
+    "gemini-helium": {
+      "input_per_m": 1.5,
+      "cached_read_per_m": 0.075,
+      "cache_write_per_m": 1.5,
+      "output_per_m": 7.5
+    },
     "gemini-pro-latest": {
       "input_per_m": 2.0,
       "cached_read_per_m": 0.2,
@@ -558,6 +564,12 @@
       "cached_read_per_m": 0.104,
       "cache_write_per_m": 0.56,
       "output_per_m": 1.76
+    },
+    "glm-5.3-fast": {
+      "input_per_m": 2.8,
+      "cached_read_per_m": 0.52,
+      "cache_write_per_m": 2.8,
+      "output_per_m": 8.8
     },
     "glm-5.3-flash": {
       "input_per_m": 0.15,
@@ -967,6 +979,12 @@
       "cache_write_per_m": 2.0,
       "output_per_m": 10.0
     },
+    "kimi-k3.1-pro-fast": {
+      "input_per_m": 4.0,
+      "cached_read_per_m": 0.4,
+      "cache_write_per_m": 4.0,
+      "output_per_m": 20.0
+    },
     "laguna-s-2.1-free": {
       "input_per_m": 0.0,
       "cached_read_per_m": 0.0,
@@ -1116,6 +1134,12 @@
       "cached_read_per_m": 0.004,
       "cache_write_per_m": 0.0,
       "output_per_m": 0.5
+    },
+    "muse-ember-1.1": {
+      "input_per_m": 0.07,
+      "cached_read_per_m": 0.002,
+      "cache_write_per_m": 0.07,
+      "output_per_m": 0.35
     },
     "muse-ember-1.1-free": {
       "input_per_m": 0.0,
