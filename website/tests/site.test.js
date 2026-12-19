@@ -182,6 +182,71 @@ test("a buyer who closed the tab can find the license-key download page", async 
   assert.equal(rewrite.destination, "/download.html");
 });
 
+test("every buy button keeps a hosted link and opens the embedded checkout when available", async () => {
+  const html = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  const links = [...html.matchAll(/<a [^>]*data-checkout="([^"]+)" href="([^"]+)"/g)];
+  assert.deepEqual(links.map((link) => link[1]), ["nav", "hero", "setup", "footer", "floating"]);
+  assert.ok(links.every((link) => link[2].startsWith("https://buy.polar.sh/") && link[2].endsWith("?theme=light")));
+  assert.match(html, /3-day money-back guarantee/);
+  assert.doesNotMatch(html, /Only \d+ spots left|Limited time|<s>\$20<\/s>/);
+
+  const code = await readFile(new URL("../checkout.js", import.meta.url), "utf8");
+  const href = links[1][2];
+  const events = [];
+  const listeners = {};
+  let handleClick, prevented = 0, focused = false, opened = 0, fallback, redirected;
+  const link = { href, dataset: { checkout: "hero" }, addEventListener: (_, listener) => { handleClick = listener; }, focus: () => { focused = true; } };
+  const window = { tokenmaxxTrack: (name) => events.push(name) };
+  vm.runInNewContext(code, {
+    window,
+    navigator: { userAgent: "Chrome/140.0" },
+    document: { querySelectorAll: () => [link] },
+    location: { assign: (url) => { redirected = url; } },
+    setTimeout: (fn) => { fallback = fn; return 1; },
+    clearTimeout: () => { fallback = undefined; },
+  });
+  const click = (options = {}) => handleClick({ button: 0, preventDefault: () => { prevented++; }, ...options });
+  await click();
+  assert.equal(prevented, 0, "hosted checkout remains usable without the SDK");
+  window.Polar = { EmbedCheckout: { create: async (url, theme) => {
+    assert.equal(url, href);
+    assert.equal(theme, "light");
+    opened++;
+    return { addEventListener: (name, listener) => { listeners[name] = listener; } };
+  } } };
+  await click({ metaKey: true });
+  assert.equal(opened, 0, "new-tab navigation remains native");
+  await click();
+  await click();
+  assert.equal(opened, 1, "only one embedded payment form can be open");
+  assert.equal(fallback, undefined);
+  listeners.confirmed();
+  listeners.close();
+  assert.ok(events.includes("Checkout opened") && events.includes("Payment submitted"));
+  assert.equal(focused, true);
+  window.Polar.EmbedCheckout.create = () => Promise.reject(new Error("blocked"));
+  await click();
+  assert.equal(redirected, href, "SDK failure falls back to the hosted checkout");
+
+  vm.runInNewContext(code, {
+    window,
+    navigator: { userAgent: "AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15" },
+    document: { querySelectorAll: () => [link] },
+  });
+  const previousPreventions = prevented;
+  await click();
+  assert.equal(prevented, previousPreventions, "Safari goes straight to the hosted payment form");
+});
+
+test("analytics strips checkout identifiers from event URLs", async () => {
+  const code = await readFile(new URL("../analytics.js", import.meta.url), "utf8");
+  const window = {};
+  vm.runInNewContext(code, { window, URL, location: { origin: "https://tokenmaxx.pro" } });
+  const [kind, beforeSend] = window.vaq[0];
+  assert.equal(kind, "beforeSend");
+  assert.equal(beforeSend({ url: "https://tokenmaxx.pro/success?checkout_id=private#key", type: "pageview" }).url, "https://tokenmaxx.pro/success");
+});
+
 test("mac-only release keeps the Mac button and hides Windows on both download pages", async () => {
   const code = await readFile(new URL("../platforms.js", import.meta.url), "utf8");
   const root = {};
