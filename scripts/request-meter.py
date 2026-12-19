@@ -45,8 +45,8 @@ CREATE VIEW request_savings AS
  SELECT r.*,count(c.id) AS airlock_calls,count(m.id) AS matched_calls,
  input_cost_micro/1000000.0 AS est_input_usd,
  (input_cost_micro+(output_tokens+CASE WHEN client='opencode' THEN coalesce(reasoning_tokens,0) ELSE 0 END)*output_rate)/1000000.0 AS est_request_usd,
- sum(m.saved) AS trimmed_bytes, sum(m.saved)/4 AS est_saved_tokens,
- (sum(m.saved)/4)*input_cost_micro/nullif(context_tokens,0)/1000000.0 AS est_saved_usd
+  sum(m.saved) AS trimmed_bytes, sum(m.saved)/4 AS est_saved_tokens,
+  (sum(m.saved)/4.0)*input_usd_per_million/1000000.0 AS est_saved_usd
  FROM priced r LEFT JOIN calls c ON c.request=r.id LEFT JOIN metrics m ON m.id=c.metric
  GROUP BY r.id;
 """
@@ -106,9 +106,13 @@ def record(db, client, file_id, row, prices, start):
         ts = row["ts"]
         if ts >= start:
             sent = row["sent_b"]
-            db.execute("INSERT OR IGNORE INTO metrics VALUES(?,?,?,?,?)",
-                       (digest(ts, row.get("op_sig"), sent, row["effective_raw_b"]), ts,
-                        row["tool"], sent, max(0, row["effective_raw_b"]-sent)))
+            baseline = row.get("baseline_b")
+            if baseline is None:
+                baseline = min(30000, max(0, row["effective_raw_b"]-row.get("web_raw_b", 0)))
+            metric_id = row.get("event_id") or digest(ts, row.get("op_sig"), sent, row["effective_raw_b"])
+            db.execute("""INSERT INTO metrics VALUES(?,?,?,?,?)
+                       ON CONFLICT(id) DO UPDATE SET saved=excluded.saved""",
+                       (metric_id, ts, row["tool"], sent, max(0, baseline-sent)))
         return
     turn = None
     if client == "codex":
@@ -188,8 +192,10 @@ def sources():
 
 
 def scan(db):
-    if db.execute("PRAGMA user_version").fetchone()[0]<2:
-        db.executescript("BEGIN;"+SCHEMA+"PRAGMA user_version=2; COMMIT;")
+    if db.execute("PRAGMA user_version").fetchone()[0]<3:
+        # Earlier amounts did not cap individual output and included downloaded HTML.
+        # Retain the usage records and matches, but clear estimates that cannot be reconstructed.
+        db.executescript("BEGIN;"+SCHEMA+"UPDATE metrics SET saved=NULL; PRAGMA user_version=3; COMMIT;")
     initial = db.execute("SELECT start_ms FROM settings").fetchone()
     start = initial[0] if initial else int(time.time()*1000)
     if not initial:

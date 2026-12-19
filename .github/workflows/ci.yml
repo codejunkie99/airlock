@@ -39,6 +39,10 @@ jobs:
       - run: npm ci
       - run: npm test
 
+      - name: Test dashboard savings
+        working-directory: .
+        run: node scripts/test_dashboard_savings.cjs
+
   macos-arm64-ci:
     name: macOS arm64 Rust, SwiftUI & MCP Schema
     runs-on: macos-15

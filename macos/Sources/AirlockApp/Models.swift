@@ -239,6 +239,15 @@ struct MeasuredTotals: Codable, Sendable {
     let secretsRedacted: UInt64
     let threatsBlocked: UInt64
     let estUsdSaved: Double
+    var savingsEvents: UInt64? = nil
+
+    var savingsExplanation: String {
+        var text = "Estimated direct input savings at four bytes per token and current input rates."
+        if let count = savingsEvents, count < events {
+            text += " Output measurements are available for \(count) of \(events) recorded events."
+        }
+        return text
+    }
 
     enum CodingKeys: String, CodingKey {
         case events, commands, batches, spills
@@ -268,6 +277,7 @@ struct MeasuredTotals: Codable, Sendable {
         case secretsRedacted = "secrets_redacted"
         case threatsBlocked = "threats_blocked"
         case estUsdSaved = "est_usd_saved"
+        case savingsEvents = "savings_events"
     }
 
     static let empty = MeasuredTotals(
@@ -294,10 +304,12 @@ struct TimeBucket: Codable, Identifiable, Sendable {
     let failures: UInt64
     /// Missing from engines older than the carry-aware savings math.
     var estTokensSaved: UInt64? = nil
+    var estUsdSaved: Double? = nil
 
     enum CodingKeys: String, CodingKey {
         case events, commands, spills, failures
         case estTokensSaved = "est_tokens_saved"
+        case estUsdSaved = "est_usd_saved"
         case startMs = "start_ms"
         case endMs = "end_ms"
         case turnsAvoided = "turns_avoided"

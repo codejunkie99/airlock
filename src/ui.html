@@ -481,41 +481,6 @@
     margin: 0 0 0.7rem;
   }
 
-  .preset-grid {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.42rem;
-    margin-bottom: 0.85rem;
-  }
-
-  .preset-btn {
-    padding: 0.5rem 0.6rem;
-    border: 1px solid var(--hair);
-    border-radius: 3px;
-    font-size: 0.82rem;
-    text-align: left;
-    color: var(--ink-2);
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0.14rem;
-    font-variant-numeric: tabular-nums;
-  }
-  .preset-name {
-    font-weight: 500;
-    color: inherit;
-  }
-  .preset-rate {
-    font-size: 0.78rem;
-    color: var(--ink-3);
-  }
-  .preset-btn:hover { background: var(--hover); color: var(--ink); }
-  .preset-btn.active {
-    border-color: var(--signal);
-    color: var(--ink);
-    background: var(--hover);
-  }
-
   .est-fields {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1045,16 +1010,16 @@
       <div class="hero-cell" id="heroTimeCell">
         <div class="hero-label">Time saved</div>
         <div class="hero-value" id="heroTime">~0s</div>
-        <div class="hero-sub-1" id="heroTimeSub1">0 turns · 0 built-in</div>
+        <div class="hero-sub-1" id="heroTimeSub1">0 grouped · 0 built-in</div>
       </div>
 
       <!-- 2. MONEY SAVED -->
       <div class="hero-cell hero-cell-money">
-        <div class="hero-label">Money saved</div>
+        <div class="hero-label">Est. money saved</div>
         <div class="hero-value" id="heroMoney">~$0.00</div>
         <div class="hero-sub-1">
           <span id="heroMoneyPrefix">~0 tok · </span>
-          <button type="button" class="inline-trigger" id="estTrigger">Gemini ▾</button>
+          <button type="button" class="inline-trigger" id="estTrigger">Estimate ▾</button>
         </div>
 
         <div class="est-pop" id="estPopover" role="dialog" aria-label="Estimator assumptions">
@@ -1062,23 +1027,14 @@
             <span class="est-title">Estimator assumptions</span>
             <button type="button" class="est-reset" id="estResetBtn">Reset</button>
           </div>
-          <p class="est-note">Estimated from local counts · adjust assumptions below</p>
-          <div class="preset-grid" id="presetGrid"></div>
+          <p class="est-note" id="savingsBasis">Direct input savings estimated from recorded output at four bytes per token and current input rates.</p>
           <div class="est-fields">
-            <div class="est-field">
-              <label for="inpCustomRate">Rate ($/M tok)</label>
-              <input id="inpCustomRate" type="number" step="0.1" min="0.01">
-            </div>
-            <div class="est-field">
-              <label for="inpTurnKTok">K tok / turn</label>
-              <input id="inpTurnKTok" type="number" step="1" min="0">
-            </div>
             <div class="est-field">
               <label for="inpSpawnMs">Spawn ms</label>
               <input id="inpSpawnMs" type="number" step="50" min="0">
             </div>
             <div class="est-field">
-              <label for="inpTurnS">Turn sec</label>
+              <label for="inpTurnS">Grouped cmd sec</label>
               <input id="inpTurnS" type="number" step="0.5" min="0">
             </div>
           </div>
@@ -1099,7 +1055,7 @@
 
       <!-- 4. TURNS SAVED -->
       <div class="hero-cell" id="heroTurnsCell">
-        <div class="hero-label">Turns saved</div>
+        <div class="hero-label">Extra commands grouped</div>
         <div class="hero-value" id="heroTurns">0</div>
         <div class="hero-sub-1" id="heroTurnsSub1">0 commands · 0 batches</div>
       </div>
@@ -1170,19 +1126,9 @@
   const TOKEN = "__AIRLOCK_CSRF_TOKEN__";
   const UI_FONT = '"Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif';
 
-  const PRESETS = [
-    { id: "gemini",  label: "Gemini",  rate: 1.25 },
-    { id: "claude",  label: "Claude",  rate: 3.00 },
-    { id: "chatgpt", label: "ChatGPT", rate: 2.50 }
-  ];
-
   const DEFAULTS = {
-    preset: "gemini",
-    customRate: 1.25,
-    spawnMs: 300,
-    turnS: 2.5,
-    bpt: 3.8,
-    turnKTok: 10
+    spawnMs: 250,
+    turnS: 2.5
   };
 
   function lsGet(key, fallback) {
@@ -1198,46 +1144,10 @@
     try { localStorage.setItem(key, String(val)); } catch (_) {}
   }
 
-  function lsRemove(key) {
-    try { localStorage.removeItem(key); } catch (_) {}
-  }
-
   function lsNum(key, fallback, min) {
     const raw = parseFloat(lsGet(key, ""));
     return Number.isFinite(raw) && raw >= min ? raw : fallback;
   }
-
-  function normalizePresetId(raw) {
-    if (!raw) return null;
-    const key = String(raw).trim().toLowerCase();
-    if (key === "gemini" || key === "gemini-pro" || key === "gemini-flash") return "gemini";
-    if (key === "claude" || key === "haiku" || key === "sonnet" || key === "opus") return "claude";
-    if (key === "chatgpt" || key === "gpt4o") return "chatgpt";
-    if (key === "custom") return "custom";
-    return null;
-  }
-
-  function inferHostPreset(snap) {
-    const mapClient = cid => {
-      if (cid === "antigravity") return "gemini";
-      if (cid === "claude-code" || cid === "claude-desktop") return "claude";
-      if (cid === "codex") return "chatgpt";
-      return null;
-    };
-    if (st.client) {
-      const mapped = mapClient(st.client);
-      if (mapped) return mapped;
-    }
-    const clients = snap?.by_client || [];
-    const active = clients.find(c => (Number(c.events) || 0) > 0 && mapClient(c.id));
-    if (active) return mapClient(active.id);
-    const configured = clients.find(c => c.configured && mapClient(c.id));
-    if (configured) return mapClient(configured.id);
-    return DEFAULTS.preset;
-  }
-
-  const storedPresetRaw = lsGet("airlock_rate_preset", "");
-  const initialPreset = normalizePresetId(storedPresetRaw);
 
   const st = {
     win: lsGet("airlock_win", "all"),
@@ -1247,13 +1157,8 @@
     project: null,
     tab: "hosts",
     traceCat: "all",
-    preset: initialPreset || DEFAULTS.preset,
-    presetExplicit: initialPreset !== null,
-    customRate: lsNum("airlock_custom_rate", DEFAULTS.customRate, 0.01),
     spawnMs: lsNum("airlock_spawn_ms", DEFAULTS.spawnMs, 0),
     turnS: lsNum("airlock_turn_s", DEFAULTS.turnS, 0),
-    bpt: lsNum("airlock_bpt", DEFAULTS.bpt, 1),
-    turnKTok: lsNum("airlock_turn_ktok", DEFAULTS.turnKTok, 0),
     snap: null,
     lastFp: "",
     hoverIdx: -1,
@@ -1346,29 +1251,13 @@
     return `${Math.floor(diff / 86400)}d ago`;
   }
 
-  function activeRate() {
-    if (st.preset === "custom") return st.customRate;
-    const p = PRESETS.find(x => x.id === st.preset);
-    return p ? p.rate : DEFAULTS.customRate;
-  }
-
-  function activePresetLabel() {
-    if (st.preset === "custom") return "Custom";
-    const p = PRESETS.find(x => x.id === st.preset);
-    return p ? p.label : "Gemini";
-  }
-
   function calcEstimates(totals) {
-    const savedBytes = Number(totals?.bytes_saved) || 0;
     const turnsSaved = Number(totals?.turns_avoided) || 0;
     const builtinJobs = Number(totals?.builtin_jobs) || 0;
-    const trimmedTokens = Math.round(savedBytes / Math.max(1, st.bpt));
-    const turnTokens = Math.round(turnsSaved * st.turnKTok * 1000);
-    const tokens = trimmedTokens + turnTokens;
-    const rate = activeRate();
-    const moneyUsd = (tokens / 1_000_000) * rate;
+    const tokens = Number(totals?.est_tokens_saved) || 0;
+    const moneyUsd = Number(totals?.est_usd_saved) || 0;
     const timeSec = turnsSaved * st.turnS + builtinJobs * (st.spawnMs / 1000);
-    return { trimmedTokens, turnTokens, tokens, rate, moneyUsd, timeSec };
+    return { tokens, moneyUsd, timeSec };
   }
 
   function applyTheme(theme) {
@@ -1435,6 +1324,9 @@
       s.filtered_events,
       s.latest_ts,
       s.totals?.bytes_saved,
+      s.totals?.est_tokens_saved,
+      s.totals?.est_usd_saved,
+      s.totals?.savings_events,
       s.totals?.commands,
       s.alerts?.length || 0,
       (s.agents || []).map(a => `${a.id}:${a.detected ? 1 : 0}:${a.configured ? 1 : 0}`).join(",")
@@ -1534,16 +1426,17 @@
 
     // 1. TIME SAVED
     $("heroTime").textContent = fmtDurationSec(est.timeSec);
-    $("heroTimeSub1").textContent = `${plural(t.turns_avoided, "turn", "turns")} · ${fmtInt(t.builtin_jobs)} built-in`;
-    $("heroTimeCell").title = `Est. (${Math.round(st.spawnMs)}ms/spawn · ${st.turnS}s/turn)`;
+    $("heroTimeSub1").textContent = `${fmtInt(t.turns_avoided)} grouped · ${fmtInt(t.builtin_jobs)} built-in`;
+    $("heroTimeCell").title = `Est. (${Math.round(st.spawnMs)}ms/spawn · ${st.turnS}s/grouped command)`;
 
     // 2. MONEY SAVED
     $("heroMoney").textContent = fmtMoney(est.moneyUsd);
     $("heroMoneyPrefix").textContent = `~${fmtTok(est.tokens)} tok · `;
-    $("estTrigger").textContent = `${activePresetLabel()} ▾`;
-    $("heroMoney").title = est.turnTokens > 0
-      ? `Est. @ $${est.rate.toFixed(2)}/M · ${fmtTok(est.trimmedTokens)} trimmed + ${fmtTok(est.turnTokens)} turn tok (${st.turnKTok}K/turn)`
-      : `Est. @ $${est.rate.toFixed(2)}/M · ${fmtTok(est.trimmedTokens)} trimmed tok`;
+    const coverage = t.savings_events != null && t.savings_events < t.events
+      ? ` Output measurements retained for ${fmtInt(t.savings_events)} of ${fmtInt(t.events)} events.` : "";
+    const basis = "Direct input savings estimated from recorded output at four bytes per token and current input rates." + coverage;
+    $("heroMoney").title = basis;
+    $("savingsBasis").textContent = basis;
 
     // 3. CONTEXT SAVED
     const rawB = Number(t.effective_raw_b) || 0;
@@ -1609,7 +1502,7 @@
             <span class="prop-sub">${esc(statusTxt)}</span>
           </div>
           <div class="prop-right">
-            <span class="prop-sub">${plural(c.commands, "cmd", "cmds")} · ${plural(c.turns_avoided, "turn", "turns")}</span>
+            <span class="prop-sub">${plural(c.commands, "cmd", "cmds")} · ${fmtInt(c.turns_avoided)} grouped</span>
             <span class="prop-val">${fmtBytes(c.bytes_saved)}</span>
           </div>
         </div>
@@ -1855,7 +1748,7 @@
       `;
     } else {
       el.innerHTML = `
-        <span class="legend-item"><span class="swatch" style="background:var(--signal)"></span>Turns saved</span>
+        <span class="legend-item"><span class="swatch" style="background:var(--signal)"></span>Commands grouped</span>
         <span class="legend-item"><span class="swatch" style="background:var(--steel)"></span>Commands</span>
       `;
     }
@@ -1986,14 +1879,14 @@
       if (st.chartMode === "data") {
         readout.textContent = `${lbl} · ${fmtBytes(b.bytes_saved)} saved · ${fmtBytes(b.sent_b)} sent · ${b.commands} cmds`;
       } else {
-        readout.textContent = `${lbl} · ${b.turns_avoided} turns saved · ${b.commands} cmds · ${b.failures} failures`;
+        readout.textContent = `${lbl} · ${b.turns_avoided} extra commands grouped · ${b.commands} cmds · ${b.failures} failures`;
       }
       readout.style.color = cssVar("--ink");
     } else {
       const t = snap.totals || {};
       readout.textContent = st.chartMode === "data"
         ? `Window total: ${fmtBytes(t.bytes_saved)} saved · ${fmtBytes(t.sent_b)} sent`
-        : `Window total: ${fmtInt(t.turns_avoided)} turns saved · ${fmtInt(t.commands)} cmds`;
+        : `Window total: ${fmtInt(t.turns_avoided)} extra commands grouped · ${fmtInt(t.commands)} cmds`;
       readout.style.color = ink2;
     }
   }
@@ -2019,24 +1912,6 @@
   }
 
   function renderPopoverInputs() {
-    const grid = $("presetGrid");
-    grid.innerHTML = PRESETS.map(p => {
-      return `<button type="button" class="preset-btn${st.preset === p.id ? " active" : ""}" data-preset="${p.id}"><span class="preset-name">${p.label}</span><span class="preset-rate">$${p.rate.toFixed(2)}</span></button>`;
-    }).join("");
-
-    grid.querySelectorAll("[data-preset]").forEach(btn => {
-      btn.addEventListener("click", () => {
-        st.preset = btn.dataset.preset;
-        st.presetExplicit = true;
-        lsSet("airlock_rate_preset", st.preset);
-        renderPopoverInputs();
-        if (st.snap) renderHero(st.snap);
-        if ($("shareModal").classList.contains("open")) renderShareCard();
-      });
-    });
-
-    $("inpCustomRate").value = activeRate();
-    $("inpTurnKTok").value = st.turnKTok;
     $("inpSpawnMs").value = st.spawnMs;
     $("inpTurnS").value = st.turnS;
   }
@@ -2112,18 +1987,16 @@
         label: "Time saved",
         val: fmtDurationSec(est.timeSec),
         color: "#F2F2F0",
-        sub1: `Est. · ${plural(t.turns_avoided, "turn", "turns")} + ${fmtInt(t.builtin_jobs)} built-in`,
-        sub2: `${Math.round(st.spawnMs)}ms/spawn · ${st.turnS}s/turn`
+        sub1: `Est. · ${fmtInt(t.turns_avoided)} grouped + ${fmtInt(t.builtin_jobs)} built-in`,
+        sub2: `${Math.round(st.spawnMs)}ms/spawn · ${st.turnS}s/grouped command`
       },
       {
         x: 636, y: 144,
-        label: "Money saved",
+        label: "Est. money saved",
         val: fmtMoney(est.moneyUsd),
         color: "#F2F2F0",
-        sub1: `Est. · ~${fmtTok(est.tokens)} input tok · ${activePresetLabel()}`,
-        sub2: st.turnKTok > 0
-          ? `$${est.rate.toFixed(2)}/M · ${st.turnKTok}K tok/turn`
-          : `$${est.rate.toFixed(2)}/M input tokens`
+        sub1: `Est. · ~${fmtTok(est.tokens)} input tok`,
+        sub2: "4 bytes/token · current input rates"
       },
       {
         x: 72, y: 360,
@@ -2135,7 +2008,7 @@
       },
       {
         x: 636, y: 360,
-        label: "Turns saved",
+        label: "Commands grouped",
         val: fmtInt(t.turns_avoided),
         color: "#F2F2F0",
         sub1: `${plural(t.commands, "command", "commands")} in ${plural(t.batches, "batch", "batches")}`,
@@ -2191,10 +2064,6 @@
     if (!hasEvents) {
       renderColdStart(snap);
       return;
-    }
-
-    if (!st.presetExplicit) {
-      st.preset = inferHostPreset(snap);
     }
 
     renderHero(snap);
@@ -2253,46 +2122,13 @@
     $("estPopover").addEventListener("click", e => e.stopPropagation());
 
     $("estResetBtn").addEventListener("click", () => {
-      lsRemove("airlock_rate_preset");
-      st.presetExplicit = false;
-      st.preset = st.snap ? inferHostPreset(st.snap) : DEFAULTS.preset;
-      st.customRate = DEFAULTS.customRate;
       st.spawnMs = DEFAULTS.spawnMs;
       st.turnS = DEFAULTS.turnS;
-      st.bpt = DEFAULTS.bpt;
-      st.turnKTok = DEFAULTS.turnKTok;
-      lsSet("airlock_custom_rate", st.customRate);
       lsSet("airlock_spawn_ms", st.spawnMs);
       lsSet("airlock_turn_s", st.turnS);
-      lsSet("airlock_bpt", st.bpt);
-      lsSet("airlock_turn_ktok", st.turnKTok);
       renderPopoverInputs();
       if (st.snap) renderHero(st.snap);
       if ($("shareModal").classList.contains("open")) renderShareCard();
-    });
-
-    $("inpCustomRate").addEventListener("input", e => {
-      const v = parseFloat(e.target.value);
-      if (Number.isFinite(v) && v >= 0.01) {
-        st.preset = "custom";
-        st.presetExplicit = true;
-        st.customRate = v;
-        lsSet("airlock_rate_preset", "custom");
-        lsSet("airlock_custom_rate", v);
-        $("presetGrid").querySelectorAll(".preset-btn").forEach(b => b.classList.remove("active"));
-        if (st.snap) renderHero(st.snap);
-        if ($("shareModal").classList.contains("open")) renderShareCard();
-      }
-    });
-
-    $("inpTurnKTok").addEventListener("input", e => {
-      const v = parseFloat(e.target.value);
-      if (Number.isFinite(v) && v >= 0) {
-        st.turnKTok = v;
-        lsSet("airlock_turn_ktok", v);
-        if (st.snap) renderHero(st.snap);
-        if ($("shareModal").classList.contains("open")) renderShareCard();
-      }
     });
 
     $("inpSpawnMs").addEventListener("input", e => {

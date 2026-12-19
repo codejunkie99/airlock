@@ -522,7 +522,7 @@ struct OnboardingFlowView: View {
 
                         if scan.airlockAlreadySavedTokens > 0 {
                             SoftBadge(
-                                "\(Formatters.compactTokens(scan.airlockAlreadySavedTokens)) live saved",
+                                "~\(Formatters.compactTokens(scan.airlockAlreadySavedTokens)) saved",
                                 tone: .success,
                                 size: .sm,
                                 leadingDot: true
@@ -544,7 +544,7 @@ struct OnboardingFlowView: View {
                         }
                         if scan.airlockAlreadySavedTokens > 0 {
                             SoftBadge(
-                                "\(Formatters.compactTokens(scan.airlockAlreadySavedTokens)) live saved",
+                                "~\(Formatters.compactTokens(scan.airlockAlreadySavedTokens)) saved",
                                 tone: .success,
                                 size: .sm,
                                 leadingDot: true
@@ -840,7 +840,7 @@ struct OnboardingFlowView: View {
 
             Text(
                 activeWindow == .all
-                    ? "No local coding-agent session logs were found on this Mac yet. tokenmaxx will track every token saved in real time once you connect your tools."
+                    ? "No local coding-agent session logs were found on this Mac yet. tokenmaxx will estimate direct input savings once you connect your tools."
                     : "Switch the window above to 7d, 30d, or All to inspect your earlier sessions across Claude Code, Antigravity, Codex, and OpenCode."
             )
             .airlockType(.detail)

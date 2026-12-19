@@ -12,6 +12,11 @@ for _ in range(2):
         m["record"](db,c,"test",r,rates,0)
 out=db.execute("select client,fresh_tokens,cached_input_tokens,est_request_usd from request_savings").fetchall()
 assert len(out)==2 and all(r[1:]==(100,900,0.00316) for r in out),out
+legacy = dict(ts=100, tool="batch", sent_b=8000, effective_raw_b=100000, web_raw_b=90000)
+direct = dict(ts=101, tool="batch", sent_b=8000, effective_raw_b=300000, baseline_b=30100, event_id="test")
+for row in (legacy,direct,direct):
+    m["record"](db,"metrics","test",row,rates,0)
+assert db.execute("select saved from metrics order by ts").fetchall()==[(2000,),(22100,)]
 with tempfile.TemporaryDirectory() as temp:
     home=Path(temp)
     m["read_sql"].__globals__["HOME"]=home

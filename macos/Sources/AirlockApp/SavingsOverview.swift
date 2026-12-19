@@ -133,12 +133,12 @@ struct SavingsOverview: View {
                 .animation(reduceMotion ? nil : AirlockMotion.calm, value: amount)
                 .lineLimit(1)
                 .minimumScaleFactor(0.62)
-            Text("\(Formatters.compactTokens(totals.estTokensSaved)) tokens saved")
+            Text("~\(Formatters.compactTokens(totals.estTokensSaved)) tokens saved")
                 .font(AirlockType.detail.font)
                 .foregroundStyle(AirlockTheme.muted)
                 .lineLimit(1)
         }
-        .help(AirlockFormat.plural(totals.estTokensSaved, singular: "token") + " saved")
+        .help(totals.savingsExplanation)
     }
 
     private var metrics: some View {
