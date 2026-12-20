@@ -2,10 +2,10 @@
   "schema_version": 1,
   "source": "models.dev",
   "source_url": "https://models.dev/api.json",
-  "etag": "\"b39bfa2aa5eeb153c86e1ce1bbe56640\"",
+  "etag": "\"855c8bae238f26e1bdb41e451258e097\"",
   "last_modified": null,
-  "checked_at_ms": 1797680103593,
-  "updated_at_ms": 1797680103593,
+  "checked_at_ms": 1797767016012,
+  "updated_at_ms": 1797767016012,
   "ttl_hours": 24,
   "auto_sync": true,
   "last_trigger": "github_schedule",
@@ -326,10 +326,10 @@
       "output_per_m": 10.0
     },
     "gemini-2.5-pro": {
-      "input_per_m": 0.75,
-      "cached_read_per_m": 0.075,
-      "cache_write_per_m": 0.75,
-      "output_per_m": 3.75
+      "input_per_m": 1.5,
+      "cached_read_per_m": 0.15,
+      "cache_write_per_m": 1.5,
+      "output_per_m": 7.5
     },
     "gemini-2.5-pro-preview-tts": {
       "input_per_m": 1.0,
@@ -428,22 +428,22 @@
       "output_per_m": 21.0
     },
     "gemini-3.6-flash": {
-      "input_per_m": 0.75,
-      "cached_read_per_m": 0.075,
-      "cache_write_per_m": 0.75,
-      "output_per_m": 3.75
+      "input_per_m": 1.5,
+      "cached_read_per_m": 0.15,
+      "cache_write_per_m": 1.5,
+      "output_per_m": 7.5
     },
     "gemini-3.7-flash": {
-      "input_per_m": 0.75,
-      "cached_read_per_m": 0.075,
-      "cache_write_per_m": 0.75,
-      "output_per_m": 3.75
+      "input_per_m": 1.5,
+      "cached_read_per_m": 0.15,
+      "cache_write_per_m": 1.5,
+      "output_per_m": 7.5
     },
     "gemini-3.8-flash": {
-      "input_per_m": 0.75,
-      "cached_read_per_m": 0.075,
-      "cache_write_per_m": 0.75,
-      "output_per_m": 3.75
+      "input_per_m": 1.5,
+      "cached_read_per_m": 0.15,
+      "cache_write_per_m": 1.5,
+      "output_per_m": 7.5
     },
     "gemini-4-argon": {
       "input_per_m": 4.0,
@@ -482,10 +482,10 @@
       "output_per_m": 0.0
     },
     "gemini-flash-latest": {
-      "input_per_m": 0.75,
-      "cached_read_per_m": 0.075,
-      "cache_write_per_m": 0.75,
-      "output_per_m": 3.75
+      "input_per_m": 1.5,
+      "cached_read_per_m": 0.15,
+      "cache_write_per_m": 1.5,
+      "output_per_m": 7.5
     },
     "gemini-flash-lite-latest": {
       "input_per_m": 0.3,
@@ -919,6 +919,12 @@
       "cache_write_per_m": 0.0,
       "output_per_m": 0.0
     },
+    "hy4": {
+      "input_per_m": 0.834,
+      "cached_read_per_m": 0.042,
+      "cache_write_per_m": 0.834,
+      "output_per_m": 2.501
+    },
     "hy4-flash-free": {
       "input_per_m": 0.0,
       "cached_read_per_m": 0.0,
@@ -1117,6 +1123,12 @@
       "cache_write_per_m": 0.0,
       "output_per_m": 0.0
     },
+    "minimax-m3.1-flash": {
+      "input_per_m": 0.15,
+      "cached_read_per_m": 0.015,
+      "cache_write_per_m": 0.15,
+      "output_per_m": 0.6
+    },
     "minimax-m3.1-flash-free": {
       "input_per_m": 0.0,
       "cached_read_per_m": 0.0,
@@ -1194,6 +1206,12 @@
       "cached_read_per_m": 0.0,
       "cache_write_per_m": 0.0,
       "output_per_m": 0.0
+    },
+    "nemotron-3.5-super-vl": {
+      "input_per_m": 0.15,
+      "cached_read_per_m": 0.02,
+      "cache_write_per_m": 0.15,
+      "output_per_m": 0.5
     },
     "nemotron-3.5-super-vl-free": {
       "input_per_m": 0.0,
