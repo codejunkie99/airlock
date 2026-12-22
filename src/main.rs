@@ -1274,8 +1274,9 @@ fn settings_change(command: Option<&Commands>) -> Option<&'static str> {
         | Commands::Proxy { .. }
         | Commands::Audit { .. }
         | Commands::Redact { .. }
-        | Commands::TestApproval { .. }
         | Commands::Licenses => return None,
+        // A test prompt can persist an allowlist rule or lock Read-Only, so it is a settings change.
+        Commands::TestApproval { .. } => "airlock test-approval",
     })
 }
 
@@ -2352,6 +2353,7 @@ mod tests {
                 "airlock mcp-servers unwrap",
             ),
             (vec!["airlock", "mcp-servers", "unwrap", "cursor", "postgres"], "airlock mcp-servers unwrap"),
+            (vec!["airlock", "test-approval", "git push --force"], "airlock test-approval"),
         ];
         for (argv, change) in changes {
             assert_eq!(settings_change(parsed(&argv).as_ref()), Some(change), "{argv:?}");
@@ -2381,7 +2383,6 @@ mod tests {
             vec!["airlock", "mcp"],
             vec!["airlock", "status", "--json"],
             vec!["airlock", "engine-sync", "--app-version", "1.0.0"],
-            vec!["airlock", "test-approval", "airlock policy set --mode paused"],
             vec!["airlock", "hook", "claude-code"],
             vec!["airlock", "pricing", "set-auto", "false"],
             vec!["airlock", "redact", "airlock policy set"],
@@ -2394,6 +2395,7 @@ mod tests {
 
     /// Makes this test binary act as an engine about to change its settings. The parent
     /// runs the fake app.
+    #[cfg(unix)]
     const SETTINGS_GATE_CHILD: &str = "AIRLOCK_TEST_SETTINGS_GATE_CHILD";
 
     /// The engine asks the app over the approval socket and goes ahead only on an allow.
@@ -2518,8 +2520,18 @@ mod tests {
                 if request.is_none() {
                     assert!(stderr.contains("HUD socket unavailable"), "{name}: {stderr}");
                 }
-                // Nothing is written before an approval: not a policy, not an audit event.
-                assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "{name}");
+                if *name == "lock_read_only" {
+                    // The settings change is refused, and the lock itself is persisted.
+                    let policy: serde_json::Value = serde_json::from_str(
+                        &std::fs::read_to_string(home.join("policy.json")).unwrap(),
+                    )
+                    .unwrap();
+                    assert_eq!(policy["mode"], "read_only", "{name}");
+                    assert!(!home.join("audit.jsonl").exists(), "{name}");
+                } else {
+                    // Nothing is written before an approval: not a policy, not an audit event.
+                    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 0, "{name}");
+                }
             }
             let _ = std::fs::remove_dir_all(&home);
         }

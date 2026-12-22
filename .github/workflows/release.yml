@@ -15,9 +15,9 @@ on:
           - all
           - windows-only
 
-# The workflow uploads to Blob storage itself and never writes to GitHub.
+# Windows release jobs attach the zip to the GitHub Release. Blob upload uses its own token.
 permissions:
-  contents: read
+  contents: write
 
 # Two tags must not race on releases/latest.json.
 concurrency:

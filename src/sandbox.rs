@@ -1,6 +1,4 @@
-use std::ffi::OsStr;
-#[cfg(not(windows))]
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// Configuration for the macOS kernel Seatbelt (`sandbox-exec`) wrapper.
@@ -288,8 +286,8 @@ pub fn wrap_for_sandbox(
     Some(("/usr/bin/sandbox-exec".to_string(), wrapped_args))
 }
 
-/// `OsString`-preserving variant of `wrap_for_sandbox` used by `runner_unix`.
-#[cfg(not(windows))]
+/// `OsString`-preserving variant of `wrap_for_sandbox` used by session launch and `runner_unix`.
+/// On Windows this is a no-op: Seatbelt is macOS-only, and `is_available()` is false.
 pub fn wrap_for_sandbox_os(
     program: &Path,
     args: &[OsString],

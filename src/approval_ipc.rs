@@ -180,7 +180,7 @@ fn send_request(
 
     #[cfg(not(unix))]
     {
-        let _ = (sock_path, req);
+        let _ = (sock_path, req, trusted_responder_only);
         Err("Unix approval socket is unsupported on this OS".to_string())
     }
 }

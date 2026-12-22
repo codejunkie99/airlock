@@ -2452,6 +2452,14 @@ pub fn approve_settings_change(change: &str, summary: &str) -> Result<(), String
         answer.as_ref().map(|response| response.decision),
         Ok(ApprovalDecision::AllowOnce | ApprovalDecision::AllowRepo)
     );
+    if matches!(
+        answer.as_ref().map(|response| response.decision),
+        Ok(ApprovalDecision::LockReadOnly)
+    ) {
+        let mut updated = load_policy();
+        updated.mode = ProtectionMode::ReadOnly;
+        let _ = save_policy(&updated);
+    }
     if !allowed {
         return Err(match answer {
             Ok(response) => response
