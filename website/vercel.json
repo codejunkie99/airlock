@@ -1,7 +1,11 @@
 {
   "rewrites": [
     { "source": "/success", "destination": "/success.html" },
-    { "source": "/download", "destination": "/download.html" }
+    { "source": "/download", "destination": "/download.html" },
+    { "source": "/terms", "destination": "/terms.html" },
+    { "source": "/privacy", "destination": "/privacy.html" },
+    { "source": "/refund", "destination": "/refund.html" },
+    { "source": "/refunds", "destination": "/refund.html" }
   ],
   "redirects": [
     {
