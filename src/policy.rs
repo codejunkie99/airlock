@@ -1064,6 +1064,9 @@ impl SimpleCommandSplitter {
                     }
                 }
                 '\'' => {
+                    if self.heredoc_pending {
+                        self.heredoc_expands = false;
+                    }
                     self.has_word = true;
                     while let Some(&next) = chars.get(i) {
                         i += 1;
@@ -1074,10 +1077,16 @@ impl SimpleCommandSplitter {
                     }
                 }
                 '"' => {
+                    if self.heredoc_pending {
+                        self.heredoc_expands = false;
+                    }
                     self.has_word = true;
                     i = self.read_double_quoted(chars, i);
                 }
                 '\\' => {
+                    if self.heredoc_pending {
+                        self.heredoc_expands = false;
+                    }
                     if chars.get(i) == Some(&'\n') {
                         // A backslash-newline continues the line: `po\<newline>licy` reads `policy`.
                         i += 1;
@@ -1201,7 +1210,8 @@ impl SimpleCommandSplitter {
         while matches!(chars.get(i), Some(' ') | Some('\t')) {
             i += 1;
         }
-        self.heredoc_expands = !matches!(chars.get(i), Some('\'') | Some('"') | Some('\\'));
+        // Quoting anywhere in the delimiter turns expansion off: `<<EO'F'` is literal.
+        self.heredoc_expands = true;
         self.heredoc_pending = true;
         i
     }
@@ -1210,9 +1220,9 @@ impl SimpleCommandSplitter {
     /// `chars[start - 1]` and returns the index of the first unskipped character.
     fn skip_heredoc_bodies(&mut self, chars: &[char], mut start: usize) -> usize {
         for heredoc in std::mem::take(&mut self.heredocs) {
-            if heredoc.terminator.contains('$') {
-                // The delimiter comes from a variable, so the end of the body is not known
-                // here. Reading on as commands can only over-report, never miss one.
+            if heredoc.expands && heredoc.terminator.contains('$') {
+                // An unquoted delimiter can come from a variable, so the end of the body
+                // is not known here. Reading on as commands can only over-report.
                 continue;
             }
             loop {
@@ -1226,7 +1236,16 @@ impl SimpleCommandSplitter {
                 let closing_line = if heredoc.strip_tabs { line.trim_start_matches('\t') } else { line.as_str() };
                 let closed = closing_line == heredoc.terminator;
                 if !closed && heredoc.expands {
-                    self.read_heredoc_substitutions(chars, start, end);
+                    let after = self.read_heredoc_substitutions(chars, start, end);
+                    // A substitution can run past this line. Keep that position so the
+                    // rest of the body is not scanned again.
+                    if after > end {
+                        start = after.min(chars.len());
+                        if start >= chars.len() {
+                            break;
+                        }
+                        continue;
+                    }
                 }
                 start = (end + 1).min(chars.len());
                 if closed || end >= chars.len() {
@@ -1238,7 +1257,7 @@ impl SimpleCommandSplitter {
     }
 
     /// Reads the `$(...)` and backtick substitutions in `chars[start..end]` as commands.
-    fn read_heredoc_substitutions(&mut self, chars: &[char], start: usize, end: usize) {
+    fn read_heredoc_substitutions(&mut self, chars: &[char], start: usize, end: usize) -> usize {
         let mut i = start;
         while i < end {
             match chars[i] {
@@ -1250,6 +1269,7 @@ impl SimpleCommandSplitter {
                 _ => i += 1,
             }
         }
+        i
     }
 }
 
@@ -1375,10 +1395,15 @@ fn env_split_engine_admin(split: &str, tail: &[String], depth: usize) -> Option<
     let mut words: Vec<String> = split.split_whitespace().map(str::to_string).collect();
     words.extend_from_slice(tail);
     words.insert(0, "env".to_string());
-    simple_command_engine_admin(&words, depth)
+    simple_command_engine_admin(&words, depth.saturating_sub(1))
 }
 
 fn simple_command_engine_admin(words: &[String], depth: usize) -> Option<EngineAdminCommand> {
+    if depth == 0 {
+        // Nested `env -S` splits stop here. If the remaining words still name the engine,
+        // treat that as an administrative command rather than walking further.
+        return words.iter().any(|word| is_engine_program(word)).then_some(("policy", None));
+    }
     let mut i = 0;
     while let Some(word) = words.get(i) {
         let lower = word.to_ascii_lowercase();
@@ -3221,6 +3246,23 @@ require_approval_tools = [
         // With `<<-EOF` it closes the body, so what follows is a command again.
         let closed = "cat <<-EOF\n\ttext\n\tEOF\n\tairlock uninstall";
         assert!(engine_admin_invocation(closed).is_some(), "{closed}");
+        // A `$` in a quoted delimiter is literal, so the body is not a command.
+        let literal = "cat <<'EOF$'\nairlock uninstall\nEOF$";
+        assert!(engine_admin_invocation(literal).is_none(), "{literal}");
+        // Quoting any part of the delimiter turns expansion off.
+        let partial = "cat <<EO'F'\n$(airlock uninstall)\nEOF";
+        assert!(engine_admin_invocation(partial).is_none(), "{partial}");
+    }
+
+    #[test]
+    fn nested_env_split_strings_do_not_exhaust_the_stack() {
+        let mut cmd = String::from("airlock policy set --mode paused");
+        for _ in 0..8 {
+            cmd = format!("env -S {cmd}");
+        }
+        let started = std::time::Instant::now();
+        let _ = engine_admin_invocation(&cmd);
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "{cmd}");
     }
 
     #[test]

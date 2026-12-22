@@ -405,6 +405,7 @@ mod tests {
     use crate::Cli;
     use clap::Parser;
     use ed25519_compact::{KeyPair, Seed};
+    #[cfg(unix)]
     use std::process::Command;
 
     /// Throwaway keys for these tests only. The real public key is pinned above.
@@ -686,7 +687,10 @@ mod tests {
         assert_eq!(status(&path, NOW), LicenseStatus::Invalid);
         assert_eq!(status(&dir, NOW), LicenseStatus::Invalid);
         // A named pipe in place of the file must be refused, not waited on.
-        if Command::new("mkfifo").arg(&path).status().map(|status| status.success()).unwrap_or(false) {
+        fs::remove_file(&path).unwrap();
+        #[cfg(unix)]
+        {
+            assert!(Command::new("mkfifo").arg(&path).status().unwrap().success());
             assert_eq!(status(&path, NOW), LicenseStatus::Invalid);
             fs::remove_file(&path).unwrap();
         }

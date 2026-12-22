@@ -130,6 +130,7 @@ export async function pipeStream(stream, res, idleMs = WRITE_IDLE_TIMEOUT_MS) {
   const onClose = () => reader.cancel().catch(() => {});
   res.once("close", onClose);
   try {
+    if (res.destroyed) return;
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;

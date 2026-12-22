@@ -2478,7 +2478,10 @@ mod tests {
                 .env(SETTINGS_GATE_CHILD, name)
                 .env("AIRLOCK_HOME", &home)
                 .env("AIRLOCK_APPROVAL_SOCK", &sock_path)
-                .env_remove("AIRLOCK_NO_IPC");
+                .env_remove("AIRLOCK_NO_IPC")
+                .env_remove("AIRLOCK_AUDIT_PATH")
+                .env_remove("AIRLOCK_METRICS_PATH")
+                .env_remove("AIRLOCK_POLICY_PATH");
             if *no_ipc {
                 child.env("AIRLOCK_NO_IPC", "1");
             }
@@ -2840,6 +2843,9 @@ mod tests {
             .env(ISOLATED_HOME_ENV, &home)
             .env("AIRLOCK_HOME", &home)
             .env("AIRLOCK_NO_IPC", "1")
+            .env_remove("AIRLOCK_AUDIT_PATH")
+            .env_remove("AIRLOCK_METRICS_PATH")
+            .env_remove("AIRLOCK_POLICY_PATH")
             .output()
             .unwrap();
         let _ = std::fs::remove_dir_all(&home);
