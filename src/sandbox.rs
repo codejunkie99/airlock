@@ -345,6 +345,29 @@ mod tests {
         }
     }
 
+    /// Last rule block that starts with `header` and contains `needle`. Extra
+    /// canonical variants (for example a Windows `\\?\` path) may follow.
+    fn rule_block_index(profile: &str, header: &str, needle: &str) -> Option<usize> {
+        let mut from = 0;
+        let mut found = None;
+        while let Some(rel) = profile[from..].find(header) {
+            let start = from + rel;
+            let rest = &profile[start..];
+            let end = rest.find("\n)\n").map(|i| i + 3).unwrap_or(rest.len());
+            if rest[..end].contains(needle) {
+                found = Some(start);
+            }
+            from = start + 1;
+        }
+        found
+    }
+
+    /// Last `(deny file-write*` block that names `app_support`.
+    fn app_support_write_deny_index(profile: &str, app_support: &str) -> Option<usize> {
+        let needle = format!("(subpath \"{}\")", escape_sbpl_string(app_support));
+        rule_block_index(profile, "(deny file-write*\n", &needle)
+    }
+
     #[test]
     fn builds_read_only_profile_with_dev_temp_allows_and_denies_app_support_writes() {
         let cfg = SandboxConfig {
@@ -366,8 +389,40 @@ mod tests {
         assert!(profile.contains("(subpath \"/var/folders\")"));
         assert!(profile.contains("(subpath \"/private/var/folders\")"));
         // Trailing slash stripped from app_support_dir for valid SBPL.
-        assert!(profile.contains("(deny file-write*\n  (subpath \"/Users/alice/Library/Application Support/Airlock\")\n)"));
+        assert!(
+            app_support_write_deny_index(
+                &profile,
+                "/Users/alice/Library/Application Support/Airlock"
+            )
+            .is_some(),
+            "missing app-support deny in profile:\n{profile}"
+        );
         assert!(!profile.contains("(subpath \"/Users/alice/Library/Application Support/Airlock/\")"));
+    }
+
+    #[test]
+    fn app_support_deny_survives_canonical_path_variants() {
+        let dir = std::env::temp_dir().join(format!(
+            "airlock_sbpl_variant_{}",
+            std::process::id()
+        ));
+        let app_support = dir.join("Airlock");
+        std::fs::create_dir_all(&app_support).unwrap();
+        let cfg = SandboxConfig {
+            enabled: true,
+            read_only: true,
+            guard_sensitive_paths: false,
+            allowed_roots: Vec::new(),
+            home_dir: dir.clone(),
+            app_support_dir: app_support.clone(),
+        };
+        let profile = build_seatbelt_profile(&cfg);
+        let expected = normalize_sbpl_path(&app_support).expect("app support path");
+        assert!(
+            app_support_write_deny_index(&profile, &expected).is_some(),
+            "missing app-support deny in profile:\n{profile}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -403,21 +458,24 @@ mod tests {
         ];
         for cfg in &modes {
             let profile = build_seatbelt_profile(cfg);
-            let deny_idx = profile
-                .find(&format!("(deny file-write*\n  (subpath \"{app_support}\")\n)"))
+            let deny_idx = app_support_write_deny_index(&profile, app_support)
                 .unwrap_or_else(|| panic!("missing app-support deny in profile:\n{profile}"));
             // The deny outranks every write allow, including an allowed root around it.
             let last_allow = profile.rfind("(allow file-write*\n").unwrap_or(0);
             assert!(deny_idx > last_allow, "profile:\n{profile}");
 
             let tail = &profile[deny_idx..];
-            assert!(tail.contains(&format!(
-                "(allow file-write-data\n  (literal \"{socket}\")\n)"
-            )));
+            let socket_literal = format!("(literal \"{socket}\")");
+            assert!(
+                rule_block_index(tail, "(allow file-write-data\n", &socket_literal).is_some(),
+                "missing approval-socket write-data allow in profile:\n{profile}"
+            );
             for operation in ["file-write-create", "file-write-unlink"] {
-                assert!(tail.contains(&format!(
-                    "(deny {operation}\n  (literal \"{socket}\")\n)"
-                )));
+                assert!(
+                    rule_block_index(tail, &format!("(deny {operation}\n"), &socket_literal)
+                        .is_some(),
+                    "missing approval-socket {operation} deny in profile:\n{profile}"
+                );
             }
             assert!(!tail.contains("(allow file-write*\n"));
         }
