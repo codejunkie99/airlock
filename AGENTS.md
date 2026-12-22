@@ -42,6 +42,7 @@ Airlock consists of a Rust engine (`src/`, primary target `aarch64-apple-darwin`
 | `src/session.rs` | Background `SessionManager` and `airlock doctor` profiler |
 | `src/web.rs`, `src/digest.rs`, `src/output.rs` | Native-TLS HTTPS `fetch`, `websearch`, `smart_digest`, SSRF guard, UTF-8 byte capping, and temp spills |
 | `src/install.rs` | Atomic binary install, `.airlock.bak` backups, agent config updaters (JSON and Codex TOML), MCP server discovery/wrapping, usage rules, and `PreToolUse` hooks |
+| `src/license.rs` | Licence gate for the agent-facing commands. Verifies the app's Ed25519-signed grace token in `license.token` against the pinned public key; release builds on macOS refuse `mcp`, `proxy`, `run`, and `batch` until it verifies, and nothing in the environment skips that |
 | `src/metrics.rs`, `src/ui.rs`, `src/ui.html` | Privacy-safe `metrics.jsonl` (`AIRLOCK_NO_METRICS=1`) and local `127.0.0.1` web UI with `X-Airlock-Token` CSRF protection |
 | `macos/Sources/AirlockApp/` | Native SwiftUI menu bar app, Command Center UI (`CommandCenterView.swift`), Touch ID approval HUD (`LocalAuthentication`), and CLI bridge |
 | `scripts/build-mac-app.sh` | Builds release Rust binary + SwiftUI app, generates `AppIcon.icns`, signs `Airlock.app`, and packages `Airlock-<version>-arm64.dmg` |

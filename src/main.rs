@@ -6,6 +6,7 @@ mod checkpoint;
 mod diff;
 mod digest;
 mod install;
+mod license;
 mod mcp_proxy;
 mod metrics;
 mod output;
@@ -1208,6 +1209,14 @@ fn main() -> anyhow::Result<()> {
                 eprintln!("hook error: {e}");
                 std::process::exit(1);
             }
+        }
+    }
+    // Release builds refuse the commands an agent drives until tokenmaxx has activated
+    // this Mac. Everything else (status, doctor, policy, install, ...) keeps working.
+    if let Some(command) = cli.command.as_ref() {
+        if let Some(message) = license::refusal(command) {
+            eprintln!("{message}");
+            std::process::exit(license::REFUSED_EXIT_CODE);
         }
     }
     if let Some(Commands::Proxy { name, command }) = cli.command {

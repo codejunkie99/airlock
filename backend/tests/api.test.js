@@ -15,6 +15,7 @@ import {
   priceForSales,
   publicKeyFromSeed,
   signLicenseToken,
+  verifyHardwareBinding,
   verifyLicenseToken,
   verifyWebhook,
 } from "../src/app.js";
@@ -144,6 +145,153 @@ test("second device is rejected by the server", async () => {
   const second = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-b" } });
   assert.equal(second.status, 403);
   assert.equal(second.json.error, "device_mismatch");
+});
+
+// Hardware ids as the Mac app sends them: sha256 of a prefix and the platform UUID.
+const MAC_A = "a".repeat(64);
+const MAC_B = "b".repeat(64);
+
+async function storedLicense(c, key = "GOOD-KEY") {
+  return JSON.parse(await c.store.get(`lic:${createHash("sha256").update(key).digest("hex")}`));
+}
+
+test("the first activate binds the license to the Mac's hardware id", async () => {
+  const c = ctx();
+  const res = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  assert.equal(res.status, 200);
+  // The token keeps its shape, so an app version that is already installed can verify it.
+  assert.equal(res.json.token.split("\n").length, 5);
+  assert.equal(verifyLicenseToken(publicKeyFromSeed(SEED), res.json.token, res.json.signature), true);
+  assert.equal((await storedLicense(c)).hardware_id, MAC_A);
+});
+
+test("a license activated before hardware binding keeps working and binds at the next request", async () => {
+  const c = ctx();
+  // An app version that never sends a hardware id.
+  const older = { key: "GOOD-KEY", device_id: "dev-a" };
+  assert.equal((await call(c, "POST", "/api/license/activate", { body: older })).status, 200);
+  assert.equal((await call(c, "POST", "/api/license/validate", { body: older })).status, 200);
+  assert.equal((await storedLicense(c)).hardware_id ?? null, null);
+  // Whoever holds only the key cannot bind it to their own Mac.
+  const stranger = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-x", hardware_id: MAC_B } });
+  assert.equal(stranger.status, 403);
+  assert.equal((await storedLicense(c)).hardware_id ?? null, null);
+  // The upgraded app on the same Mac presents its hardware id and binds it.
+  assert.equal((await call(c, "POST", "/api/license/validate", { body: { ...older, hardware_id: MAC_A } })).status, 200);
+  assert.equal((await storedLicense(c)).hardware_id, MAC_A);
+});
+
+test("a copied license is refused on a second Mac and the first Mac keeps it", async () => {
+  const c = ctx();
+  const first = { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A };
+  assert.equal((await call(c, "POST", "/api/license/activate", { body: first })).status, 200);
+  for (const path of ["/api/license/activate", "/api/license/validate"]) {
+    // The same Keychain record (key and device id) on other hardware.
+    const copied = await call(c, "POST", path, { body: { ...first, hardware_id: MAC_B } });
+    assert.equal(copied.status, 403);
+    assert.equal(copied.json.error, "device_mismatch");
+    assert.equal(copied.json.token, undefined);
+    // A request that leaves the hardware id out is refused once the license is bound.
+    const silent = await call(c, "POST", path, { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+    assert.equal(silent.status, 403);
+    assert.equal(silent.json.error, "device_mismatch");
+    assert.equal(silent.json.token, undefined);
+  }
+  const again = await call(c, "POST", "/api/license/validate", { body: first });
+  assert.equal(again.status, 200);
+  assert.equal(again.json.device_id, "dev-a");
+  assert.equal((await storedLicense(c)).hardware_id, MAC_A);
+});
+
+test("deactivate clears the hardware binding together with the device binding", async () => {
+  const c = ctx();
+  const first = { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A };
+  assert.equal((await call(c, "POST", "/api/license/activate", { body: first })).status, 200);
+  assert.equal((await call(c, "POST", "/api/license/deactivate", { body: first })).status, 200);
+  const cleared = await storedLicense(c);
+  assert.equal(cleared.device_id, null);
+  assert.equal(cleared.activation_id, null);
+  assert.equal(cleared.hardware_id, null);
+  // The license is free to activate on a new Mac.
+  const moved = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-b", hardware_id: MAC_B } });
+  assert.equal(moved.status, 200);
+  assert.equal((await storedLicense(c)).hardware_id, MAC_B);
+});
+
+test("another Mac cannot deactivate the license", async () => {
+  const c = ctx();
+  const first = { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A };
+  await call(c, "POST", "/api/license/activate", { body: first });
+  let polarCalls = 0;
+  c.polar.deactivate = async () => {
+    polarCalls += 1;
+    return { status: 204, json: null };
+  };
+  // The first Mac's device id with other hardware, and with no hardware id at all.
+  for (const body of [{ ...first, hardware_id: MAC_B }, { key: "GOOD-KEY", device_id: "dev-a" }]) {
+    const res = await call(c, "POST", "/api/license/deactivate", { body });
+    assert.equal(res.status, 403);
+    assert.equal(res.json.error, "device_mismatch");
+  }
+  assert.equal(polarCalls, 0);
+  const stored = await storedLicense(c);
+  assert.equal(stored.device_id, "dev-a");
+  assert.equal(stored.hardware_id, MAC_A);
+});
+
+test("a malformed hardware id is 400 and changes nothing", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  const before = await storedLicense(c);
+  for (const hardware_id of ["short", "A".repeat(64), "a".repeat(63), "a".repeat(65), 12345, { id: MAC_A }]) {
+    for (const path of ["/api/license/activate", "/api/license/validate", "/api/license/deactivate"]) {
+      const res = await call(c, "POST", path, { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id } });
+      assert.equal(res.status, 400, `${path} with ${JSON.stringify(hardware_id)}`);
+      assert.equal(res.json.error, "bad_hardware");
+    }
+  }
+  for (const hardware_id of ["short", "A".repeat(64)]) {
+    const headers = { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "dev-a", "x-airlock-hardware-id": hardware_id };
+    for (const path of ["/api/download/mac", "/api/update/appcast.xml"]) {
+      const res = await call(c, "GET", path, { headers });
+      assert.equal(res.status, 400, `${path} with ${hardware_id}`);
+      assert.equal(res.json.error, "bad_hardware");
+    }
+  }
+  assert.deepEqual(await storedLicense(c), before);
+});
+
+test("the update feed checks the hardware binding when the request carries one", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  const feed = async (hardware) => {
+    const headers = { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "dev-a" };
+    if (hardware) headers["x-airlock-hardware-id"] = hardware;
+    return call(c, "GET", "/api/update/appcast.xml", { headers });
+  };
+  assert.equal((await feed(MAC_A)).status, 200);
+  const other = await feed(MAC_B);
+  assert.equal(other.status, 401);
+  assert.equal(other.json.error, "device_mismatch");
+  // An app version that sends no hardware id keeps receiving updates.
+  assert.equal((await feed("")).status, 200);
+});
+
+test("the installer download refuses another Mac's hardware id and still works from a browser", async () => {
+  const c = ctx();
+  c.manifest = { version: "1.0.1", mac: { blob_path: "releases/tokenmaxx.dmg", filename: "tokenmaxx.dmg", sha256: "abc", size: 9 } };
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  const download = async (hardware) => {
+    const headers = { "x-license-key": "GOOD-KEY" };
+    if (hardware) headers["x-airlock-hardware-id"] = hardware;
+    return call(c, "GET", "/api/download/mac", { headers });
+  };
+  assert.equal((await download(MAC_A)).status, 200);
+  const other = await download(MAC_B);
+  assert.equal(other.status, 403);
+  assert.equal(other.json.error, "device_mismatch");
+  // The receipt page downloads from a browser, which sends no hardware id.
+  assert.equal((await download("")).status, 200);
 });
 
 test("expired signed download URL is 403 and a fresh URL is tied to the key", async () => {
@@ -1580,4 +1728,124 @@ test("a stalled release download is cut off; a slow but active one is not", asyn
   // The whole transfer lasted about 130 ms with no gap longer than 40 ms, four times the idle limit in total.
   assert.ok(received.length >= 6, `received ${received.length} chunks`);
   assert.ok([...received].every((byte) => byte === 2));
+});
+
+test("a grant carries a signed binding to the Mac's hardware for the engine to check", async () => {
+  const c = ctx();
+  const bound = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  assert.equal(bound.status, 200);
+  assert.match(bound.json.binding, new RegExp(`^v1\ndev-a\n${MAC_A}\n${bound.json.valid_until}\nhardware$`));
+  assert.equal(verifyHardwareBinding(publicKeyFromSeed(SEED), bound.json.binding, bound.json.binding_signature), true);
+  // Tampering with the binding is caught by the engine's key.
+  assert.equal(verifyHardwareBinding(publicKeyFromSeed(SEED), bound.json.binding.replace(MAC_A, MAC_B), bound.json.binding_signature), false);
+
+  // A license that predates hardware binding has no binding until the next request that carries one.
+  const legacy = ctx();
+  await call(legacy, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const validated = await call(legacy, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "act-1" } });
+  assert.equal(validated.status, 200);
+  assert.equal(validated.json.binding, undefined);
+  assert.equal(validated.json.binding_signature, undefined);
+  const upgraded = await call(legacy, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "act-1", hardware_id: MAC_A } });
+  assert.match(upgraded.json.binding, new RegExp(`^v1\ndev-a\n${MAC_A}\n`));
+});
+
+test("two Macs cannot bind the same license at the same time", async () => {
+  const c = ctx();
+  // A license activated before hardware binding, on the device both requests present.
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const validate = c.polar.validate.bind(c.polar);
+  let second;
+  let interleaved = false;
+  c.polar.validate = async (args) => {
+    // While the first request waits for Polar, a request from another Mac completes.
+    if (!interleaved) {
+      interleaved = true;
+      second = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "act-1", hardware_id: MAC_B } });
+    }
+    return validate(args);
+  };
+  const first = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "act-1", hardware_id: MAC_A } });
+  assert.equal(second.status, 200);
+  assert.equal(first.status, 403);
+  assert.equal(first.json.error, "device_mismatch");
+  assert.equal(first.json.token, undefined);
+  assert.equal((await storedLicense(c)).hardware_id, MAC_B);
+
+  // The compare-and-set itself refuses to overwrite a binding it did not see.
+  const store = createMemoryStore();
+  const key = `lic:${createHash("sha256").update("GOOD-KEY").digest("hex")}`;
+  await store.set(key, JSON.stringify({ key: "GOOD-KEY", device_id: "dev-a", activation_id: null, hardware_id: null, status: "active" }));
+  const unbound = { device_id: "dev-a", activation_id: "", hardware_id: "" };
+  const bind = (hardware) => JSON.stringify({ key: "GOOD-KEY", device_id: "dev-a", activation_id: null, hardware_id: hardware, status: "active" });
+  assert.equal(await store.replaceIf(key, unbound, bind(MAC_A)), true);
+  // A stale request that still expects no binding, or one that saw another binding, does not get through.
+  assert.equal(await store.replaceIf(key, unbound, bind(MAC_B)), false);
+  assert.equal(await store.replaceIf(key, { ...unbound, hardware_id: MAC_B }, bind(MAC_B)), false);
+  assert.equal(await store.replaceIf(key, { ...unbound, hardware_id: MAC_A }, bind(MAC_A)), true);
+  assert.equal(JSON.parse(await store.get(key)).hardware_id, MAC_A);
+});
+
+test("a stale activation-missing recovery does not overwrite a newer activation", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  // Polar no longer knows the stored activation.
+  c.polar.validate = async () => ({ status: 404, json: {} });
+  let reactivated;
+  let racing = true;
+  const replaceIf = c.store.replaceIf.bind(c.store);
+  c.store.replaceIf = async (key, expect, value) => {
+    // Just before this request saves the record, the app activates again and changes it.
+    if (racing) {
+      racing = false;
+      c.polar.activate = async () => ({ status: 200, json: { id: "act-2", license_key_id: "lk-1" } });
+      reactivated = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+    }
+    return replaceIf(key, expect, value);
+  };
+  const stale = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "act-1", hardware_id: MAC_A } });
+  assert.equal(reactivated.status, 200);
+  // A temporary failure, not a 4xx: app version 1.0.3 clears its stored key on a 4xx from validate.
+  assert.equal(stale.status, 503);
+  assert.equal(stale.json.error, "conflict");
+  const stored = await storedLicense(c);
+  assert.equal(stored.activation_id, "act-2");
+  assert.equal(stored.hardware_id, MAC_A);
+  assert.equal(stored.status, "active");
+});
+
+test("a missing activation is cleared only while the binding is unchanged", async () => {
+  const c = ctx();
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  c.polar.validate = async () => ({ status: 404, json: {} });
+  const res = await call(c, "POST", "/api/license/validate", { body: { key: "GOOD-KEY", device_id: "dev-a", activation_id: "act-1", hardware_id: MAC_A } });
+  assert.equal(res.status, 409);
+  assert.equal(res.json.error, "activation_missing");
+  const stored = await storedLicense(c);
+  assert.equal(stored.activation_id, null);
+  assert.equal(stored.hardware_id, MAC_A);
+});
+
+test("the receipt lookup never replaces a licence record the app already activated", async () => {
+  const c = ctx();
+  c.polar.getCheckout = async () => ({ status: 200, json: { status: "succeeded", customer_id: "cus_1" } });
+  c.polar.listKeys = async () => ({ status: 200, json: { items: [{ id: "lk-1", key: "GOOD-KEY", status: "granted" }] } });
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a", hardware_id: MAC_A } });
+  // The first lookup of the licence record behaves as if the app had not activated yet.
+  const get = c.store.get.bind(c.store);
+  let first = true;
+  c.store.get = async (key) => {
+    const value = await get(key);
+    if (first && key.startsWith("lic:")) {
+      first = false;
+      return null;
+    }
+    return value;
+  };
+  const res = await call(c, "GET", "/api/checkout", { query: { checkout_id: "chk_paid" } });
+  assert.equal(res.status, 200);
+  assert.equal(res.json.key, "GOOD-KEY");
+  const stored = await storedLicense(c);
+  assert.equal(stored.device_id, "dev-a");
+  assert.equal(stored.hardware_id, MAC_A);
 });
