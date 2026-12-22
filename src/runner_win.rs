@@ -538,6 +538,18 @@ pub fn spawn_cmd_raw(
     spawn_win32_process(&comspec, cmdline_w, cwd, env)
 }
 
+/// Like `spawn_cmd_raw`, with the shell wrapped by the macOS Seatbelt `sandbox` when given.
+/// Seatbelt exists on macOS only, so on Windows the `sandbox` argument is unused.
+pub fn spawn_cmd_raw_sandboxed(
+    command: &str,
+    cwd: &Path,
+    env: &HashMap<OsString, OsString>,
+    sandbox: Option<&crate::sandbox::SandboxConfig>,
+) -> Result<SpawnedProcess, String> {
+    let _ = sandbox;
+    spawn_cmd_raw(command, cwd, env)
+}
+
 fn spawn_win32_process(
     actual_prog: &Path,
     mut cmdline_w: Vec<u16>,
@@ -609,10 +621,15 @@ fn spawn_win32_process(
     } else {
         Cow::Borrowed(env)
     };
+    // Set last so neither the inherited environment nor a command-level assignment can
+    // strip it: every process started for a command is a supervised child.
+    let mut child_env = eff_env.as_ref().clone();
+    child_env.retain(|k, _| !k.to_string_lossy().eq_ignore_ascii_case(crate::policy::CHILD_ENV_VAR));
+    child_env.insert(OsString::from(crate::policy::CHILD_ENV_VAR), OsString::from("1"));
 
     let app_w = to_wide_null(actual_prog.as_os_str());
     let cwd_w = to_wide_null(cwd.as_os_str());
-    let env_w = build_env_block(eff_env.as_ref());
+    let env_w = build_env_block(&child_env);
 
     let mut si_ex: STARTUPINFOEXW = unsafe { std::mem::zeroed() };
     si_ex.StartupInfo.cb = std::mem::size_of::<STARTUPINFOEXW>() as u32;

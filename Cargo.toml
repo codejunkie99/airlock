@@ -48,6 +48,9 @@ windows-sys = { version = "0.61", features = [
 # already compiled into the macOS build through other dependencies.
 core-foundation = "0.10"
 sha2 = "0.11"
+# Checking that an approval came from the signed app. Both are already compiled into the macOS build.
+libc = "0.2"
+security-framework = "3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

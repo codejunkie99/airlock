@@ -47,6 +47,8 @@ cargo build --release --locked
 
 Restart your agent (or reload MCP servers) after enabling tokenmaxx. To remove tokenmaxx entries, rules, and hooks cleanly, run `airlock uninstall`.
 
+`airlock install`, `airlock uninstall`, and the other commands that change tokenmaxx's own settings (`airlock policy set`, `airlock agent enable`/`disable`, `airlock vault set`/`delete`, `airlock checkpoint rewind`, ...) need your approval in tokenmaxx before they run, however they are written. tokenmaxx.app does not ask about the changes you make in its own window. See [docs/AGENT_SETUP.md](docs/AGENT_SETUP.md).
+
 ---
 
 ## CLI Quick Reference

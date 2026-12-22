@@ -102,6 +102,12 @@ test("every page is sent with a strict policy and cannot be framed", async () =>
   assert.equal(headers["X-Content-Type-Options"], "nosniff");
 });
 
+test("release upload script is not published with the marketing site", async () => {
+  const ignore = await readFile(new URL("../.vercelignore", import.meta.url), "utf8");
+  assert.match(ignore, /^scripts$/m);
+  await access(new URL("../scripts/upload-release.mjs", import.meta.url));
+});
+
 function flush() {
   return new Promise((resolve) => setImmediate(resolve));
 }

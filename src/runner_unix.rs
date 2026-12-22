@@ -288,6 +288,9 @@ pub fn spawn_isolated(
         .current_dir(cwd)
         .env_clear()
         .envs(env)
+        // Set last so neither the inherited environment nor a command-level assignment
+        // can strip it: every process started for a command is a supervised child.
+        .env(crate::policy::CHILD_ENV_VAR, "1")
         .stdin(Stdio::from(stdin_file))
         .stdout(Stdio::from(stdout_file))
         .stderr(Stdio::from(stderr_file));
@@ -335,17 +338,43 @@ pub fn spawn_isolated(
     })
 }
 
+/// The shell process `spawn_cmd_raw` starts for `command`.
+fn raw_shell_launch(command: &str) -> Result<(PathBuf, Vec<OsString>), String> {
+    if command.contains('\0') {
+        return Err("raw command contains unsupported NUL byte".to_string());
+    }
+    Ok((
+        PathBuf::from("/bin/sh"),
+        vec![OsString::from("-c"), OsString::from(command)],
+    ))
+}
+
 /// Spawns `/bin/sh -c <command>` inside an isolated process group (for interactive sessions).
 pub fn spawn_cmd_raw(
     command: &str,
     cwd: &Path,
     env: &HashMap<OsString, OsString>,
 ) -> Result<SpawnedProcess, String> {
-    if command.contains('\0') {
-        return Err("raw command contains unsupported NUL byte".to_string());
+    let (program, args) = raw_shell_launch(command)?;
+    spawn_isolated(&program, &args, cwd, env)
+}
+
+/// Like `spawn_cmd_raw`, with the shell wrapped by the macOS Seatbelt `sandbox` when given.
+pub fn spawn_cmd_raw_sandboxed(
+    command: &str,
+    cwd: &Path,
+    env: &HashMap<OsString, OsString>,
+    sandbox: Option<&crate::sandbox::SandboxConfig>,
+) -> Result<SpawnedProcess, String> {
+    let wrapped = sandbox.and_then(|cfg| {
+        raw_shell_launch(command)
+            .ok()
+            .and_then(|(program, args)| crate::sandbox::wrap_for_sandbox_os(&program, &args, cfg))
+    });
+    match wrapped {
+        Some((program, args)) => spawn_isolated(&program, &args, cwd, env),
+        None => spawn_cmd_raw(command, cwd, env),
     }
-    let sh_args = [OsString::from("-c"), OsString::from(command)];
-    spawn_isolated(Path::new("/bin/sh"), &sh_args, cwd, env)
 }
 
 /// Reads a single chunk from a pipe handle (0 = EOF/error).
@@ -837,6 +866,21 @@ mod tests {
         assert_eq!(res.exit_code, 0);
         assert_eq!(String::from_utf8_lossy(&res.stdout), "ghost_secret_value_42");
         assert!(std::env::var("AIRLOCK_GHOST_TEST_TOKEN").is_err());
+    }
+
+    #[test]
+    fn spawned_children_always_carry_the_supervised_child_marker() {
+        let cwd = std::env::current_dir().unwrap();
+        // Not even an empty marker in the inherited environment survives the spawn.
+        let mut env = cached_process_env();
+        env.insert(
+            OsString::from(crate::policy::CHILD_ENV_VAR),
+            OsString::from(""),
+        );
+        let mut spawned =
+            spawn_cmd_raw_sandboxed("printf '%s' \"$AIRLOCK_CHILD\"", &cwd, &env, None).unwrap();
+        let stdout = read_pipe_to_end(spawned.stdout_read.take().unwrap());
+        assert_eq!(String::from_utf8_lossy(&stdout), "1");
     }
 
     #[cfg(target_os = "macos")]
