@@ -2375,9 +2375,7 @@ pub fn enforce_command_policy_from(
                 Ok(PolicyEnforcement::AllowedExplicitly)
             }
             ApprovalDecision::LockReadOnly => {
-                let mut updated = load_policy();
-                updated.mode = ProtectionMode::ReadOnly;
-                let _ = save_policy(&updated);
+                let lock = persist_read_only_lock();
                 append_audit_event(&AuditEvent {
                     id: make_audit_id(),
                     ts: metrics::now_unix_ms(),
@@ -2386,11 +2384,11 @@ pub fn enforce_command_policy_from(
                     project,
                     risk_level: assessment.risk_level.label().to_string(),
                     command_preview: scrubbed_preview(cmd),
-                    reasons: vec!["Denied and locked tokenmaxx to Read-Only mode".to_string()],
+                    reasons: vec![read_only_lock_reason(&lock)],
                     categories: Vec::new(),
                     secret_count: 0,
                 });
-                Err("[blocked by tokenmaxx: denied by user and switched to Read-Only mode]".to_string())
+                Err(read_only_lock_block_message(&lock))
             }
             ApprovalDecision::Deny => {
                 let reason = resp
@@ -2465,6 +2463,30 @@ pub(crate) fn settings_change_request(summary: &str) -> ApprovalRequest {
     }
 }
 
+fn persist_read_only_lock() -> Result<(), String> {
+    let mut updated = load_policy();
+    updated.mode = ProtectionMode::ReadOnly;
+    save_policy(&updated)
+}
+
+fn read_only_lock_reason(lock: &Result<(), String>) -> String {
+    match lock {
+        Ok(()) => "Denied and locked tokenmaxx to Read-Only mode".to_string(),
+        Err(error) => format!("Denied, but switching to Read-Only mode failed: {error}"),
+    }
+}
+
+fn read_only_lock_block_message(lock: &Result<(), String>) -> String {
+    match lock {
+        Ok(()) => {
+            "[blocked by tokenmaxx: denied by user and switched to Read-Only mode]".to_string()
+        }
+        Err(error) => format!(
+            "[blocked by tokenmaxx: denied by user, but switching to Read-Only mode failed: {error}]"
+        ),
+    }
+}
+
 /// Asks the person to approve a change to tokenmaxx's own settings before the engine
 /// makes it. `change` names the engine command (`airlock policy set`) and `summary` is
 /// the one line the person sees. The question goes to the app over the approval socket
@@ -2481,9 +2503,11 @@ pub fn approve_settings_change(change: &str, summary: &str) -> Result<(), String
         answer.as_ref().map(|response| response.decision),
         Ok(ApprovalDecision::LockReadOnly)
     ) {
-        let mut updated = load_policy();
-        updated.mode = ProtectionMode::ReadOnly;
-        let _ = save_policy(&updated);
+        if let Err(error) = persist_read_only_lock() {
+            return Err(format!(
+                "denied in tokenmaxx, but switching to Read-Only mode failed: {error}"
+            ));
+        }
     }
     if !allowed {
         return Err(match answer {
@@ -2631,9 +2655,7 @@ pub fn enforce_mcp_tool_policy(
                 Ok(PolicyEnforcement::AllowedExplicitly)
             }
             ApprovalDecision::LockReadOnly => {
-                let mut updated = load_policy();
-                updated.mode = ProtectionMode::ReadOnly;
-                let _ = save_policy(&updated);
+                let lock = persist_read_only_lock();
                 append_audit_event(&AuditEvent {
                     id: make_audit_id(),
                     ts: metrics::now_unix_ms(),
@@ -2642,11 +2664,11 @@ pub fn enforce_mcp_tool_policy(
                     project,
                     risk_level: assessment.risk_level.label().to_string(),
                     command_preview: preview,
-                    reasons: vec!["Denied and locked tokenmaxx to Read-Only mode".to_string()],
+                    reasons: vec![read_only_lock_reason(&lock)],
                     categories: Vec::new(),
                     secret_count: 0,
                 });
-                Err("[blocked by tokenmaxx: denied by user and switched to Read-Only mode]".to_string())
+                Err(read_only_lock_block_message(&lock))
             }
             ApprovalDecision::Deny => {
                 let reason = resp
@@ -2721,6 +2743,22 @@ mod tests {
         let safe = classify_command("rg -c foo src/", None, &cfg);
         assert_eq!(safe.risk_level, RiskLevel::Safe);
         assert!(!safe.requires_approval);
+    }
+
+    #[test]
+    fn read_only_lock_failure_does_not_claim_the_mode_changed() {
+        let failed = Err("failed to replace policy.json".to_string());
+        let reason = read_only_lock_reason(&failed);
+        let message = read_only_lock_block_message(&failed);
+        assert!(reason.contains("switching to Read-Only mode failed"), "{reason}");
+        assert!(message.contains("switching to Read-Only mode failed"), "{message}");
+        assert!(!message.contains("switched to Read-Only mode"), "{message}");
+
+        let locked = Ok(());
+        assert_eq!(
+            read_only_lock_block_message(&locked),
+            "[blocked by tokenmaxx: denied by user and switched to Read-Only mode]"
+        );
     }
 
     #[test]
