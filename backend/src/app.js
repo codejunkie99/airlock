@@ -32,9 +32,34 @@ export const APPCAST_PATH = "/api/update/appcast.xml";
 const RATE = {
   activate: { limit: 15, window: 600 },
   validate: { limit: 60, window: 600 },
-  download: { limit: 30, window: 600 },
+  // One check is two requests (feed and file); offices share one address.
+  download: { limit: 120, window: 600 },
   claim: { limit: 120, window: 600 },
+  // Every route that reaches Polar or the release store on a caller's request has its own limit.
+  checkout: { limit: 10, window: 600 },
+  // The success page polls every two seconds while payment is pending, up to 30 times per load.
+  "checkout-status": { limit: 600, window: 600 },
+  release: { limit: 120, window: 600 },
+  // A ceiling across every public route, so unlimited routes still cost the caller.
+  global: { limit: 600, window: 600 },
 };
+/** Polar and the release store must answer within this time; a stalled dependency must not hold a request. */
+const UPSTREAM_TIMEOUT_MS = 8_000;
+/** A release download ends when nothing has moved in either direction for this long. */
+const STREAM_IDLE_TIMEOUT_MS = 60_000;
+/** The release manifest changes only on release, so it is kept in memory between storage reads. */
+const MANIFEST_TTL_MS = 60_000;
+/** A key that Polar still grants keeps its download and update access for this long before Polar is asked again. */
+const GRANT_CACHE_SEC = 300;
+const CHECKOUT_ID = /^[A-Za-z0-9_-]{1,64}$/;
+/** Railway's readiness probe must answer under any load, so it is never rate limited. */
+const READINESS_PATH = "/api/ready";
+/** Polar sends webhooks from a few addresses; their cost is bounded by the signature check instead. */
+const WEBHOOK_PATH = "/api/polar/webhook";
+/** How long a key Polar does not grant is refused before Polar is asked again. */
+const GRANT_DENY_SEC = 60;
+/** Written for every checkout anyone creates, so it expires; records tied to a paid order do not. */
+const CHECKOUT_DEVICE_TTL_SEC = 7 * 24 * 60 * 60;
 
 export function createMemoryStore() {
   const data = new Map();
@@ -99,7 +124,8 @@ export function createMemoryStore() {
 function sameBinding(record, expect) {
   if (!record || record.status === "revoked") return false;
   return (record.device_id || "") === (expect.device_id || "")
-    && (record.activation_id || "") === (expect.activation_id || "");
+    && (record.activation_id || "") === (expect.activation_id || "")
+    && (record.hardware_id || "") === (expect.hardware_id || "");
 }
 
 export function apiOrigin(env = {}, host = "") {
@@ -117,7 +143,12 @@ export function openStore(env) {
   if (!url) return null;
   const existing = stores.get(url);
   if (existing) return existing;
-  const redis = new Redis(url, { maxRetriesPerRequest: 2, enableReadyCheck: true, lazyConnect: true });
+  const redis = new Redis(url, {
+    maxRetriesPerRequest: 2,
+    enableReadyCheck: true,
+    lazyConnect: true,
+    commandTimeout: UPSTREAM_TIMEOUT_MS,
+  });
   redis.on("error", () => {});
   const store = {
     async get(key) {
@@ -186,10 +217,14 @@ export function openStore(env) {
         if field(current.status) == "revoked" then return 0 end
         if field(current.device_id) ~= ARGV[1] then return 0 end
         if field(current.activation_id) ~= ARGV[2] then return 0 end
-        redis.call("SET", KEYS[1], ARGV[3])
+        if field(current.hardware_id) ~= ARGV[3] then return 0 end
+        redis.call("SET", KEYS[1], ARGV[4])
         return 1
       `;
-      const result = await redis.eval(script, 1, key, expect.device_id || "", expect.activation_id || "", value);
+      const result = await redis.eval(
+        script, 1, key,
+        expect.device_id || "", expect.activation_id || "", expect.hardware_id || "", value,
+      );
       return Number(result) === 1;
     },
     disconnect() {
@@ -229,6 +264,25 @@ export function signLicenseToken(seedB64, { deviceId, key, validUntil }) {
   if (!body) return null;
   const signature = sign(null, Buffer.from(body), edPrivateKey(seedB64)).toString("base64");
   return { token: body, signature, valid_until: validUntil };
+}
+
+/**
+ * Ties a grant to one Mac. The grace token's format cannot change, because app version 1.0.3
+ * parses exactly five lines, so the hardware id gets its own signed statement. The engine
+ * checks it against the Mac it runs on, so a copied token file is refused on other hardware.
+ */
+export function signHardwareBinding(seedB64, { deviceId, hardwareId, validUntil }) {
+  if (!singleLine(deviceId) || !/^[a-f0-9]{64}$/.test(String(hardwareId)) || !/^\d+$/.test(String(validUntil))) return null;
+  const body = `v1\n${deviceId}\n${hardwareId}\n${validUntil}\nhardware`;
+  const signature = sign(null, Buffer.from(body), edPrivateKey(seedB64)).toString("base64");
+  return { binding: body, binding_signature: signature };
+}
+
+export function verifyHardwareBinding(publicB64, binding, signature) {
+  const raw = Buffer.from(publicB64, "base64");
+  const prefix = Buffer.from("302a300506032b6570032100", "hex");
+  const key = createPublicKey({ key: Buffer.concat([prefix, raw]), format: "der", type: "spki" });
+  return verify(null, Buffer.from(binding), key, Buffer.from(signature, "base64"));
 }
 
 export function verifyLicenseToken(publicB64, token, signature) {
@@ -373,14 +427,24 @@ export function verifyWebhook(raw, headers, secret, nowSec = Math.floor(Date.now
     ? [Buffer.from(secret.slice(6), "base64"), Buffer.from(secret)]
     : [Buffer.from(secret)];
   const parts = sigHeader.split(" ").map((p) => p.trim()).filter(Boolean);
+  // Standard Webhooks allows one signature per rotation key. More than that is not a valid
+  // header, and hashing the whole body once per candidate would let a caller set the cost.
+  if (parts.length === 0 || parts.length > 3) return false;
+  const payload = `${id}.${ts}.${raw}`;
+  const expected = keys.map((key) => createHmac("sha256", key).update(payload).digest("base64"));
   return parts.some((part) => {
     const value = part.startsWith("v1,") ? part.slice(3) : part;
-    return keys.some((key) => safeEqual(value, createHmac("sha256", key).update(`${id}.${ts}.${raw}`).digest("base64")));
+    return expected.some((sig) => safeEqual(value, sig));
   });
 }
 
 function polarBase(env) {
   return env.POLAR_ENVIRONMENT === "sandbox" ? "https://sandbox-api.polar.sh" : "https://api.polar.sh";
+}
+
+function upstreamTimeout(env) {
+  const override = Number(env.UPSTREAM_TIMEOUT_MS);
+  return Number.isFinite(override) && override > 0 ? override : UPSTREAM_TIMEOUT_MS;
 }
 
 function productId(env) {
@@ -399,12 +463,20 @@ export function createPolar(env, fetchImpl = fetch) {
       }
       headers.Authorization = `Bearer ${env.POLAR_ACCESS_TOKEN}`;
     }
-    const res = await fetchImpl(`${polarBase(env)}${pathname}`, {
-      method,
-      headers,
-      body: body ? JSON.stringify(body) : undefined,
-    });
-    const text = await res.text();
+    let res;
+    let text;
+    try {
+      res = await fetchImpl(`${polarBase(env)}${pathname}`, {
+        method,
+        headers,
+        body: body ? JSON.stringify(body) : undefined,
+        signal: AbortSignal.timeout(upstreamTimeout(env)),
+      });
+      text = await res.text();
+    } catch {
+      // Polar did not answer in time. Routes treat this like any other upstream failure and fail closed.
+      return { status: 504, json: null };
+    }
     let json = null;
     try { json = text ? JSON.parse(text) : null; } catch { json = { raw: text }; }
     return { status: res.status, json };
@@ -456,7 +528,7 @@ export function createPolar(env, fetchImpl = fetch) {
       });
     },
     async getCheckout(id) {
-      return call(`/v1/checkouts/${id}`, { auth: true });
+      return call(`/v1/checkouts/${encodeURIComponent(id)}`, { auth: true });
     },
     async listKeys(customerId) {
       return call(`/v1/license-keys/?customer_id=${encodeURIComponent(customerId)}`, { auth: true });
@@ -638,8 +710,11 @@ function issueToken(env, key, deviceId, nowSec) {
   return signLicenseToken(env.LICENSE_TOKEN_PRIVATE_KEY, { deviceId, key, validUntil });
 }
 
-function grantBody(env, key, deviceId, activationId, nowSec) {
+function grantBody(env, key, deviceId, activationId, nowSec, hardwareId = null) {
   const token = issueToken(env, key, deviceId, nowSec);
+  const binding = token && hardwareId
+    ? signHardwareBinding(env.LICENSE_TOKEN_PRIVATE_KEY, { deviceId, hardwareId, validUntil: token.valid_until })
+    : null;
   return {
     ok: true,
     activation_id: activationId || null,
@@ -647,8 +722,11 @@ function grantBody(env, key, deviceId, activationId, nowSec) {
     status: "granted",
     grace_seconds: GRACE_SEC,
     ...(token || {}),
+    ...(binding || {}),
   };
 }
+
+let manifestCache = { token: "", at: 0, manifest: null };
 
 async function loadManifest(env, store, deps) {
   if (deps.manifest) return deps.manifest;
@@ -657,13 +735,29 @@ async function loadManifest(env, store, deps) {
     if (raw) return JSON.parse(raw);
   }
   if (env.RELEASE_MANIFEST_JSON) return JSON.parse(env.RELEASE_MANIFEST_JSON);
-  if (typeof deps.readBlob === "function") {
-    const raw = await deps.readBlob("releases/latest.json");
-    if (raw) return JSON.parse(raw);
+  if (typeof deps.readBlob !== "function" && !env.BLOB_READ_WRITE_TOKEN) return null;
+  const cacheToken = typeof deps.readBlob === "function"
+    ? (deps.manifestCacheKey ? `deps:${deps.manifestCacheKey}` : "")
+    : env.BLOB_READ_WRITE_TOKEN;
+  if (cacheToken && manifestCache.token === cacheToken && Date.now() - manifestCache.at < MANIFEST_TTL_MS) {
+    return manifestCache.manifest;
   }
-  if (!env.BLOB_READ_WRITE_TOKEN) return null;
-  const raw = await readPrivateBlob(env, "releases/latest.json");
-  return raw ? JSON.parse(raw) : null;
+  const raw = typeof deps.readBlob === "function"
+    ? await deps.readBlob("releases/latest.json")
+    : await withTimeout(readPrivateBlob(env, "releases/latest.json"), upstreamTimeout(env));
+  const manifest = raw ? JSON.parse(raw) : null;
+  if (cacheToken) manifestCache = { token: cacheToken, at: Date.now(), manifest };
+  return manifest;
+}
+
+/** Race a dependency call against a clock, because the storage client takes no timeout of its own. */
+function withTimeout(promise, ms) {
+  let timer;
+  const limit = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error("upstream_timeout")), ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, limit]).finally(() => clearTimeout(timer));
 }
 
 async function readPrivateBlob(env, pathname) {
@@ -698,14 +792,20 @@ function signingSecret(env) {
   return env.DOWNLOAD_SIGNING_SECRET || "";
 }
 
-function signDownload(env, { platform, pathname, exp, key, device, host }) {
+/**
+ * `stream` picks the delivery mode for a client that sends its licence in headers (the Sparkle
+ * updater). A redirect would carry those headers to the storage host, so such clients get the
+ * bytes through this API instead. The signature covers the same fields in both modes.
+ */
+function signDownload(env, { platform, pathname, exp, key, device, host, stream = false }) {
   const secret = signingSecret(env);
   const hash = keyHash(key);
   // device is only part of update-feed signatures. Installer downloads omit it.
-  const payload = `${platform}.${pathname}.${exp}.${hash}.${device || ""}`;
+  const payload = downloadPayload(platform, pathname, exp, hash, device, Boolean(stream));
   const sig = hmac(secret, payload);
   const q = new URLSearchParams({ platform, path: pathname, exp: String(exp), kh: hash, sig });
   if (device) q.set("device", device);
+  if (stream) q.set("stream", "1");
   return `${apiOrigin(env, host)}/api/download/file?${q}`;
 }
 
@@ -714,10 +814,20 @@ function downloadOk(env, query, nowSec) {
   if (!secret) return "unconfigured";
   const exp = Number(query.exp || 0);
   if (!exp || exp < nowSec) return "expired";
-  const payload = `${query.platform}.${query.path}.${query.exp}.${query.kh}.${query.device || ""}`;
-  const expected = hmac(secret, payload);
+  const expected = hmac(secret, downloadPayload(query.platform, query.path, query.exp, query.kh, query.device, query.stream === "1"));
   if (!safeEqual(query.sig || "", expected)) return "bad_sig";
   return "ok";
+}
+
+/**
+ * The delivery mode is part of the signature, so a redirect link cannot be turned into a proxied
+ * one or back. A streamed link carries a prefix rather than a suffix: the fields are separated by
+ * dots, and a device id ending in ".stream" would otherwise give a redirect link the same
+ * signature as a streamed one for the shorter id.
+ */
+function downloadPayload(platform, pathname, exp, hash, device, stream) {
+  const base = `${platform}.${pathname}.${exp}.${hash}.${device || ""}`;
+  return stream ? `stream.${base}` : base;
 }
 
 async function presignOrLocal(env, pathname) {
@@ -727,18 +837,20 @@ async function presignOrLocal(env, pathname) {
     return { kind: "file", body: buf, filename: path.basename(pathname) };
   }
   if (!env.BLOB_READ_WRITE_TOKEN) return { kind: "missing" };
-  const { issueSignedToken, presignUrl } = await import("@vercel/blob");
-  const validUntil = Date.now() + DOWNLOAD_TTL_SEC * 1000;
-  const issued = await issueSignedToken({
-    pathname,
-    operations: ["get"],
-    validUntil,
-    token: env.BLOB_READ_WRITE_TOKEN,
-  });
-  const signed = await presignUrl(
-    { clientSigningToken: issued.clientSigningToken, delegationToken: issued.delegationToken },
-    { operation: "get", pathname, access: "private", validUntil, useCache: false },
-  );
+  const signed = await withTimeout((async () => {
+    const { issueSignedToken, presignUrl } = await import("@vercel/blob");
+    const validUntil = Date.now() + DOWNLOAD_TTL_SEC * 1000;
+    const issued = await issueSignedToken({
+      pathname,
+      operations: ["get"],
+      validUntil,
+      token: env.BLOB_READ_WRITE_TOKEN,
+    });
+    return presignUrl(
+      { clientSigningToken: issued.clientSigningToken, delegationToken: issued.delegationToken },
+      { operation: "get", pathname, access: "private", validUntil, useCache: false },
+    );
+  })(), upstreamTimeout(env));
   return { kind: "redirect", url: signed.presignedUrl };
 }
 
@@ -750,13 +862,39 @@ function artifact(manifest, platform) {
   return manifest.mac || null;
 }
 
-function feedAuth(record, deviceId) {
+function feedAuth(record, deviceId, hardwareId = "") {
   if (!record) return "invalid";
   if (record.status === "revoked") return "revoked";
   if (!deviceId) return "device";
   if (record.device_id && record.device_id !== deviceId) return "device";
   if (!record.device_id) return "device";
+  if (contradictsHardware(record, hardwareId)) return "device";
   return "ok";
+}
+
+const HARDWARE_ID_PATTERN = /^[a-f0-9]{64}$/;
+
+// The hardware id a client sent: "" when it sent none, null when what it sent is not
+// one (it must be 64 lowercase hex characters), and otherwise the id itself.
+function hardwareIdFrom(body, headers) {
+  const raw = body.hardware_id ?? header(headers, "x-airlock-hardware-id");
+  if (raw === undefined || raw === null || raw === "") return "";
+  return typeof raw === "string" && HARDWARE_ID_PATTERN.test(raw) ? raw : null;
+}
+
+// A license bound to one Mac answers only that Mac. Records written before hardware
+// binding existed carry no hardware id, so they stay open until a request that has
+// already proved the device (same device id, or a new activation Polar accepted)
+// binds one. Activate, validate and deactivate all refuse a missing id once bound.
+function otherHardware(record, hardwareId) {
+  return Boolean(record?.hardware_id) && record.hardware_id !== hardwareId;
+}
+
+// Downloads and update checks may arrive without a hardware id: the receipt page
+// downloads from a browser, and an app version that predates hardware binding sends
+// none. For those, only an id that names another Mac is a mismatch.
+function contradictsHardware(record, hardwareId) {
+  return Boolean(hardwareId) && otherHardware(record, hardwareId);
 }
 
 function escapeXml(s) {
@@ -811,15 +949,39 @@ export async function handle(request, deps = {}) {
     try { body = JSON.parse(body); } catch { body = {}; }
   }
   body = body || {};
-  const licenseKey = body.key || header(headers, "x-license-key") || query.license_key || query.key || bearer(headers);
+  const licenseKey = body.key || header(headers, "x-license-key") || bearer(headers);
   const deviceId = body.device_id || header(headers, "x-airlock-device-id") || query.device_id || "";
+  const checkoutId = String(query.checkout_id || "");
+  const hardwareRaw = hardwareIdFrom(body, headers);
+  const hardwareId = hardwareRaw ?? "";
 
-  if (pathname === "/api/checkout" && method === "GET" && query.checkout_id) {
-    return checkoutStatus(polar, store, env, query.checkout_id);
+  // One ceiling per address across every public route. The readiness probe and Polar's webhooks
+  // are not subject to it: the probe must answer under any load, and webhooks are authenticated
+  // and arrive in bursts from a few addresses.
+  if (store && pathname !== READINESS_PATH && pathname !== WEBHOOK_PATH) {
+    try {
+      const limited = await rateLimit(store, "global", ip);
+      if (limited) return limited;
+    } catch {
+      // The limiter's own store is unavailable. The route decides what to do about that.
+    }
   }
 
-  if (pathname === "/api/checkout" && (method === "POST" || method === "GET")) {
+  if (pathname === "/api/checkout" && method === "GET" && checkoutId) {
+    return checkoutLookup(polar, store, env, ip, checkoutId);
+  }
+
+  // Creating a checkout is POST-only: a plain link or an image tag must not be able to start one.
+  if (pathname === "/api/checkout" && method === "GET") {
+    return json(405, { error: "method_not_allowed" }, { allow: "POST" });
+  }
+
+  if (pathname === "/api/checkout" && method === "POST") {
     if (!store && deviceId) return json(503, { error: "store_unconfigured" });
+    if (store) {
+      const limited = await rateLimit(store, "checkout", ip);
+      if (limited) return limited;
+    }
     const success = `${env.SITE_URL || SITE}/success?checkout_id={CHECKOUT_ID}`;
     let created;
     try {
@@ -834,14 +996,13 @@ export async function handle(request, deps = {}) {
     if (created.status >= 400 || !created.json?.url) return json(502, { error: "checkout_failed" });
     if (store && deviceId) {
       await store.del(`claim:${deviceId}`);
-      await store.set(`checkout-device:${created.json.id}`, deviceId);
+      await store.set(`checkout-device:${created.json.id}`, deviceId, CHECKOUT_DEVICE_TTL_SEC);
     }
-    if (method === "GET") return { status: 302, redirect: created.json.url, headers: { location: created.json.url } };
     return json(200, { url: created.json.url, id: created.json.id });
   }
 
   if (pathname === "/api/checkout/session" && method === "GET") {
-    return checkoutStatus(polar, store, env, query.checkout_id);
+    return checkoutLookup(polar, store, env, ip, checkoutId);
   }
 
   if (pathname === "/api/license/activate" && method === "POST") {
@@ -850,9 +1011,11 @@ export async function handle(request, deps = {}) {
     if (limited) return limited;
     if (!licenseKey) return licenseError("missing");
     if (!singleLine(deviceId)) return json(400, { error: "bad_device" });
+    if (hardwareRaw === null) return json(400, { error: "bad_hardware" });
     const record = await readRecord(store, licenseKey);
     if (record?.status === "revoked") return licenseError("revoked");
     if (record?.device_id && record.device_id !== deviceId) return licenseError("device");
+    if (otherHardware(record, hardwareId)) return licenseError("device");
     if (record?.device_id === deviceId && record.activation_id) {
       const checked = await polar.validate({ key: licenseKey, deviceId, activationId: record.activation_id });
       if (checked.status === 403) return licenseError("revoked");
@@ -864,10 +1027,18 @@ export async function handle(request, deps = {}) {
         const again = await readRecord(store, licenseKey);
         if (!again || again.status === "revoked") return licenseError("revoked");
         if (again.device_id !== deviceId || again.activation_id !== record.activation_id) return licenseError("device");
+        if (otherHardware(again, hardwareId)) return licenseError("device");
         again.last_ok = nowSec;
-        const kept = await replaceRecord(store, licenseKey, { device_id: deviceId, activation_id: record.activation_id }, again);
+        // The hardware id as just read: a request that bound another Mac in between makes this fail.
+        const seenHardware = again.hardware_id || "";
+        if (hardwareId) again.hardware_id = hardwareId;
+        const kept = await replaceRecord(store, licenseKey, {
+          device_id: deviceId,
+          activation_id: record.activation_id,
+          hardware_id: seenHardware,
+        }, again);
         if (!kept) return licenseError("device");
-        const sameDevice = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec);
+        const sameDevice = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec, again.hardware_id);
         if (!sameDevice.token) return json(503, { error: "license_signer_unconfigured" });
         return json(200, sameDevice);
       }
@@ -881,10 +1052,15 @@ export async function handle(request, deps = {}) {
     const allowed = await benefitAllowed(polar, env, activated.json);
     if (allowed.error) return json(502, { error: "polar_error" });
     if (!allowed.ok) return licenseError("invalid");
+    const duringActivate = await readRecord(store, licenseKey);
+    if (duringActivate?.status === "revoked") return licenseError("revoked");
+    if (duringActivate?.device_id && duringActivate.device_id !== deviceId) return licenseError("device");
+    if (otherHardware(duringActivate, hardwareId)) return licenseError("device");
     const nextRecord = {
       key: licenseKey,
       device_id: deviceId,
       activation_id: activationId,
+      hardware_id: hardwareId || null,
       polar_key_id: polarKeyId,
       status: "active",
       last_ok: nowSec,
@@ -899,7 +1075,7 @@ export async function handle(request, deps = {}) {
     if (!winner || winner.status === "revoked" || winner.device_id !== deviceId || winner.activation_id !== activationId) {
       return licenseError(winner?.status === "revoked" ? "revoked" : "device");
     }
-    const granted = grantBody(env, licenseKey, deviceId, winner.activation_id, nowSec);
+    const granted = grantBody(env, licenseKey, deviceId, winner.activation_id, nowSec, winner.hardware_id);
     if (!granted.token) return json(503, { error: "license_signer_unconfigured" });
     return json(200, granted);
   }
@@ -910,10 +1086,12 @@ export async function handle(request, deps = {}) {
     if (limited) return limited;
     if (!licenseKey) return licenseError("missing");
     if (!singleLine(deviceId)) return json(400, { error: "bad_device" });
+    if (hardwareRaw === null) return json(400, { error: "bad_hardware" });
     const record = await readRecord(store, licenseKey);
     if (!record) return licenseError("invalid");
     if (record.status === "revoked") return licenseError("revoked");
     if (!deviceId || record.device_id !== deviceId) return licenseError("device");
+    if (otherHardware(record, hardwareId)) return licenseError("device");
     const checked = await polar.validate({
       key: licenseKey,
       deviceId,
@@ -924,18 +1102,24 @@ export async function handle(request, deps = {}) {
       if (still.error) return json(502, { error: "polar_error" });
       const latest = (await readRecord(store, licenseKey)) || record;
       if (!still.ok || latest.status === "revoked") {
-        latest.status = "revoked";
-        await writeRecord(store, licenseKey, latest);
+        await markRevoked(store, licenseKey);
         return licenseError("revoked");
       }
+      // Only if the binding is still the one just read. The app may have activated again while
+      // Polar was answering, and that newer activation must not be cleared.
+      const seen = {
+        device_id: latest.device_id,
+        activation_id: latest.activation_id,
+        hardware_id: latest.hardware_id || "",
+      };
       latest.activation_id = null;
-      await writeRecord(store, licenseKey, latest);
+      const kept = await replaceRecord(store, licenseKey, seen, latest);
+      // Answered as a temporary failure: app version 1.0.3 clears its stored key on any 4xx here.
+      if (!kept) return json(503, { error: "conflict" });
       return json(409, { error: "activation_missing" });
     }
     if (checked.status === 403) {
-      const latest = (await readRecord(store, licenseKey)) || record;
-      latest.status = "revoked";
-      await writeRecord(store, licenseKey, latest);
+      await markRevoked(store, licenseKey);
       return licenseError("revoked");
     }
     if (checked.status >= 400) return json(502, { error: "polar_error" });
@@ -945,10 +1129,18 @@ export async function handle(request, deps = {}) {
     const latest = await readRecord(store, licenseKey);
     if (!latest || latest.status === "revoked") return licenseError("revoked");
     if (latest.device_id !== deviceId || latest.activation_id !== record.activation_id) return licenseError("device");
+    if (otherHardware(latest, hardwareId)) return licenseError("device");
     latest.last_ok = nowSec;
-    const kept = await replaceRecord(store, licenseKey, { device_id: deviceId, activation_id: record.activation_id }, latest);
+    // The hardware id as just read: a request that bound another Mac in between makes this fail.
+    const seenHardware = latest.hardware_id || "";
+    if (hardwareId) latest.hardware_id = hardwareId;
+    const kept = await replaceRecord(store, licenseKey, {
+      device_id: deviceId,
+      activation_id: record.activation_id,
+      hardware_id: seenHardware,
+    }, latest);
     if (!kept) return licenseError("device");
-    const granted = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec);
+    const granted = grantBody(env, licenseKey, deviceId, record.activation_id, nowSec, latest.hardware_id);
     if (!granted.token) return json(503, { error: "license_signer_unconfigured" });
     return json(200, granted);
   }
@@ -958,10 +1150,12 @@ export async function handle(request, deps = {}) {
     const limited = await rateLimit(store, "activate", ip);
     if (limited) return limited;
     if (!licenseKey) return licenseError("missing");
+    if (hardwareRaw === null) return json(400, { error: "bad_hardware" });
     const record = await readRecord(store, licenseKey);
     if (!record) return licenseError("invalid");
     if (record.status === "revoked") return licenseError("revoked");
     if (!deviceId || record.device_id !== deviceId) return licenseError("device");
+    if (otherHardware(record, hardwareId)) return licenseError("device");
     const activationId = body.activation_id || record.activation_id;
     if (activationId) {
       const result = await polar.deactivate({ key: licenseKey, activationId });
@@ -969,10 +1163,12 @@ export async function handle(request, deps = {}) {
     }
     const latest = await readRecord(store, licenseKey);
     if (!latest || latest.status === "revoked") return licenseError("revoked");
-    const cleared = { ...latest, device_id: null, activation_id: null, status: "active" };
+    if (otherHardware(latest, hardwareId)) return licenseError("device");
+    const cleared = { ...latest, device_id: null, activation_id: null, hardware_id: null, status: "active" };
     const kept = await replaceRecord(store, licenseKey, {
       device_id: latest.device_id,
       activation_id: latest.activation_id,
+      hardware_id: latest.hardware_id || "",
     }, cleared);
     if (!kept) {
       const after = await readRecord(store, licenseKey);
@@ -1027,6 +1223,8 @@ export async function handle(request, deps = {}) {
 
   if (pathname === "/api/download/file" && method === "GET") {
     if (!store) return json(503, { error: "store_unconfigured" });
+    const limited = await rateLimit(store, "download", ip);
+    if (limited) return limited;
     const verdict = downloadOk(env, query, nowSec);
     if (verdict === "unconfigured") return json(503, { error: "signing_unconfigured" });
     if (verdict === "expired") return json(403, { error: "expired_url" });
@@ -1035,14 +1233,22 @@ export async function handle(request, deps = {}) {
     if (!raw) return json(401, { error: "invalid_key" });
     const record = JSON.parse(raw);
     if (record.status === "revoked") return json(403, { error: "revoked" });
+    if (!(await grantStillValid(store, polar, env, record, query.kh))) return json(403, { error: "revoked" });
     let located;
     try {
-      located = await presignOrLocal(env, query.path);
+      located = typeof deps.presignUrl === "function"
+        ? { kind: "redirect", url: await deps.presignUrl(query.path) }
+        : await presignOrLocal(env, query.path);
     } catch {
       return json(502, { error: "blob_error" });
     }
     if (located.kind === "missing") return json(503, { error: "blob_unconfigured" });
-    if (located.kind === "redirect") return { status: 302, redirect: located.url, headers: { location: located.url, "cache-control": "no-store" } };
+    if (located.kind === "redirect") {
+      if (query.stream === "1") {
+        return streamRelease(located.url, query.path, deps, Number(env.STREAM_IDLE_TIMEOUT_MS) || STREAM_IDLE_TIMEOUT_MS);
+      }
+      return { status: 302, redirect: located.url, headers: { location: located.url, "cache-control": "no-store" } };
+    }
     return {
       status: 200,
       raw: located.body,
@@ -1060,6 +1266,7 @@ export async function handle(request, deps = {}) {
     const limited = await rateLimit(store, "download", ip);
     if (limited) return limited;
     if (!licenseKey) return licenseError("missing");
+    if (hardwareRaw === null) return json(400, { error: "bad_hardware" });
     let record = await readRecord(store, licenseKey);
     if (!record) {
       const recovered = await recoverDownloadGrant(polar, env, store, licenseKey);
@@ -1071,6 +1278,10 @@ export async function handle(request, deps = {}) {
     }
     if (!record) return licenseError("invalid");
     if (record.status === "revoked") return licenseError("revoked");
+    if (!(await grantStillValid(store, polar, env, record, keyHash(licenseKey)))) return licenseError("revoked");
+    // The receipt page downloads from a browser that sends no hardware id, so a missing
+    // one is allowed. One that names another Mac is not.
+    if (contradictsHardware(record, hardwareId)) return licenseError("device");
     const manifest = await loadManifest(env, store, deps);
     const platform = downloadMatch[1];
     const file = artifact(manifest, platform);
@@ -1101,6 +1312,10 @@ export async function handle(request, deps = {}) {
   }
 
   if (pathname === "/api/release" && method === "GET") {
+    if (store) {
+      const limited = await rateLimit(store, "release", ip);
+      if (limited) return limited;
+    }
     const manifest = await loadManifest(env, store, deps);
     return json(200, {
       price: dollars((await currentPrices(store, polar).catch(() => null))?.usd ?? PRICE_CENTS),
@@ -1124,9 +1339,11 @@ export async function handle(request, deps = {}) {
     const limited = await rateLimit(store, "download", ip);
     if (limited) return limited;
     if (!licenseKey) return json(401, { error: "missing_key" });
+    if (hardwareRaw === null) return json(400, { error: "bad_hardware" });
     const record = await readRecord(store, licenseKey);
-    const auth = feedAuth(record, deviceId);
+    const auth = feedAuth(record, deviceId, hardwareId);
     if (auth !== "ok") return json(401, { error: auth === "invalid" ? "invalid_key" : auth === "revoked" ? "revoked" : "device_mismatch" });
+    if (!(await grantStillValid(store, polar, env, record, keyHash(licenseKey)))) return json(403, { error: "revoked" });
     const parts = pathname.split("/").filter(Boolean);
     const manifest = await loadManifest(env, store, deps);
     const appcast = wantsAppcast(pathname, headers, query);
@@ -1142,7 +1359,7 @@ export async function handle(request, deps = {}) {
     if (!signingSecret(env)) return json(503, { error: "signing_unconfigured" });
     const exp = nowSec + DOWNLOAD_TTL_SEC;
     const plat = platform === "windows" ? "windows" : "mac";
-    const urlOut = signDownload(env, { platform: plat, pathname: file.blob_path, exp, key: licenseKey, device: deviceId, host: requestHost });
+    const urlOut = signDownload(env, { platform: plat, pathname: file.blob_path, exp, key: licenseKey, device: deviceId, host: requestHost, stream: true });
     if (appcast || plat === "mac" && pathname.includes("appcast")) {
       return text(200, appcastXml({
         version: manifest.version,
@@ -1253,6 +1470,7 @@ async function recoverDownloadGrant(polar, env, store, licenseKey) {
     key: licenseKey,
     device_id: null,
     activation_id: null,
+    hardware_id: null,
     polar_key_id: body.id || null,
     customer_id: body.customer_id || null,
     status: "active",
@@ -1271,6 +1489,7 @@ async function claimActivation(store, licenseKey, nextRecord) {
     const current = await readRecord(store, licenseKey);
     if (current?.status === "revoked") return { error: "revoked" };
     if (current?.device_id && current.device_id !== nextRecord.device_id) return { error: "device" };
+    if (otherHardware(current, nextRecord.hardware_id || "")) return { error: "device" };
     if (current && current.device_id === nextRecord.device_id && current.activation_id === nextRecord.activation_id) {
       return { ok: true };
     }
@@ -1284,6 +1503,7 @@ async function claimActivation(store, licenseKey, nextRecord) {
       key: licenseKey,
       device_id: nextRecord.device_id,
       activation_id: nextRecord.activation_id,
+      hardware_id: nextRecord.hardware_id || current.hardware_id || null,
       polar_key_id: nextRecord.polar_key_id || current.polar_key_id || null,
       status: "active",
       last_ok: nextRecord.last_ok,
@@ -1291,6 +1511,7 @@ async function claimActivation(store, licenseKey, nextRecord) {
     const kept = await replaceRecord(store, licenseKey, {
       device_id: current.device_id,
       activation_id: current.activation_id,
+      hardware_id: current.hardware_id || "",
     }, attached);
     if (kept) return { ok: true };
   }
@@ -1298,6 +1519,111 @@ async function claimActivation(store, licenseKey, nextRecord) {
   if (last?.status === "revoked") return { error: "revoked" };
   if (last?.device_id === nextRecord.device_id && last?.activation_id === nextRecord.activation_id) return { ok: true };
   return { error: "device" };
+}
+
+async function checkoutLookup(polar, store, env, ip, checkoutId) {
+  if (store) {
+    const limited = await rateLimit(store, "checkout-status", ip);
+    if (limited) return limited;
+  }
+  if (!checkoutId) return json(400, { error: "missing_checkout" });
+  // The id goes into a Polar API path; anything but a plain identifier is refused.
+  if (!CHECKOUT_ID.test(checkoutId)) return json(400, { error: "bad_checkout" });
+  return checkoutStatus(polar, store, env, checkoutId);
+}
+
+/**
+ * Download and update routes answer from the local record. This asks Polar whether the key is
+ * still granted, at most once per key per GRANT_CACHE_SEC, so a refund whose webhook never
+ * arrived still loses access. When Polar cannot answer, the local record decides as before.
+ *
+ * A refusal here is deliberately not written to the record. Revoking is permanent, and this
+ * check also refuses every key when Polar is reached with the wrong token or organisation, so
+ * only the webhook and validation paths make a key revoked.
+ */
+async function grantStillValid(store, polar, env, record, hash) {
+  try {
+    if (await store.get(`grant-ok:${hash}`)) return true;
+    if (await store.get(`grant-deny:${hash}`)) return false;
+  } catch {
+    // The cache is unavailable: ask Polar directly.
+  }
+  let still;
+  try {
+    still = await keyStillGranted(polar, env, record);
+  } catch {
+    return true;
+  }
+  if (still.error) return true;
+  // Remembering the answer is best effort. A storage failure must never turn a refusal into a grant.
+  await store.set(still.ok ? `grant-ok:${hash}` : `grant-deny:${hash}`, "1", still.ok ? GRANT_CACHE_SEC : GRANT_DENY_SEC).catch(() => {});
+  return Boolean(still.ok);
+}
+
+/**
+ * Streams one release file through this API for a client that sends its licence in headers
+ * (the Sparkle updater): following a redirect would carry those headers to the storage host.
+ * The signed URL was verified before this call. The download has no overall time limit, so a
+ * slow connection is never cut off; it ends when nothing has moved for STREAM_IDLE_TIMEOUT_MS.
+ */
+async function streamRelease(url, pathname, deps, idleMs) {
+  const fetchImpl = deps.blobFetch || fetch;
+  const controller = new AbortController();
+  let timer;
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(new Error("release download stalled")), idleMs);
+    timer.unref?.();
+  };
+  arm();
+  let upstream;
+  try {
+    upstream = await fetchImpl(url, { signal: controller.signal });
+  } catch {
+    clearTimeout(timer);
+    return json(502, { error: "blob_error" });
+  }
+  if (!upstream.ok || !upstream.body) {
+    clearTimeout(timer);
+    await upstream.body?.cancel().catch(() => {});
+    return json(502, { error: "blob_error" });
+  }
+  const reader = upstream.body.getReader();
+  const stream = new ReadableStream({
+    start(pass) {
+      controller.signal.addEventListener("abort", () => pass.error(controller.signal.reason), { once: true });
+    },
+    // One upstream chunk per pull, so a slow client applies backpressure to the storage host.
+    async pull(pass) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          clearTimeout(timer);
+          pass.close();
+        } else {
+          arm();
+          pass.enqueue(value);
+        }
+      } catch (error) {
+        clearTimeout(timer);
+        pass.error(error);
+      }
+    },
+    async cancel(reason) {
+      clearTimeout(timer);
+      controller.abort(reason);
+      await reader.cancel(reason).catch(() => {});
+    },
+  });
+  return {
+    status: 200,
+    stream,
+    headers: {
+      "cache-control": "no-store",
+      "content-type": upstream.headers.get("content-type") || "application/octet-stream",
+      "content-disposition": `attachment; filename="${path.basename(pathname)}"`,
+    },
+  };
 }
 
 async function checkoutStatus(polar, store, env, checkoutId) {
@@ -1341,9 +1667,9 @@ async function checkoutStatus(polar, store, env, checkoutId) {
       const existing = await readRecord(store, key);
       if (existing?.status === "revoked") return json(200, { status: "revoked", key: null, price: PRICE_USD });
       await store.set(`checkout-key:${checkoutId}`, JSON.stringify({ key, polar_key_id: resolved.id }));
-      if (!existing) {
-        await writeRecord(store, key, { key, device_id: null, activation_id: null, polar_key_id: resolved.id, status: "active" });
-      }
+      // Created only if it does not exist: the app may have activated the key in the meantime,
+      // and that binding must not be replaced by an empty record.
+      await createRecord(store, key, { key, device_id: null, activation_id: null, polar_key_id: resolved.id, status: "active" });
     }
   }
   if (store && key) {
@@ -1364,7 +1690,7 @@ async function applyWebhook(store, polar, env, event) {
       device_id: device,
       paid: Boolean(data.paid),
     }));
-    if (device && data.checkout_id) await store.set(`checkout-device:${data.checkout_id}`, device);
+    if (device && data.checkout_id) await store.set(`checkout-device:${data.checkout_id}`, device, CHECKOUT_DEVICE_TTL_SEC);
     const saved = { checkout_id: data.checkout_id, customer_id: data.customer_id, device_id: device, paid: Boolean(data.paid) };
     const refunding = data.status === "refunded" || Number(data.refunded_amount) > 0;
     if (!refunding) await publishPendingGrant(store, data.id, saved);
@@ -1504,6 +1830,27 @@ async function revokeOrder(store, polar, orderId, checkoutId) {
   const raw = await store.get(`order-keys:${orderId}`);
   const keys = raw ? JSON.parse(raw) : [];
   for (const key of keys) await revokeStored(store, polar, key, "refund");
+}
+
+/**
+ * Marks a licence revoked while keeping whatever was written to the record meanwhile. Revoked
+ * is final, so a record that is already revoked needs no write.
+ */
+async function markRevoked(store, key, reason) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const latest = await readRecord(store, key);
+    if (!latest) return null;
+    if (latest.status === "revoked") return latest;
+    latest.status = "revoked";
+    latest.revoked_reason = reason;
+    const kept = await replaceRecord(store, key, {
+      device_id: latest.device_id,
+      activation_id: latest.activation_id,
+      hardware_id: latest.hardware_id || "",
+    }, latest);
+    if (kept) return latest;
+  }
+  return null;
 }
 
 async function revokeStored(store, polar, key, reason) {

@@ -10,5 +10,6 @@
   "dependencies": {
     "@vercel/blob": "^2.9.0",
     "ioredis": "^5.8.2"
-  }
+  },
+  "overrides": { "zod": "^4.6.6" }
 }

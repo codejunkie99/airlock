@@ -92,6 +92,22 @@ test("/api/geo stays on Vercel and reports the visitor country", async () => {
   assert.equal(countryFrom({}), "");
 });
 
+test("every page is sent with a strict policy and cannot be framed", async () => {
+  const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
+  const headers = Object.fromEntries(vercel.headers[0].headers.map(({ key, value }) => [key, value]));
+  assert.match(headers["Content-Security-Policy"], /frame-ancestors 'none'/);
+  assert.match(headers["Content-Security-Policy"], /connect-src 'self' https:\/\/api\.tokenmaxx\.pro/);
+  assert.doesNotMatch(headers["Content-Security-Policy"], /https?:\/\/(?!api\.tokenmaxx\.pro)/);
+  assert.equal(headers["Referrer-Policy"], "no-referrer");
+  assert.equal(headers["X-Content-Type-Options"], "nosniff");
+});
+
+test("release upload script is not published with the marketing site", async () => {
+  const ignore = await readFile(new URL("../.vercelignore", import.meta.url), "utf8");
+  assert.match(ignore, /^scripts$/m);
+  await access(new URL("../scripts/upload-release.mjs", import.meta.url));
+});
+
 function flush() {
   return new Promise((resolve) => setImmediate(resolve));
 }

@@ -1,6 +1,4 @@
-use std::ffi::OsStr;
-#[cfg(not(windows))]
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 
 /// Configuration for the macOS kernel Seatbelt (`sandbox-exec`) wrapper.
@@ -120,6 +118,12 @@ fn push_subpath_rule(profile: &mut String, path: &str) {
     profile.push_str("\")\n");
 }
 
+fn push_literal_rule(profile: &mut String, path: &str) {
+    profile.push_str("  (literal \"");
+    profile.push_str(&escape_sbpl_string(path));
+    profile.push_str("\")\n");
+}
+
 fn push_standard_dev_and_temp_allows(profile: &mut String) {
     profile.push_str("  (literal \"/dev/null\")\n");
     profile.push_str("  (literal \"/dev/zero\")\n");
@@ -145,9 +149,6 @@ pub fn build_seatbelt_profile(cfg: &SandboxConfig) -> String {
         profile.push_str("(deny file-write* (subpath \"/\"))\n");
         profile.push_str("(allow file-write*\n");
         push_standard_dev_and_temp_allows(&mut profile);
-        for p in &app_support_variants {
-            push_subpath_rule(&mut profile, p);
-        }
         profile.push_str(")\n");
     } else if !cfg.allowed_roots.is_empty() {
         let home_variants = if cfg.home_dir.as_os_str().is_empty() {
@@ -181,11 +182,6 @@ pub fn build_seatbelt_profile(cfg: &SandboxConfig) -> String {
                 }
             }
         }
-        for p in &app_support_variants {
-            if !allowed_write_subpaths.contains(p) {
-                allowed_write_subpaths.push(p.clone());
-            }
-        }
 
         if !allowed_write_subpaths.is_empty() {
             profile.push_str("(allow file-write*\n");
@@ -196,8 +192,9 @@ pub fn build_seatbelt_profile(cfg: &SandboxConfig) -> String {
         }
     }
 
-    // Sensitive-path denials come last because SBPL uses last-matching-rule precedence,
-    // preventing any allowed_roots entry from re-opening sensitive credential directories.
+    // Sensitive-path denials come after the write allows because SBPL uses
+    // last-matching-rule precedence, preventing any allowed_roots entry from
+    // re-opening sensitive credential directories.
     if cfg.guard_sensitive_paths && !cfg.home_dir.as_os_str().is_empty() {
         let mut sensitive_subpaths: Vec<String> = Vec::new();
         for home in expand_path_variants(&cfg.home_dir) {
@@ -227,11 +224,46 @@ pub fn build_seatbelt_profile(cfg: &SandboxConfig) -> String {
         }
     }
 
+    // tokenmaxx's own directory holds the engine binary, the policy, the audit trail, and
+    // the approval socket. A supervised command must never rewrite any of them, so the
+    // whole directory is write-denied and only what a nested `airlock` call needs is
+    // handed back: connecting to the approval socket. These rules come last because SBPL
+    // gives the last matching rule precedence, which keeps the deny effective even when an
+    // allowed root contains the directory.
+    if !app_support_variants.is_empty() {
+        profile.push_str("(deny file-write*\n");
+        for p in &app_support_variants {
+            push_subpath_rule(&mut profile, p);
+        }
+        profile.push_str(")\n");
+
+        profile.push_str("(allow file-write-data\n");
+        for p in &app_support_variants {
+            push_literal_rule(&mut profile, &format!("{p}/approval.sock"));
+        }
+        profile.push_str(")\n");
+
+        // Connecting never creates or removes the socket: a rogue listener cannot take its place.
+        profile.push_str("(deny file-write-create\n");
+        for p in &app_support_variants {
+            push_literal_rule(&mut profile, &format!("{p}/approval.sock"));
+        }
+        profile.push_str(")\n");
+        profile.push_str("(deny file-write-unlink\n");
+        for p in &app_support_variants {
+            push_literal_rule(&mut profile, &format!("{p}/approval.sock"));
+        }
+        profile.push_str(")\n");
+    }
+
     profile
 }
 
 fn has_active_guard(cfg: &SandboxConfig) -> bool {
-    cfg.read_only || cfg.guard_sensitive_paths || !cfg.allowed_roots.is_empty()
+    cfg.read_only
+        || cfg.guard_sensitive_paths
+        || !cfg.allowed_roots.is_empty()
+        || !cfg.app_support_dir.as_os_str().is_empty()
 }
 
 /// Wraps `(program, args)` with `/usr/bin/sandbox-exec -p <profile>` when sandboxing
@@ -254,8 +286,8 @@ pub fn wrap_for_sandbox(
     Some(("/usr/bin/sandbox-exec".to_string(), wrapped_args))
 }
 
-/// `OsString`-preserving variant of `wrap_for_sandbox` used by `runner_unix`.
-#[cfg(not(windows))]
+/// `OsString`-preserving variant of `wrap_for_sandbox` used by session launch and `runner_unix`.
+/// On Windows this is a no-op: Seatbelt is macOS-only, and `is_available()` is false.
 pub fn wrap_for_sandbox_os(
     program: &Path,
     args: &[OsString],
@@ -313,8 +345,31 @@ mod tests {
         }
     }
 
+    /// Last rule block that starts with `header` and contains `needle`. Extra
+    /// canonical variants (for example a Windows `\\?\` path) may follow.
+    fn rule_block_index(profile: &str, header: &str, needle: &str) -> Option<usize> {
+        let mut from = 0;
+        let mut found = None;
+        while let Some(rel) = profile[from..].find(header) {
+            let start = from + rel;
+            let rest = &profile[start..];
+            let end = rest.find("\n)\n").map(|i| i + 3).unwrap_or(rest.len());
+            if rest[..end].contains(needle) {
+                found = Some(start);
+            }
+            from = start + 1;
+        }
+        found
+    }
+
+    /// Last `(deny file-write*` block that names `app_support`.
+    fn app_support_write_deny_index(profile: &str, app_support: &str) -> Option<usize> {
+        let needle = format!("(subpath \"{}\")", escape_sbpl_string(app_support));
+        rule_block_index(profile, "(deny file-write*\n", &needle)
+    }
+
     #[test]
-    fn builds_read_only_profile_with_dev_temp_and_app_support_allows() {
+    fn builds_read_only_profile_with_dev_temp_allows_and_denies_app_support_writes() {
         let cfg = SandboxConfig {
             enabled: true,
             read_only: true,
@@ -334,8 +389,96 @@ mod tests {
         assert!(profile.contains("(subpath \"/var/folders\")"));
         assert!(profile.contains("(subpath \"/private/var/folders\")"));
         // Trailing slash stripped from app_support_dir for valid SBPL.
-        assert!(profile.contains("(subpath \"/Users/alice/Library/Application Support/Airlock\")"));
+        assert!(
+            app_support_write_deny_index(
+                &profile,
+                "/Users/alice/Library/Application Support/Airlock"
+            )
+            .is_some(),
+            "missing app-support deny in profile:\n{profile}"
+        );
         assert!(!profile.contains("(subpath \"/Users/alice/Library/Application Support/Airlock/\")"));
+    }
+
+    #[test]
+    fn app_support_deny_survives_canonical_path_variants() {
+        let dir = std::env::temp_dir().join(format!(
+            "airlock_sbpl_variant_{}",
+            std::process::id()
+        ));
+        let app_support = dir.join("Airlock");
+        std::fs::create_dir_all(&app_support).unwrap();
+        let cfg = SandboxConfig {
+            enabled: true,
+            read_only: true,
+            guard_sensitive_paths: false,
+            allowed_roots: Vec::new(),
+            home_dir: dir.clone(),
+            app_support_dir: app_support.clone(),
+        };
+        let profile = build_seatbelt_profile(&cfg);
+        let expected = normalize_sbpl_path(&app_support).expect("app support path");
+        assert!(
+            app_support_write_deny_index(&profile, &expected).is_some(),
+            "missing app-support deny in profile:\n{profile}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builds_profile_that_protects_tokenmaxx_files_in_every_mode() {
+        let app_support = "/Users/alice/Library/Application Support/Airlock";
+        let socket = format!("{app_support}/approval.sock");
+        let modes = [
+            // Workspace fence whose root contains the tokenmaxx directory.
+            SandboxConfig {
+                enabled: true,
+                read_only: false,
+                guard_sensitive_paths: true,
+                allowed_roots: vec![PathBuf::from("/Users/alice")],
+                home_dir: PathBuf::from("/Users/alice"),
+                app_support_dir: PathBuf::from(app_support),
+            },
+            SandboxConfig {
+                enabled: true,
+                read_only: true,
+                guard_sensitive_paths: false,
+                allowed_roots: Vec::new(),
+                home_dir: PathBuf::from("/Users/alice"),
+                app_support_dir: PathBuf::from(app_support),
+            },
+            SandboxConfig {
+                enabled: true,
+                read_only: false,
+                guard_sensitive_paths: false,
+                allowed_roots: Vec::new(),
+                home_dir: PathBuf::from("/Users/alice"),
+                app_support_dir: PathBuf::from(app_support),
+            },
+        ];
+        for cfg in &modes {
+            let profile = build_seatbelt_profile(cfg);
+            let deny_idx = app_support_write_deny_index(&profile, app_support)
+                .unwrap_or_else(|| panic!("missing app-support deny in profile:\n{profile}"));
+            // The deny outranks every write allow, including an allowed root around it.
+            let last_allow = profile.rfind("(allow file-write*\n").unwrap_or(0);
+            assert!(deny_idx > last_allow, "profile:\n{profile}");
+
+            let tail = &profile[deny_idx..];
+            let socket_literal = format!("(literal \"{socket}\")");
+            assert!(
+                rule_block_index(tail, "(allow file-write-data\n", &socket_literal).is_some(),
+                "missing approval-socket write-data allow in profile:\n{profile}"
+            );
+            for operation in ["file-write-create", "file-write-unlink"] {
+                assert!(
+                    rule_block_index(tail, &format!("(deny {operation}\n"), &socket_literal)
+                        .is_some(),
+                    "missing approval-socket {operation} deny in profile:\n{profile}"
+                );
+            }
+            assert!(!tail.contains("(allow file-write*\n"));
+        }
     }
 
     #[test]
@@ -371,13 +514,20 @@ mod tests {
             guard_sensitive_paths: false,
             allowed_roots: Vec::new(),
             home_dir: PathBuf::from("/Users/alice"),
-            app_support_dir: PathBuf::from("/tmp/airlock"),
+            app_support_dir: PathBuf::new(),
         };
         assert!(wrap_for_sandbox("/usr/bin/python3", &[], &unguarded).is_none());
 
         #[cfg(target_os = "macos")]
         {
             assert!(is_available());
+            // Protecting tokenmaxx's own directory is a guard on its own.
+            let self_protection_only = SandboxConfig {
+                app_support_dir: PathBuf::from("/tmp/airlock"),
+                ..unguarded.clone()
+            };
+            assert!(wrap_for_sandbox("/usr/bin/python3", &[], &self_protection_only).is_some());
+
             let active = SandboxConfig {
                 enabled: true,
                 read_only: true,
@@ -600,6 +750,154 @@ mod tests {
             String::from_utf8_lossy(&ro_read_res.stderr)
         );
         assert_eq!(String::from_utf8_lossy(&ro_read_res.stdout), "sandbox_ok");
+
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_seatbelt_protects_tokenmaxx_files_but_allows_the_approval_socket() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::process::{Command, Output};
+
+        assert!(is_available(), "/usr/bin/sandbox-exec should exist on macOS");
+        assert!(
+            Path::new("/usr/bin/python3").is_file(),
+            "/usr/bin/python3 should exist on macOS"
+        );
+
+        // Short names keep the Unix socket path under macOS's 104-byte limit.
+        let base = std::env::temp_dir().join(format!("alsp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let home = base.join("home");
+        let app_support = home.join("as");
+        let bin_dir = app_support.join("bin");
+        let allowed = base.join("allowed");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&allowed).unwrap();
+        let engine = bin_dir.join("airlock");
+        let policy = app_support.join("policy.json");
+        let sock_path = app_support.join("approval.sock");
+        std::fs::write(&engine, "ORIGINAL ENGINE\n").unwrap();
+        std::fs::write(&policy, "{\"mode\":\"active\"}\n").unwrap();
+
+        let modes = [
+            // A workspace fence whose allowed root contains the tokenmaxx directory.
+            ("fenced", true, false, vec![base.clone()]),
+            ("read-only", false, true, Vec::new()),
+            // No fence and no sensitive-path guard: the self-protection rules stand alone.
+            ("self-protection only", false, false, Vec::new()),
+        ];
+
+        for (mode, guard_sensitive_paths, read_only, allowed_roots) in modes {
+            let cfg = SandboxConfig {
+                enabled: true,
+                read_only,
+                guard_sensitive_paths,
+                allowed_roots,
+                home_dir: home.clone(),
+                app_support_dir: app_support.clone(),
+            };
+            let sandboxed = |code: String| -> Output {
+                let (prog, args) = wrap_for_sandbox(
+                    "/usr/bin/python3",
+                    &["-u".to_string(), "-c".to_string(), code],
+                    &cfg,
+                )
+                .unwrap();
+                Command::new(prog).args(args).output().unwrap()
+            };
+            let assert_denied = |output: &Output, what: &str| {
+                assert!(
+                    !output.status.success(),
+                    "{mode}: sandboxed child successfully {what}"
+                );
+                assert!(
+                    String::from_utf8_lossy(&output.stderr).contains("Operation not permitted"),
+                    "{mode}: expected 'Operation not permitted' for a child that {what}, got: {}",
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            };
+            let socket_literal = sock_path.to_string_lossy().into_owned();
+
+            // 1. A child cannot install a listener where tokenmaxx's approval socket goes.
+            let _ = std::fs::remove_file(&sock_path);
+            assert_denied(
+                &sandboxed(format!(
+                    "import socket\nsocket.socket(socket.AF_UNIX).bind({socket_literal:?})"
+                )),
+                "bound a socket",
+            );
+            assert!(!sock_path.exists(), "{mode}: rogue socket was created");
+
+            // 2. With the real socket present, a nested engine can still reach the HUD ...
+            let listener = UnixListener::bind(&sock_path).unwrap();
+            listener.set_nonblocking(true).unwrap();
+            let server = std::thread::spawn(move || {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+                let mut conn = loop {
+                    match listener.accept() {
+                        Ok((conn, _)) => break conn,
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            assert!(
+                                std::time::Instant::now() < deadline,
+                                "no sandboxed connection reached the approval socket"
+                            );
+                            std::thread::sleep(std::time::Duration::from_millis(20));
+                        }
+                        Err(e) => panic!("accept failed: {e}"),
+                    }
+                };
+                let mut line = String::new();
+                BufReader::new(conn.try_clone().unwrap())
+                    .read_line(&mut line)
+                    .unwrap();
+                assert!(!line.trim().is_empty());
+                conn.write_all(b"{\"decision\":\"allow_once\"}\n").unwrap();
+            });
+            let connected = sandboxed(format!(
+                "import socket\ns = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)\ns.settimeout(5)\ns.connect({socket_literal:?})\ns.sendall(b'{{}}\\n')\nprint(s.recv(64).decode())"
+            ));
+            assert!(
+                connected.status.success(),
+                "{mode}: expected a sandboxed child to connect to the approval socket, stderr: {}",
+                String::from_utf8_lossy(&connected.stderr)
+            );
+            assert!(
+                String::from_utf8_lossy(&connected.stdout).contains("allow_once"),
+                "{mode}: expected the HUD reply"
+            );
+            server.join().unwrap();
+
+            // ... but it cannot remove the socket and take the HUD's place.
+            assert_denied(
+                &sandboxed(format!("import os\nos.unlink({socket_literal:?})")),
+                "unlinked the socket",
+            );
+            assert!(sock_path.exists(), "{mode}: approval socket was unlinked");
+            let _ = std::fs::remove_file(&sock_path);
+
+            // 3. Nor can it rewrite the engine binary or the policy, directly or by
+            //    dropping a replacement beside them the way `policy set` does.
+            let engine_literal = engine.to_string_lossy().into_owned();
+            let policy_literal = policy.to_string_lossy().into_owned();
+            let temp_literal = app_support.join("policy.tmp.json").to_string_lossy().into_owned();
+            for (what, code) in [
+                ("overwrote bin/airlock", format!("open({engine_literal:?}, 'w').write('x')")),
+                ("overwrote policy.json", format!("open({policy_literal:?}, 'w').write('x')")),
+                ("created a policy temp file", format!("open({temp_literal:?}, 'w').write('x')")),
+                (
+                    "renamed bin/airlock",
+                    format!("import os\nos.rename({engine_literal:?}, {engine_literal:?} + '.bak')"),
+                ),
+            ] {
+                assert_denied(&sandboxed(code), what);
+            }
+            assert_eq!(std::fs::read_to_string(&engine).unwrap(), "ORIGINAL ENGINE\n");
+            assert_eq!(std::fs::read_to_string(&policy).unwrap(), "{\"mode\":\"active\"}\n");
+            assert!(!app_support.join("policy.tmp.json").exists());
+        }
 
         let _ = std::fs::remove_dir_all(base);
     }

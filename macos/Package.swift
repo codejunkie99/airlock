@@ -24,7 +24,8 @@ let package = Package(
                 .linkedFramework("LocalAuthentication"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("Security"),
-                .linkedFramework("CryptoKit")
+                .linkedFramework("CryptoKit"),
+                .linkedFramework("IOKit")
             ]
         ),
         .testTarget(name: "AirlockAppTests", dependencies: ["AirlockApp"])
