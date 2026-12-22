@@ -26,25 +26,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Run conditional ETag pricing sync
         id: sync
+        env:
+          FORCE: ${{ inputs.force }}
         run: |
           TRIGGER="${GITHUB_EVENT_NAME}"
           FORCE_FLAG=""
-          if [ "${{ inputs.force }}" = "true" ]; then
+          if [ "${FORCE}" = "true" ]; then
             FORCE_FLAG="--force"
           fi
           python3 scripts/sync-pricing.py --output pricing.json --trigger "github_${TRIGGER}" ${FORCE_FLAG}
 
       - name: Commit updated pricing.json if rates changed
         if: steps.sync.outputs.changed == 'true'
+        env:
+          SUMMARY: ${{ steps.sync.outputs.summary }}
         run: |
           git config user.name "airlock-pricing-bot[bot]"
           git config user.email "airlock-pricing-bot@users.noreply.github.com"
           git add pricing.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore(pricing): ${{ steps.sync.outputs.summary }}"
+            git commit -m "chore(pricing): $SUMMARY"
             git push
           fi

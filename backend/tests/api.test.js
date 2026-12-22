@@ -4,10 +4,11 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { readLimitedBody } from "../src/server.js";
+import { bodyLimitFor, readLimitedBody, WEBHOOK_BODY_BYTES, JSON_BODY_BYTES } from "../src/server.js";
 import {
   apiOrigin,
   createMemoryStore,
+  createPolar,
   handle,
   openStore,
   PRICE_STEPS,
@@ -620,7 +621,7 @@ test("webhook verifier rejects a swapped body", () => {
   assert.equal(verifyWebhook(raw, legacyHeaders, SECRET, 1700000000), true);
 });
 
-test("a request body over 1 MiB is refused before the rest is buffered", async () => {
+test("a request body over its limit is refused before the rest is buffered", async () => {
   let yielded = 0;
   const req = {
     destroy() {},
@@ -633,7 +634,7 @@ test("a request body over 1 MiB is refused before the rest is buffered", async (
       yield Buffer.alloc(10);
     },
   };
-  const result = await readLimitedBody(req);
+  const result = await readLimitedBody(req, 1_048_576);
   assert.equal(result.tooLarge, true);
   assert.equal(yielded, 2);
   const aborted = {
@@ -642,6 +643,18 @@ test("a request body over 1 MiB is refused before the rest is buffered", async (
     },
   };
   assert.equal((await readLimitedBody(aborted)).aborted, true);
+});
+
+test("only POST bodies to API routes are buffered, each within the limit its route needs", () => {
+  assert.equal(bodyLimitFor("GET", "/api/license/activate"), 0);
+  assert.equal(bodyLimitFor("GET", "/api/download/mac"), 0);
+  assert.equal(bodyLimitFor("OPTIONS", "/api/license/activate"), 0);
+  assert.equal(bodyLimitFor("POST", "/not-a-route"), 0);
+  assert.equal(bodyLimitFor("POST", "/api/unknown"), JSON_BODY_BYTES);
+  assert.equal(bodyLimitFor("POST", "/api/license/activate"), JSON_BODY_BYTES);
+  assert.equal(bodyLimitFor("POST", "/api/checkout"), JSON_BODY_BYTES);
+  assert.equal(bodyLimitFor("POST", "/api/polar/webhook"), WEBHOOK_BODY_BYTES);
+  assert.equal(WEBHOOK_BODY_BYTES < 1_048_576, true);
 });
 
 test("one Redis URL reuses the same store", () => {
@@ -1215,4 +1228,356 @@ test("price endpoint reads Polar and reports when it cannot", async () => {
   const down = ctx();
   down.polar.getProduct = async () => ({ status: 401, json: {} });
   assert.equal((await call(down, "GET", "/api/price")).status, 503);
+});
+
+const BENEFIT = "20d437c6-27d9-4327-af4a-84b6bd449698";
+const MANIFEST = JSON.stringify({
+  version: "1.2.0",
+  mac: { blob_path: "releases/1.2.0/tokenmaxx.dmg", sha256: "aa", size: 9, ed_signature: "sig" },
+});
+const LICENSED = { headers: { "x-license-key": "GOOD-KEY", "x-airlock-device-id": "dev-a" } };
+
+test("creating a checkout is POST-only and rate limited", async () => {
+  const c = ctx();
+  const get = await call(c, "GET", "/api/checkout");
+  assert.equal(get.status, 405);
+  assert.equal(get.headers.allow, "POST");
+  const statuses = [];
+  for (let i = 0; i < 11; i += 1) {
+    statuses.push((await call(c, "POST", "/api/checkout", { body: { device_id: `dev-${i}` } })).status);
+  }
+  assert.deepEqual([...new Set(statuses.slice(0, 10))], [200]);
+  assert.equal(statuses[10], 429);
+});
+
+test("a checkout id that is not a plain identifier is refused without asking Polar", async () => {
+  const c = ctx();
+  let asked = 0;
+  c.polar.getCheckout = async () => {
+    asked += 1;
+    return { status: 404, json: {} };
+  };
+  for (const id of ["../orders/ord_1", "a/b", "chk 1", "x".repeat(65), "..%2F..%2Fv1%2Flicense-keys"]) {
+    const res = await call(c, "GET", "/api/checkout", { query: { checkout_id: id } });
+    assert.equal(res.status, 400, id);
+    assert.equal(res.json.error, "bad_checkout", id);
+  }
+  assert.equal(asked, 0);
+  const plain = await call(c, "GET", "/api/checkout", { query: { checkout_id: "chk_1" } });
+  assert.equal(plain.status, 404);
+  assert.equal(asked, 1);
+});
+
+test("the checkout id is encoded in the Polar request path", async () => {
+  const seen = [];
+  const polar = createPolar({ POLAR_ACCESS_TOKEN: "token" }, async (url) => {
+    seen.push(url);
+    return { status: 404, async text() { return "{}"; } };
+  });
+  await polar.getCheckout("../orders/ord_1");
+  await polar.getCheckout("chk_1");
+  assert.deepEqual(seen, [
+    "https://api.polar.sh/v1/checkouts/..%2Forders%2Ford_1",
+    "https://api.polar.sh/v1/checkouts/chk_1",
+  ]);
+});
+
+test("looking up a checkout is rate limited", async () => {
+  const c = ctx();
+  let last;
+  for (let i = 0; i < 601; i += 1) {
+    last = await call(c, "GET", "/api/checkout", { query: { checkout_id: `chk_${i}` } });
+  }
+  assert.equal(last.status, 429);
+});
+
+test("a webhook with too many signature candidates is refused, and key rotation still works", () => {
+  const raw = "{\"type\":\"order.paid\"}";
+  const ts = "1700000000";
+  const key = Buffer.from(SECRET.slice(6), "base64");
+  const good = createHmac("sha256", key).update(`msg_x.${ts}.${raw}`).digest("base64");
+  const verify = (sigs) => verifyWebhook(raw, {
+    "webhook-id": "msg_x",
+    "webhook-timestamp": ts,
+    "webhook-signature": sigs.join(" "),
+  }, SECRET, 1700000000);
+  assert.equal(verify(["v1,AAAA", `v1,${good}`]), true);
+  assert.equal(verify(["v1,AAAA", "v1,BBBB", `v1,${good}`]), true);
+  assert.equal(verify(["v1,AAAA", "v1,BBBB", "v1,CCCC", `v1,${good}`]), false);
+  assert.equal(verify(Array.from({ length: 2000 }, () => "v1,AAAA")), false);
+});
+
+test("a Polar call that does not answer in time fails closed as an upstream error", async () => {
+  const c = ctx({ env: { UPSTREAM_TIMEOUT_MS: 30 } });
+  // Like the real fetch, this one gives up when the request's signal fires. The server's
+  // listening socket keeps its event loop alive; the keep-alive timer stands in for it here.
+  const keepAlive = setTimeout(() => {}, 5_000);
+  try {
+    c.polar = createPolar({ POLAR_ACCESS_TOKEN: "token", UPSTREAM_TIMEOUT_MS: 30 }, (_url, { signal }) => new Promise((_, reject) => {
+      signal.addEventListener("abort", () => reject(new Error("aborted")), { once: true });
+    }));
+    const status = await call(c, "GET", "/api/checkout", { query: { checkout_id: "chk_1" } });
+    assert.equal(status.status, 502);
+    assert.equal(status.json.error, "polar_error");
+    const activated = await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+    assert.equal(activated.status, 502);
+    assert.equal(activated.json.token, undefined);
+    const created = await call(c, "POST", "/api/checkout", { body: { device_id: "dev-a" } });
+    assert.equal(created.status, 502);
+    assert.equal(created.json.error, "checkout_failed");
+  } finally {
+    clearTimeout(keepAlive);
+  }
+});
+
+test("the release manifest is read from storage once a minute", async () => {
+  let reads = 0;
+  const readBlob = async () => {
+    reads += 1;
+    return MANIFEST;
+  };
+  const c = ctx();
+  c.readBlob = readBlob;
+  c.manifestCacheKey = "manifest-cache-a";
+  await call(c, "GET", "/api/release");
+  await call(c, "GET", "/api/release");
+  await call(c, "GET", "/api/release");
+  assert.equal(reads, 1);
+  const other = ctx();
+  other.readBlob = readBlob;
+  other.manifestCacheKey = "manifest-cache-b";
+  await call(other, "GET", "/api/release");
+  assert.equal(reads, 2);
+});
+
+test("the public release route is rate limited", async () => {
+  const c = ctx();
+  let last;
+  for (let i = 0; i < 181; i += 1) last = await call(c, "GET", "/api/release");
+  assert.equal(last.status, 429);
+});
+
+test("downloads and updates stop for a key Polar no longer grants, even when no webhook arrived", async () => {
+  const c = ctx({ env: { RELEASE_MANIFEST_JSON: MANIFEST } });
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  let lookups = 0;
+  const lookup = c.polar.getLicenseKey.bind(c.polar);
+  c.polar.getLicenseKey = async (id) => {
+    lookups += 1;
+    return lookup(id);
+  };
+  assert.equal((await call(c, "GET", "/api/download/mac", LICENSED)).status, 200);
+  assert.equal((await call(c, "GET", "/api/update/appcast.xml", LICENSED)).status, 200);
+  assert.equal(lookups, 1);
+  c.state.revoked = true;
+  const keyHash = createHash("sha256").update("GOOD-KEY").digest("hex");
+  await c.store.del(`grant-ok:${keyHash}`);
+  const after = await call(c, "GET", "/api/download/mac", LICENSED);
+  assert.equal(after.status, 403);
+  assert.equal(after.json.error, "revoked");
+  assert.equal((await call(c, "GET", "/api/update/appcast.xml", LICENSED)).status, 403);
+  assert.equal((await call(c, "GET", "/api/download/mac", LICENSED)).status, 403);
+  // The refusal is cached for a minute and is not written to the licence record.
+  assert.equal(lookups, 2);
+  assert.notEqual(JSON.parse(await c.store.get(`lic:${keyHash}`)).status, "revoked");
+  c.state.revoked = false;
+  await c.store.del(`grant-deny:${keyHash}`);
+  assert.equal((await call(c, "GET", "/api/download/mac", LICENSED)).status, 200);
+});
+
+test("a Polar configuration error refuses nobody", async () => {
+  const c = ctx({ env: { RELEASE_MANIFEST_JSON: MANIFEST } });
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  // What Polar answers when the API reaches it with the wrong token or organisation.
+  c.polar.getLicenseKey = async () => ({ status: 401, json: { error: "Unauthorized" } });
+  assert.equal((await call(c, "GET", "/api/download/mac", LICENSED)).status, 200);
+  assert.equal((await call(c, "GET", "/api/update/appcast.xml", LICENSED)).status, 200);
+});
+
+test("a Polar outage does not block a paying customer's download", async () => {
+  const c = ctx({ env: { RELEASE_MANIFEST_JSON: MANIFEST } });
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  c.polar.getLicenseKey = async () => ({ status: 500, json: {} });
+  const res = await call(c, "GET", "/api/download/mac", LICENSED);
+  assert.equal(res.status, 200);
+});
+
+test("the update feed hands out a streamed download, and that route proxies the file", async () => {
+  const c = ctx({ env: { RELEASE_MANIFEST_JSON: MANIFEST } });
+  c.presignUrl = async () => "https://blob.example/signed";
+  let fetched;
+  c.blobFetch = async (url, init) => {
+    fetched = { url, timed: Boolean(init.signal) };
+    return new Response("dmg-bytes", { status: 200, headers: { "content-type": "application/x-apple-diskimage" } });
+  };
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const feed = await call(c, "GET", "/api/update/appcast.xml", LICENSED);
+  const enclosure = /url="([^"]+)"/.exec(feed.text)[1].replace(/&amp;/g, "&");
+  assert.match(enclosure, /^https:\/\/api\.tokenmaxx\.pro\/api\/download\/file\?.*stream=1/);
+  const file = await handle({ method: "GET", url: enclosure.replace("https://api.tokenmaxx.pro", ""), headers: {} }, c);
+  assert.equal(file.status, 200);
+  assert.equal(file.headers["content-type"], "application/x-apple-diskimage");
+  assert.match(file.headers["content-disposition"], /tokenmaxx\.dmg/);
+  assert.equal(await new Response(file.stream).text(), "dmg-bytes");
+  assert.deepEqual(fetched, { url: "https://blob.example/signed", timed: true });
+  const issued = await call(c, "GET", "/api/download/mac", LICENSED);
+  assert.doesNotMatch(issued.json.url, /stream=1/);
+  const redirected = await handle({ method: "GET", url: issued.json.url.replace("https://api.tokenmaxx.pro", ""), headers: {} }, c);
+  assert.equal(redirected.status, 302);
+  assert.equal(redirected.redirect, "https://blob.example/signed");
+});
+
+test("the file route shares the download rate limit", async () => {
+  const c = ctx();
+  let last;
+  for (let i = 0; i < 121; i += 1) {
+    last = await handle({ method: "GET", url: "/api/download/file?sig=bad", headers: {}, ip: "127.0.0.1" }, c);
+  }
+  assert.equal(last.status, 429);
+});
+
+test("every route has a per-address ceiling, except the readiness probe", async () => {
+  const c = ctx();
+  let last;
+  for (let i = 0; i < 601; i += 1) last = await call(c, "GET", "/api/nothing");
+  assert.equal(last.status, 429);
+  assert.equal((await call(c, "GET", "/api/ready")).status, 503);
+  assert.equal((await call(c, "GET", "/api/ready")).status, 503);
+  // Polar's webhooks arrive in bursts from a few addresses and are checked by signature instead.
+  const delivered = await webhook(c, "wh-after-ceiling", { type: "order.paid", data: { id: "ord_x", paid: true } });
+  assert.equal(delivered.status, 202);
+});
+
+test("a route that needs nothing from Redis still answers when Redis and the limiter are down", async () => {
+  const c = ctx();
+  const store = c.store;
+  c.store = {
+    async incr() {
+      throw new Error("redis unavailable");
+    },
+    get: store.get,
+  };
+  const portal = await call(c, "GET", "/api/portal");
+  assert.equal(portal.status, 302);
+});
+
+test("a license key is not accepted from the URL", async () => {
+  const c = ctx({ env: { RELEASE_MANIFEST_JSON: MANIFEST } });
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const res = await call(c, "GET", "/api/download/mac", { query: { key: "GOOD-KEY", license_key: "GOOD-KEY" } });
+  assert.equal(res.status, 401);
+  assert.equal(res.json.error, "missing_key");
+});
+
+test("records written for any checkout expire; records tied to a paid order do not", async () => {
+  const ttls = {};
+  const store = createMemoryStore();
+  const set = store.set.bind(store);
+  store.set = async (key, value, ttl) => {
+    ttls[key] = ttl ?? null;
+    return set(key, value, ttl);
+  };
+  const c = ctx();
+  c.store = store;
+  c.polar.createCheckout = async () => ({ status: 200, json: { id: "chk_t", url: "https://buy.polar.sh/t" } });
+  await call(c, "POST", "/api/checkout", { body: { device_id: "dev-a" } });
+  assert.equal(ttls["checkout-device:chk_t"], 7 * 24 * 3600);
+  await webhook(c, "wh-ttl-1", {
+    type: "order.paid",
+    data: { id: "ord_t", checkout_id: "chk_t", customer_id: "cus_1", paid: true, metadata: { device_id: "dev-a" } },
+  });
+  await webhook(c, "wh-ttl-2", {
+    type: "benefit_grant.created",
+    data: { order_id: "ord_t", customer_id: "cus_1", properties: { license_key_id: "lk-1", benefit_id: BENEFIT } },
+  });
+  assert.equal(ttls["claim:dev-a"], null);
+  assert.equal(ttls["checkout-key:chk_t"], null);
+  const licenceKey = `lic:${createHash("sha256").update("GOOD-KEY").digest("hex")}`;
+  assert.ok(await store.get(licenceKey));
+  assert.equal(Object.keys(ttls).some((key) => key.startsWith("lic:")), false);
+});
+
+test("the file route also stops a key Polar no longer grants", async () => {
+  const c = ctx({ env: { RELEASE_MANIFEST_JSON: MANIFEST } });
+  c.presignUrl = async () => "https://blob.example/signed";
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const issued = await call(c, "GET", "/api/download/mac", LICENSED);
+  c.state.revoked = true;
+  const keyHash = createHash("sha256").update("GOOD-KEY").digest("hex");
+  await c.store.del(`grant-ok:${keyHash}`);
+  const file = await handle({ method: "GET", url: issued.json.url.replace("https://api.tokenmaxx.pro", ""), headers: {} }, c);
+  assert.equal(file.status, 403);
+  assert.equal(file.json.error, "revoked");
+  assert.notEqual(JSON.parse(await c.store.get(`lic:${keyHash}`)).status, "revoked");
+});
+
+test("the delivery mode of a download link is part of its signature", async () => {
+  const c = ctx({ env: { RELEASE_MANIFEST_JSON: MANIFEST } });
+  c.presignUrl = async () => "https://blob.example/signed";
+  c.blobFetch = async () => new Response("dmg-bytes");
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const issued = await call(c, "GET", "/api/download/mac", LICENSED);
+  const local = (url) => handle({ method: "GET", url: url.replace("https://api.tokenmaxx.pro", ""), headers: {} }, c);
+  assert.equal((await local(issued.json.url)).status, 302);
+  assert.equal((await local(issued.json.url + "&stream=1")).status, 403);
+  const feed = await call(c, "GET", "/api/update/appcast.xml", LICENSED);
+  const enclosure = /url="([^"]+)"/.exec(feed.text)[1].replace(/&amp;/g, "&");
+  assert.equal((await local(enclosure)).status, 200);
+  assert.equal((await local(enclosure.replace("&stream=1", ""))).status, 403);
+  // A device id that ends in the mode's name must not make the two forms share a signature.
+  const tricky = await call(c, "GET", "/api/download/mac", { headers: { ...LICENSED.headers, "x-airlock-device-id": "dev-a.stream" } });
+  const forged = tricky.json.url.replace("device=dev-a.stream", "device=dev-a") + "&stream=1";
+  assert.equal((await local(forged)).status, 403);
+});
+
+test("a refusal from Polar stands even when the cache cannot be written", async () => {
+  const c = ctx({ env: { RELEASE_MANIFEST_JSON: MANIFEST } });
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  c.state.revoked = true;
+  const set = c.store.set.bind(c.store);
+  c.store.set = async (key, value, ttl) => {
+    if (String(key).startsWith("grant-")) throw new Error("redis unavailable");
+    return set(key, value, ttl);
+  };
+  assert.equal((await call(c, "GET", "/api/download/mac", LICENSED)).status, 403);
+  assert.equal((await call(c, "GET", "/api/update/appcast.xml", LICENSED)).status, 403);
+});
+
+test("a stalled release download is cut off; a slow but active one is not", async () => {
+  const c = ctx({ env: { RELEASE_MANIFEST_JSON: MANIFEST, STREAM_IDLE_TIMEOUT_MS: 40 } });
+  c.presignUrl = async () => "https://blob.example/signed";
+  let source;
+  c.blobFetch = async () => new Response(new ReadableStream({
+    start(controller) {
+      source = controller;
+    },
+  }), { status: 200 });
+  await call(c, "POST", "/api/license/activate", { body: { key: "GOOD-KEY", device_id: "dev-a" } });
+  const enclosure = () => call(c, "GET", "/api/update/appcast.xml", LICENSED).then((feed) => {
+    const url = /url="([^"]+)"/.exec(feed.text)[1].replace(/&amp;/g, "&");
+    return handle({ method: "GET", url: url.replace("https://api.tokenmaxx.pro", ""), headers: {} }, c);
+  });
+
+  const stalled = await enclosure();
+  const reader = stalled.stream.getReader();
+  source.enqueue(new Uint8Array([1]));
+  assert.deepEqual((await reader.read()).value, new Uint8Array([1]));
+  const keepAlive = setTimeout(() => {}, 5_000);
+  try {
+    await assert.rejects(reader.read(), /stalled/);
+  } finally {
+    clearTimeout(keepAlive);
+  }
+
+  const slow = await enclosure();
+  const timer = setInterval(() => source.enqueue(new Uint8Array([2])), 15);
+  source.enqueue(new Uint8Array([2]));
+  setTimeout(() => {
+    clearInterval(timer);
+    source.close();
+  }, 130);
+  const received = new Uint8Array(await new Response(slow.stream).arrayBuffer());
+  // The whole transfer lasted about 130 ms with no gap longer than 40 ms, four times the idle limit in total.
+  assert.ok(received.length >= 6, `received ${received.length} chunks`);
+  assert.ok([...received].every((byte) => byte === 2));
 });

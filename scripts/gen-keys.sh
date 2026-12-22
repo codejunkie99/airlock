@@ -2,8 +2,8 @@
 # Future key rotation only. Do not run this while the published public keys
 # match the private keys already stored in Railway and GitHub Actions.
 # A new pair will not verify tokens or Sparkle updates signed by the current secrets.
-# Writes only public keys into the repo. Prints private keys on this terminal.
-# Do not commit that output.
+# Writes only public keys into the repo. The private keys go to files outside the repo that
+# only you can read, so they never appear in a terminal transcript or an agent's output.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,7 +15,7 @@ fi
 export ROOT
 node <<'JS'
 import { generateKeyPairSync } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 function pair() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -55,9 +55,12 @@ console.log(license.pub);
 console.log("Sparkle public key:");
 console.log(sparkle.pub);
 console.log("");
-console.log("Paste the private keys into secrets. Do not commit them.");
-console.log("Railway LICENSE_TOKEN_PRIVATE_KEY=");
-console.log(license.seed);
-console.log("GitHub Actions SPARKLE_ED_PRIVATE_KEY=");
-console.log(sparkle.seed);
+const outDir = `${process.env.HOME}/.tokenmaxx-key-rotation-${new Date().toISOString().replace(/[:.]/g, "-")}`;
+mkdirSync(outDir, { mode: 0o700 });
+writeFileSync(`${outDir}/LICENSE_TOKEN_PRIVATE_KEY`, license.seed + "\n", { mode: 0o600 });
+writeFileSync(`${outDir}/SPARKLE_ED_PRIVATE_KEY`, sparkle.seed + "\n", { mode: 0o600 });
+console.log("Private keys were written outside the repository, readable only by you. Copy each");
+console.log("value into its secret by hand, then delete the directory:");
+console.log(`  ${outDir}/LICENSE_TOKEN_PRIVATE_KEY  -> Railway LICENSE_TOKEN_PRIVATE_KEY`);
+console.log(`  ${outDir}/SPARKLE_ED_PRIVATE_KEY     -> GitHub Actions SPARKLE_ED_PRIVATE_KEY`);
 JS
