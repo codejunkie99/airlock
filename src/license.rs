@@ -37,6 +37,7 @@ const TOKEN_FILE: &str = "license.token";
 /// A valid token file is about a kilobyte. Anything larger is not one of ours.
 const MAX_TOKEN_FILE_BYTES: u64 = 16 * 1024;
 /// Prefix of the hardware id, shared with `HardwareId` in LicenseStore.swift.
+#[cfg(any(test, target_os = "macos"))]
 const HARDWARE_PREFIX: &str = "tokenmaxx-device-v1:";
 
 /// `O_NONBLOCK` where it matters. Without it, opening a named pipe passed as the token
@@ -297,6 +298,7 @@ fn parse_valid_until(valid_until: &str) -> Option<u64> {
 
 /// The hardware id for a platform UUID: SHA-256 of a fixed prefix and the UUID, so the
 /// UUID itself never leaves the Mac. The same construction as `HardwareId` in LicenseStore.swift.
+#[cfg(any(test, target_os = "macos"))]
 fn hardware_id_for(platform_uuid: &str) -> String {
     use sha2::Digest;
 
