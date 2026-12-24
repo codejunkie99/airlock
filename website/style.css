@@ -5,11 +5,16 @@ html[data-currency="INR"] .price-inr{display:inline}
 body{margin:0;color:#101622;font:16px -apple-system,BlinkMacSystemFont,"Helvetica Neue",Arial,sans-serif}
 header{isolation:isolate;position:relative;text-align:center;padding:0 5%}
 nav,footer,.row,.brand,.primary{display:flex;align-items:center}
-nav,footer{max-width:1140px;margin:auto;height:84px;gap:34px;font-weight:500;font-size:15px}
-footer{flex-direction:column;align-items:stretch;white-space:normal;height:auto;gap:12px;padding:26px 0 36px}
+nav{max-width:1140px;margin:auto;height:84px;gap:34px;font-weight:500;font-size:15px}
+footer{flex-direction:column;align-items:stretch;white-space:normal;height:auto;gap:18px;max-width:none;margin:0;padding:28px 5% 40px;font-weight:500;font-size:15px;border-top:1px solid #dae3ef}
 footer a{white-space:nowrap}
-footer .foot-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px}
-footer .foot-links .buy{margin-left:auto}
+footer .foot-row{display:flex;flex-wrap:wrap;align-items:center;gap:12px 22px;width:100%;max-width:1140px;margin:0 auto}
+footer .foot-id{justify-content:space-between}
+footer .foot-id .brand{margin-right:0}
+footer .foot-links a{color:#445269}
+footer .foot-links a:hover{color:#125cec}
+footer .foot-links .buy{margin-left:auto;gap:.45em;color:#101622;font-weight:650}
+footer .buy .sep{color:#101622;font-weight:500}
 footer .operator{margin:0;font-size:14px;font-weight:500;color:#445269;line-height:1.45}
 footer .operator a{color:#1260f8;text-decoration:underline;text-underline-offset:2px}
 .brand{margin-right:auto;font-size:23px;font-weight:750;letter-spacing:-1.2px;gap:10px}
@@ -26,6 +31,7 @@ p,li{line-height:1.6;color:#445269}
 
 main{max-width:960px;margin:40px auto;padding:0 5%}
 section{padding:74px 0;border-bottom:1px solid #dae3ef}
+main>section:last-child{border-bottom:0}
 h2{font-size:clamp(34px,4vw,52px);letter-spacing:-.055em;margin:16px 0 34px}
 h2+p{margin:-18px 0 34px;max-width:560px}
 .works{display:flex;justify-content:center;align-items:center;gap:10px;margin:0 auto 26px;font-size:15px;font-weight:500;color:#29384c;animation:arrive .55s .12s backwards}
@@ -123,7 +129,7 @@ form button{padding:4px 11px;font-size:22px}
 @media(max-width:800px){
  nav{width:100%;gap:4px 16px;height:auto;flex-wrap:wrap;align-items:center;font-size:14px;padding-top:12px;padding-bottom:8px}
  nav a:not(.brand){flex:0 0 auto}
-footer{height:auto;gap:8px;padding:20px 0 28px}
+footer{height:auto;gap:14px;padding:22px 5% 32px}
 footer a{white-space:nowrap}
 nav .get{display:none}
 .brand{font-size:19px;gap:6px}
@@ -158,11 +164,11 @@ nav a.get.buy{padding:11px 21px;border-radius:30px;background:#101622;color:#fff
 @media(max-width:800px){
  nav a:not(.brand){padding:12px 0}
  .float{right:16px;bottom:calc(16px + env(safe-area-inset-bottom))}
- footer{padding:22px 0 28px}
- footer .foot-id{flex-direction:column;align-items:flex-start;gap:4px}
- footer .foot-links{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
+ footer{padding:22px 5% 32px}
+ footer .foot-id{flex-direction:column;align-items:flex-start;gap:8px}
+ footer .foot-links{display:grid;grid-template-columns:1fr 1fr;gap:2px 20px}
  footer .foot-links a{padding:10px 0}
- footer .foot-links .buy{margin-left:0;gap:.3em}
+ footer .foot-links .buy{margin-left:0;gap:.45em;justify-self:end}
  summary{padding:18px 0}
 }
 @media(max-width:400px){
