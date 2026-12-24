@@ -152,7 +152,7 @@ async function runCurrency({ search = "", timeZone = "UTC", country = "", reject
   };
 }
 
-test("legal pages name the operator and clean urls rewrite", async () => {
+test("legal pages name tokenmaxx and clean urls rewrite", async () => {
   const vercel = JSON.parse(await readFile(new URL("../vercel.json", import.meta.url), "utf8"));
   const pages = {
     "/terms": "/terms.html",
@@ -176,7 +176,9 @@ test("legal pages name the operator and clean urls rewrite", async () => {
   ];
   for (const name of required) {
     const html = await readFile(new URL(`../${name}`, import.meta.url), "utf8");
-    assert.match(html, /Operated by Arnav Das/, name);
+    assert.equal(html.includes("Arnav Das"), false, name);
+    assert.equal(html.includes("Operated by"), false, name);
+    assert.match(html, /class="foot-mail" href="mailto:adas\.bits@gmail\.com"/, name);
     assert.match(html, /mailto:adas\.bits@gmail\.com/, name);
     assert.match(html, /href="\/terms"/, name);
     assert.match(html, /href="\/privacy"/, name);
@@ -185,8 +187,9 @@ test("legal pages name the operator and clean urls rewrite", async () => {
   }
   for (const name of ["terms.html", "privacy.html", "refund.html"]) {
     const html = await readFile(new URL(`../${name}`, import.meta.url), "utf8");
-    assert.match(html, /Arnav Das/, name);
-    assert.match(html, /individual operator/, name);
+    assert.equal(html.includes("Arnav Das"), false, name);
+    assert.equal(html.includes("individual operator"), false, name);
+    assert.match(html, /tokenmaxx/, name);
     assert.match(html, /https:\/\/tokenmaxx\.pro/, name);
     assert.match(html, /adas\.bits@gmail\.com/, name);
     assert.match(html, /Merchant of Record/, name);
@@ -227,6 +230,8 @@ test("a buyer who closed the tab can find the license-key download page", async 
   assert.match(nav, /<a href="#tray">Menu bar<\/a><a href="#savings">Savings<\/a><a href="#setup">Setup<\/a><a href="#faq">FAQ<\/a><a class="get buy"/);
   assert.match(index, /<details><summary>Already bought\?<\/summary>[\s\S]*?href="\.\/download">download page<\/a>/);
   assert.match(index, /<footer>[\s\S]*?<a href="\.\/download">Already bought\?<\/a>/);
+  assert.match(index, /<footer>[\s\S]*?Buy<span class="buy-sep" aria-hidden="true">·<\/span>/);
+  assert.equal(index.includes("Buy · "), false);
   assert.match(index, /class="fine"[\s\S]*?<a href="\.\/download">Already bought\?<\/a>/);
   assert.equal(index.match(/href="\.\/download"/g).length, 4);
   const css = await readFile(new URL("../style.css", import.meta.url), "utf8");
