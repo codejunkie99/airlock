@@ -235,6 +235,8 @@ test("a buyer who closed the tab can find the license-key download page", async 
   assert.match(index, /class="fine"[\s\S]*?<a href="\.\/download">Already bought\?<\/a>/);
   assert.equal(index.match(/href="\.\/download"/g).length, 4);
   const css = await readFile(new URL("../style.css", import.meta.url), "utf8");
+  assert.match(css, /footer \.foot-row\{[^}]*flex-wrap:wrap/);
+  assert.doesNotMatch(css, /footer \.foot-links\{flex-wrap:nowrap\}/);
   assert.match(css, /\.intro \.return\{[^}]*font-size:15px/);
   assert.match(css, /\.intro \.return a\{[^}]*text-decoration:underline/);
   assert.match(download, /method="post"/);
