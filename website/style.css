@@ -6,12 +6,15 @@ body{margin:0;color:#101622;font:16px -apple-system,BlinkMacSystemFont,"Helvetic
 header{isolation:isolate;position:relative;text-align:center;padding:0 5%}
 nav,footer,.row,.brand,.primary{display:flex;align-items:center}
 nav,footer{max-width:1140px;margin:auto;height:84px;gap:34px;font-weight:500;font-size:15px}
-footer{flex-direction:column;align-items:stretch;white-space:normal;height:auto;gap:12px;padding:26px 0 36px}
+footer{flex-direction:column;align-items:stretch;white-space:normal;height:auto;gap:18px;margin-top:8px;padding:28px 0 40px;border-top:1px solid #dae3ef}
 footer a{white-space:nowrap}
 footer .foot-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px}
-footer .foot-links .buy{margin-left:auto}
-footer .operator{margin:0;font-size:14px;font-weight:500;color:#445269;line-height:1.45}
-footer .operator a{color:#1260f8;text-decoration:underline;text-underline-offset:2px}
+@media(min-width:801px){footer .foot-links{flex-wrap:nowrap}}
+footer .foot-id{justify-content:space-between}
+footer .foot-mail{margin-left:auto;font-size:14px;font-weight:500;color:#445269}
+footer .foot-links{color:#29384c}
+footer .foot-links .buy{margin-left:auto;font-weight:650;color:#101622}
+footer .buy-sep{color:#8a97ab;font-weight:500}
 .brand{margin-right:auto;font-size:23px;font-weight:750;letter-spacing:-1.2px;gap:10px}
 a{color:inherit;text-decoration:none}
 a:hover,summary:hover{color:#125cec}
@@ -123,7 +126,7 @@ form button{padding:4px 11px;font-size:22px}
 @media(max-width:800px){
  nav{width:100%;gap:4px 16px;height:auto;flex-wrap:wrap;align-items:center;font-size:14px;padding-top:12px;padding-bottom:8px}
  nav a:not(.brand){flex:0 0 auto}
-footer{height:auto;gap:8px;padding:20px 0 28px}
+footer{height:auto;gap:14px;padding:22px 0 30px}
 footer a{white-space:nowrap}
 nav .get{display:none}
 .brand{font-size:19px;gap:6px}
@@ -150,7 +153,7 @@ h3{margin-top:32px}
 .prompt pre{padding:52px 16px 16px;font-size:13px}
 }
 
-a.get,.buy{display:inline-flex;align-items:center;text-decoration:none}
+a.get,.buy{display:inline-flex;align-items:center;gap:.4em;text-decoration:none}
 nav a.get.buy{padding:11px 21px;border-radius:30px;background:#101622;color:#fff;font-weight:600}
 @media(max-width:800px){nav a.get{display:none}}
 .fine a{text-decoration:underline}
@@ -158,11 +161,12 @@ nav a.get.buy{padding:11px 21px;border-radius:30px;background:#101622;color:#fff
 @media(max-width:800px){
  nav a:not(.brand){padding:12px 0}
  .float{right:16px;bottom:calc(16px + env(safe-area-inset-bottom))}
- footer{padding:22px 0 28px}
- footer .foot-id{flex-direction:column;align-items:flex-start;gap:4px}
+ footer{padding:22px 0 30px;gap:16px}
+ footer .foot-id{flex-wrap:wrap;gap:8px 16px}
+ footer .foot-mail{margin-left:0}
  footer .foot-links{display:grid;grid-template-columns:1fr 1fr;gap:0 16px}
  footer .foot-links a{padding:10px 0}
- footer .foot-links .buy{margin-left:0;gap:.3em}
+ footer .foot-links .buy{grid-column:1/-1;margin:6px 0 0;padding:10px 0;gap:.4em}
  summary{padding:18px 0}
 }
 @media(max-width:400px){
