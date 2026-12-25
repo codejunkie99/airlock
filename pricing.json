@@ -2,10 +2,10 @@
   "schema_version": 1,
   "source": "models.dev",
   "source_url": "https://models.dev/api.json",
-  "etag": "\"8569b589bed9531e874c0ee4c5e6f192\"",
+  "etag": "\"49216c21cded04b4983d6a5cb41f655a\"",
   "last_modified": null,
-  "checked_at_ms": 1798031566219,
-  "updated_at_ms": 1798031566219,
+  "checked_at_ms": 1798204225959,
+  "updated_at_ms": 1798204225959,
   "ttl_hours": 24,
   "auto_sync": true,
   "last_trigger": "github_schedule",
@@ -1315,11 +1315,23 @@
       "cache_write_per_m": 0.0,
       "output_per_m": 0.0
     },
+    "subq-savant-1.4": {
+      "input_per_m": 0.1,
+      "cached_read_per_m": 0.01,
+      "cache_write_per_m": 0.1,
+      "output_per_m": 0.5
+    },
     "subq-savant-1.4-free": {
       "input_per_m": 0.0,
       "cached_read_per_m": 0.0,
       "cache_write_per_m": 0.0,
       "output_per_m": 0.0
+    },
+    "subq-savant-1.5": {
+      "input_per_m": 0.1,
+      "cached_read_per_m": 0.01,
+      "cache_write_per_m": 0.1,
+      "output_per_m": 0.5
     },
     "text-embedding-3-large": {
       "input_per_m": 0.13,
